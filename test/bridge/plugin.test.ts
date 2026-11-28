@@ -3,6 +3,7 @@ import {
   createBridgePlugin,
   type BridgeAgentEditor,
   type BridgeContext,
+  type BridgeContextHookEvent,
   type BridgeModelEditor,
   type BridgeToolEditor,
 } from "../../src/bridge/plugin";
@@ -23,12 +24,13 @@ function fakeContext() {
   const agents: Record<string, unknown> = {};
   const tools: Array<{ name: string }> = [];
   let defaultModel: { providerID: string; modelID: string } | undefined;
+  const contextHooks: Array<(event: BridgeContextHookEvent) => void> = [];
 
   const agentEditor: BridgeAgentEditor = {
     list: () => Object.values(agents),
     default: () => {},
-    update: (id, update, seed) => {
-      const agent = (agents[id] ??= seed ?? {});
+    update: (id, update) => {
+      const agent = (agents[id] ??= {});
       update(agent as never);
     },
   };
@@ -52,8 +54,21 @@ function fakeContext() {
     agent: { ...agentEditor, transform: async (cb) => cb(agentEditor) },
     tool: { ...toolEditor, transform: async (cb) => cb(toolEditor) },
     model: { ...modelEditor, transform: async (cb) => cb(modelEditor) },
+    session: {
+      hook: async (_name, handler) => {
+        contextHooks.push(handler);
+      },
+    },
   };
-  return { ctx, agents, tools, getDefaultModel: () => defaultModel };
+  return {
+    ctx,
+    agents,
+    tools,
+    getDefaultModel: () => defaultModel,
+    runContextHook: (event: BridgeContextHookEvent) => {
+      for (const handler of contextHooks) handler(event);
+    },
+  };
 }
 
 describe("createBridgePlugin", () => {
@@ -93,5 +108,29 @@ describe("createBridgePlugin", () => {
 
     await createBridgePlugin(plan).setup(ctx);
     expect(getDefaultModel()).toEqual({ providerID: "anthropic", modelID: "claude-sonnet-4" });
+  });
+
+  it("scopes tools per agent via the context hook", async () => {
+    const agents = [defineAgent({ id: "architect", description: "d", system: "S", tools: ["read"] })];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, runContextHook } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    const tools: Record<string, unknown> = { read: {}, bash: {} };
+    runContextHook({ agent: "architect", tools });
+    expect(Object.keys(tools)).toEqual(["read"]);
+  });
+
+  it("leaves tools unrestricted for agents without an allowlist", async () => {
+    const agents = [defineAgent({ id: "free", description: "d", system: "S" })];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, runContextHook } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    const tools: Record<string, unknown> = { read: {}, bash: {} };
+    runContextHook({ agent: "free", tools });
+    expect(Object.keys(tools)).toEqual(["read", "bash"]);
   });
 });

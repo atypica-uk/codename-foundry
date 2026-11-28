@@ -6,7 +6,7 @@ import type { BridgePlan } from "./plan";
 export interface BridgeAgentEditor {
   list(): unknown[];
   default(id: string | undefined): void;
-  update(id: string, update: (agent: Record<string, unknown>) => void, seed?: Record<string, unknown>): void;
+  update(id: string, update: (agent: Record<string, unknown>) => void): void;
 }
 
 export interface BridgeToolEditor {
@@ -20,10 +20,20 @@ export interface BridgeModelEditor {
   default: { set(providerID: string, modelID: string): void };
 }
 
+export interface BridgeContextHookEvent {
+  readonly agent: string;
+  tools: Record<string, unknown>;
+}
+
+export interface BridgeSessionHook {
+  hook(name: "context", handler: (event: BridgeContextHookEvent) => void): Promise<unknown>;
+}
+
 export interface BridgeContext {
   agent: { transform(cb: (editor: BridgeAgentEditor) => void): Promise<unknown> } & BridgeAgentEditor;
   tool: { transform(cb: (editor: BridgeToolEditor) => void): Promise<unknown> } & BridgeToolEditor;
   model: { transform(cb: (editor: BridgeModelEditor) => void): Promise<unknown> } & BridgeModelEditor;
+  session: BridgeSessionHook;
 }
 
 export interface BridgePlugin {
@@ -37,11 +47,7 @@ function toOpenCodeAgent(agent: AgentDescriptor, plan: BridgePlan): Record<strin
     description: agent.description,
     system: agent.system,
     mode: agent.mode ?? "primary",
-    model: {
-      providerID: model.providerID,
-      id: model.modelID,
-    },
-    tools: agent.tools ?? [],
+    model: { providerID: model.providerID, id: model.modelID },
     permissions: agent.permissions ?? [],
   };
 }
@@ -57,6 +63,11 @@ function toOpenCodeTool(tool: ToolDescriptor): Record<string, unknown> {
 }
 
 export function createBridgePlugin(plan: BridgePlan): BridgePlugin {
+  const allowlists = new Map<string, Set<string>>();
+  for (const agent of plan.agents) {
+    if (agent.tools) allowlists.set(agent.id, new Set(agent.tools));
+  }
+
   return {
     id: "foundry.bridge",
     async setup(ctx) {
@@ -79,6 +90,14 @@ export function createBridgePlugin(plan: BridgePlan): BridgePlugin {
       await ctx.model.transform((editor) => {
         const fallback = resolveModel(undefined, plan.policy);
         editor.default.set(fallback.providerID, fallback.modelID);
+      });
+
+      await ctx.session.hook("context", (event) => {
+        const allowed = allowlists.get(event.agent);
+        if (!allowed) return;
+        for (const name of Object.keys(event.tools)) {
+          if (!allowed.has(name)) delete event.tools[name];
+        }
       });
     },
   };
