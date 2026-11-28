@@ -1998,24 +1998,37 @@ git commit -m "feat: add Foundry runtime with run and stream"
 
 ```ts
 import { describe, expect, it } from "vitest";
-import {
-  VERSION,
-  createFoundry,
-  defineAgent,
-  defineConfig,
-  defineModelPolicy,
-  defineTool,
-  loadAgents,
-} from "../src/index";
+import * as api from "../src/index";
 
 describe("public API", () => {
   it("exposes a version string", () => {
-    expect(VERSION).toBeTypeOf("string");
+    expect(api.VERSION).toBeTypeOf("string");
   });
 
   it("exposes the core functions", () => {
-    for (const fn of [createFoundry, defineAgent, defineConfig, defineModelPolicy, defineTool, loadAgents]) {
-      expect(fn).toBeTypeOf("function");
+    for (const name of [
+      "createFoundry",
+      "defineAgent",
+      "defineConfig",
+      "defineModelPolicy",
+      "defineTool",
+      "loadAgents",
+    ] as const) {
+      expect(api[name]).toBeTypeOf("function");
+    }
+  });
+
+  it("does not expose internal helpers", () => {
+    for (const name of [
+      "createHost",
+      "translateRawEvent",
+      "normalizeError",
+      "fromZodError",
+      "parseFrontmatter",
+      "buildBridgePlan",
+      "BridgePlugin",
+    ]) {
+      expect((api as Record<string, unknown>)[name]).toBeUndefined();
     }
   });
 });
@@ -2028,14 +2041,49 @@ Expected: FAIL — `createFoundry` etc. not exported from `../src/index`.
 
 - [ ] **Step 3: Implement `src/index.ts`**
 
+Curated public surface (explicit named exports; internals stay internal):
+
 ```ts
 export const VERSION = "0.0.0";
 
-export * from "./types";
-export * from "./descriptors";
-export * from "./config";
-export * from "./loader";
-export * from "./runtime";
+export type { Json, JSONSchema } from "./types";
+
+export { defineAgent, type AgentDescriptor } from "./descriptors/agent";
+export {
+  defineTool,
+  type ToolDescriptor,
+  type ToolResult,
+  type ToolContext,
+} from "./descriptors/tool";
+export {
+  defineModelPolicy,
+  resolveModel,
+  type ModelPolicy,
+  type ModelRef,
+  type ModelTier,
+  type ConcreteModel,
+} from "./descriptors/model";
+export type { PermissionRule } from "./descriptors/permission";
+
+export {
+  defineConfig,
+  type FoundryConfig,
+  type RuntimeOptions,
+  type AgentsConfig,
+} from "./config/config";
+
+export { loadAgents } from "./loader/loadAgents";
+
+export { createFoundry, type Foundry } from "./runtime/foundry";
+export { FoundryError, isFoundryError, type FoundryErrorCode } from "./runtime/errors";
+export type {
+  FoundryEvent,
+  RunInput,
+  RunResult,
+  RunStatus,
+  RunUsage,
+  Attachment,
+} from "./runtime/events";
 ```
 
 - [ ] **Step 4: Run tests and typecheck**
