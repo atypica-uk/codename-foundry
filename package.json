@@ -1,0 +1,35 @@
+{
+  "name": "@foundry/core",
+  "version": "0.0.0",
+  "description": "Fundamental primitives for defining and running LLM agents on the OpenCode SDK",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "yaml": "^2.5.0",
+    "zod": "^4.0.0"
+  },
+  "peerDependencies": {
+    "@opencode/sdk": "*"
+  },
+  "devDependencies": {
+    "@opencode/client": "latest",
+    "@opencode/sdk": "latest",
+    "tsup": "^8.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  }
+}

@@ -1,0 +1,15 @@
+[tools]
+node = "22"
+pnpm = "9"
+
+[tasks.install]
+run = "pnpm install"
+
+[tasks.test]
+run = "vitest run"
+
+[tasks.typecheck]
+run = "tsc --noEmit"
+
+[tasks.build]
+run = "tsup"
