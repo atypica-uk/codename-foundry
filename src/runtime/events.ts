@@ -1,0 +1,104 @@
+import type { Json } from "../types";
+import { FoundryError } from "./errors";
+
+export interface Attachment {
+  uri: string;
+  mimeType?: string;
+}
+
+export interface RunInput {
+  prompt: string;
+  directory?: string;
+  files?: Attachment[];
+  sessionID?: string;
+  signal?: AbortSignal;
+}
+
+export type RunStatus = "completed" | "aborted" | "failed";
+
+export interface RunUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cost: number;
+}
+
+export interface RunResult {
+  runID: string;
+  sessionID: string;
+  output: string;
+  status: RunStatus;
+  usage?: RunUsage;
+  error?: FoundryError;
+}
+
+export type ToolResultLike = { content: string; isError?: boolean };
+
+export type FoundryEvent =
+  | { type: "run.started"; runID: string; agentID: string; sessionID: string }
+  | { type: "text.delta"; text: string }
+  | { type: "tool.started"; tool: string; input: Json }
+  | { type: "tool.completed"; tool: string; result: ToolResultLike }
+  | { type: "tool.failed"; tool: string; error: FoundryError }
+  | { type: "run.completed"; result: RunResult }
+  | { type: "run.failed"; error: FoundryError };
+
+export interface RawEvent {
+  type: string;
+  sessionID?: string;
+  data?: Record<string, unknown>;
+}
+
+function toolContentText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      const p = part as { type?: string; text?: string };
+      return p.type === "text" && typeof p.text === "string" ? p.text : "";
+    })
+    .filter((text) => text.length > 0)
+    .join("\n");
+}
+
+function translateToolPart(part: Record<string, unknown>): FoundryEvent | undefined {
+  const tool = typeof part.name === "string" ? part.name : "unknown";
+  const state = (part.state ?? {}) as Record<string, unknown>;
+  const status = state.status;
+  if (status === "completed") {
+    return { type: "tool.completed", tool, result: { content: toolContentText(state.content) } };
+  }
+  if (status === "error") {
+    const error = (state.error ?? {}) as { message?: string };
+    return {
+      type: "tool.failed",
+      tool,
+      error: new FoundryError({
+        code: "RUN_FAILED",
+        message: typeof error.message === "string" ? error.message : `Tool "${tool}" failed`,
+      }),
+    };
+  }
+  return { type: "tool.started", tool, input: (state.input ?? {}) as Json };
+}
+
+export function translateRawEvent(raw: RawEvent): FoundryEvent[] {
+  const data = raw.data ?? {};
+
+  if (raw.type === "session.text.delta") {
+    const delta = typeof data.delta === "string" ? data.delta : "";
+    return delta.length > 0 ? [{ type: "text.delta", text: delta }] : [];
+  }
+
+  if (raw.type === "session.message.content.updated") {
+    const content = Array.isArray(data.content) ? data.content : [];
+    const events: FoundryEvent[] = [];
+    for (const part of content) {
+      const p = part as Record<string, unknown>;
+      if (p.type !== "tool") continue;
+      const event = translateToolPart(p);
+      if (event) events.push(event);
+    }
+    return events;
+  }
+
+  return [];
+}

@@ -1,0 +1,15 @@
+[tools]
+node = "24"
+pnpm = "9"
+
+[tasks.install]
+run = "pnpm install"
+
+[tasks.test]
+run = "pnpm exec vitest run"
+
+[tasks.typecheck]
+run = "pnpm exec tsc --noEmit"
+
+[tasks.build]
+run = "pnpm exec tsup"
