@@ -396,7 +396,7 @@ and `loader/` are pure.
 
 ### 7.1 Toolchain
 
-- Node ≥ 20, TypeScript (strict)
+- Node ≥ 24, TypeScript (strict)
 - Build: **tsup**
 - Test: **vitest**
 - Package manager: **pnpm**

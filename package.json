@@ -4,7 +4,7 @@
   "description": "Fundamental primitives for defining and running LLM agents on the OpenCode SDK",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=24" },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

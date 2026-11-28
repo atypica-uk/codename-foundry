@@ -6,11 +6,11 @@
 
 **Architecture:** Pure descriptor/config/loader layers (no SDK imports) feed a single OpenCode bridging plugin and a thin `Foundry` runtime handle. Only `src/bridge/` and `src/runtime/` may import `@opencode/*`. Descriptors are plain data validated with Zod; markdown agents load into the exact same `AgentDescriptor`.
 
-**Tech Stack:** TypeScript (strict, ESM), Node ≥ 20, Zod v4, Vitest, tsup, pnpm, `yaml`, `@opencode/sdk`.
+**Tech Stack:** TypeScript (strict, ESM), Node ≥ 24, Zod v4, Vitest, tsup, pnpm, `yaml`, `@opencode/sdk`.
 
 ## Global Constraints
 
-- Node ≥ 20; ESM only (`"type": "module"` in `package.json`).
+- Node ≥ 24; ESM only (`"type": "module"` in `package.json`). (The OpenCode SDK transitively uses explicit resource management, `await using`.)
 - TypeScript `strict: true`, `target: "ES2022"`, `moduleResolution: "Bundler"`.
 - Zod major version **4** (`zod@^4`). Use v4 idioms: `z.strictObject`, `z.record(z.string(), z.unknown())`, `z.toJSONSchema`.
 - Only `src/bridge/**` and `src/runtime/**` may import `@opencode/*`. `src/descriptors/**`, `src/config/**`, `src/loader/**`, `src/types.ts` must stay pure.
