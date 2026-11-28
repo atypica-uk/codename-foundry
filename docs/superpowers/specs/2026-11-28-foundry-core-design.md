@@ -124,7 +124,8 @@ applies:
 - `ctx.session.hook("context", …)` — **per-agent tool scoping.** The request hook
   event exposes `agent` and a mutable `tools` map; the bridge deletes every tool not
   in the current agent's `tools[]` allowlist. An agent that omits `tools` is left
-  unrestricted (all tools available).
+  unrestricted (all tools available); an explicit empty list (`tools: []`) allows no
+  tools.
 - Permission rules flow through the agent's `permissions`.
 
 The bridge is the single, swappable seam to the runtime.

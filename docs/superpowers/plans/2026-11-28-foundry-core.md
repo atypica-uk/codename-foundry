@@ -1144,7 +1144,7 @@ git commit -m "feat: add bridge plan builder and tool-reference validation"
 **Interfaces:**
 - Consumes: `BridgePlan` (Task 7), `AgentDescriptor`, `ToolDescriptor`, `ModelPolicy`, `resolveModel` (Task 3)
 - Produces:
-  - `interface BridgeAgentEditor { update(id, cb, seed?): void; list(): unknown[]; default(id): void }`
+  - `interface BridgeAgentEditor { update(id, cb): void; list(): unknown[]; default(id): void }`
   - `interface BridgeToolEditor { namespace(ns): void; add(tool): void; list(): unknown[] }`
   - `interface BridgeModelEditor { list(): unknown[]; default: { set(providerID, modelID): void } }`
   - `interface BridgeContextHookEvent { readonly agent: string; tools: Record<string, unknown> }`
