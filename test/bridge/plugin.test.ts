@@ -67,6 +67,10 @@ describe("createBridgePlugin", () => {
     const architect = registered.architect as { description: string; system: string };
     expect(architect.description).toBe("d");
     expect(architect.system).toBe("S");
+    expect((registered.architect as { model: unknown }).model).toEqual({
+      providerID: "anthropic",
+      id: "claude-sonnet-4",
+    });
   });
 
   it("registers custom tools", async () => {
