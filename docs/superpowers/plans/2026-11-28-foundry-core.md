@@ -1445,12 +1445,14 @@ git commit -m "feat: add OpenCode bridge plugin"
 - Test: `test/runtime/events.test.ts`
 
 **Interfaces:**
-- Consumes: `Json` (Task 2), `FoundryError` (Task 2), `RunResult` (defined here)
+- Consumes: `Json` (Task 2), `FoundryError` (Task 2)
 - Produces:
   - `type RunStatus`, `interface RunUsage`, `interface RunResult`, `interface Attachment`, `interface RunInput`
   - `type FoundryEvent`
-  - `interface RawEvent { type: string; properties?: Record<string, unknown> }`
-  - `translateRawEvent(raw: RawEvent): FoundryEvent | undefined`
+  - `interface RawEvent { type: string; sessionID?: string; data?: Record<string, unknown> }`
+  - `translateRawEvent(raw: RawEvent): FoundryEvent[]`
+
+**Grounded event surface** (verified against `@opencode/schema` 2.4.2): events are shaped `{ id, created, type, data, … }` — the payload is under `data` (NOT `properties`). The relevant v2 events are `session.text.delta` (`data.delta`) for assistant text, and `session.message.content.updated` (`data.content: Part[]`) whose `tool` parts carry `{ name, state: { status: "streaming"|"running"|"completed"|"error", input, content?, error? } }`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1459,35 +1461,63 @@ import { describe, expect, it } from "vitest";
 import { translateRawEvent } from "../../src/runtime/events";
 
 describe("translateRawEvent", () => {
-  it("maps assistant text deltas", () => {
-    const event = translateRawEvent({
-      type: "message.part.updated",
-      properties: {
-        part: { type: "text", text: "hello", messageID: "m1", role: "assistant" },
-        delta: "hello",
+  it("maps session.text.delta to text.delta", () => {
+    const events = translateRawEvent({
+      type: "session.text.delta",
+      sessionID: "ses_1",
+      data: { sessionID: "ses_1", delta: "hello" },
+    });
+    expect(events).toEqual([{ type: "text.delta", text: "hello" }]);
+  });
+
+  it("ignores an empty text delta", () => {
+    expect(translateRawEvent({ type: "session.text.delta", data: { delta: "" } })).toEqual([]);
+  });
+
+  it("maps a running tool part to tool.started", () => {
+    const events = translateRawEvent({
+      type: "session.message.content.updated",
+      data: {
+        content: [
+          { type: "tool", id: "t1", name: "read", state: { status: "running", input: { filePath: "a.ts" } } },
+        ],
       },
     });
-    expect(event).toEqual({ type: "text.delta", text: "hello" });
+    expect(events).toEqual([{ type: "tool.started", tool: "read", input: { filePath: "a.ts" } }]);
   });
 
-  it("maps tool start", () => {
-    const event = translateRawEvent({
-      type: "tool.execute.before",
-      properties: { tool: "read", input: { filePath: "a.ts" } },
+  it("maps a completed tool part to tool.completed with joined text content", () => {
+    const events = translateRawEvent({
+      type: "session.message.content.updated",
+      data: {
+        content: [
+          {
+            type: "tool",
+            id: "t1",
+            name: "read",
+            state: { status: "completed", input: { filePath: "a.ts" }, content: [{ type: "text", text: "file contents" }] },
+          },
+        ],
+      },
     });
-    expect(event).toEqual({ type: "tool.started", tool: "read", input: { filePath: "a.ts" } });
+    expect(events).toEqual([{ type: "tool.completed", tool: "read", result: { content: "file contents" } }]);
   });
 
-  it("maps tool completion", () => {
-    const event = translateRawEvent({
-      type: "tool.execute.after",
-      properties: { tool: "read", result: { content: "ok" } },
+  it("maps an errored tool part to tool.failed", () => {
+    const events = translateRawEvent({
+      type: "session.message.content.updated",
+      data: {
+        content: [
+          { type: "tool", id: "t1", name: "bash", state: { status: "error", input: {}, error: { message: "boom" } } },
+        ],
+      },
     });
-    expect(event).toEqual({ type: "tool.completed", tool: "read", result: { content: "ok" } });
+    expect(events).toHaveLength(1);
+    expect(events[0].type).toBe("tool.failed");
   });
 
-  it("returns undefined for unknown events", () => {
-    expect(translateRawEvent({ type: "session.updated" })).toBeUndefined();
+  it("returns no events for unrelated events", () => {
+    expect(translateRawEvent({ type: "session.updated" })).toEqual([]);
   });
 });
 ```
@@ -1501,7 +1531,7 @@ Expected: FAIL — cannot resolve `../../src/runtime/events`.
 
 ```ts
 import type { Json } from "../types";
-import type { FoundryError } from "./errors";
+import { FoundryError } from "./errors";
 
 export interface Attachment {
   uri: string;
@@ -1546,44 +1576,72 @@ export type FoundryEvent =
 
 export interface RawEvent {
   type: string;
-  properties?: Record<string, unknown>;
+  sessionID?: string;
+  data?: Record<string, unknown>;
 }
 
-export function translateRawEvent(raw: RawEvent): FoundryEvent | undefined {
-  const props = raw.properties ?? {};
+function toolContentText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      const p = part as { type?: string; text?: string };
+      return p.type === "text" && typeof p.text === "string" ? p.text : "";
+    })
+    .filter((text) => text.length > 0)
+    .join("\n");
+}
 
-  if (raw.type === "message.part.updated") {
-    const part = props.part as { type?: string; role?: string; text?: string } | undefined;
-    const delta = typeof props.delta === "string" ? props.delta : undefined;
-    if (part?.type === "text" && part.role === "assistant") {
-      const text = delta ?? part.text ?? "";
-      if (text.length > 0) return { type: "text.delta", text };
+function translateToolPart(part: Record<string, unknown>): FoundryEvent | undefined {
+  const tool = typeof part.name === "string" ? part.name : "unknown";
+  const state = (part.state ?? {}) as Record<string, unknown>;
+  const status = state.status;
+  if (status === "completed") {
+    return { type: "tool.completed", tool, result: { content: toolContentText(state.content) } };
+  }
+  if (status === "error") {
+    const error = (state.error ?? {}) as { message?: string };
+    return {
+      type: "tool.failed",
+      tool,
+      error: new FoundryError({
+        code: "RUN_FAILED",
+        message: typeof error.message === "string" ? error.message : `Tool "${tool}" failed`,
+      }),
+    };
+  }
+  return { type: "tool.started", tool, input: (state.input ?? {}) as Json };
+}
+
+export function translateRawEvent(raw: RawEvent): FoundryEvent[] {
+  const data = raw.data ?? {};
+
+  if (raw.type === "session.text.delta") {
+    const delta = typeof data.delta === "string" ? data.delta : "";
+    return delta.length > 0 ? [{ type: "text.delta", text: delta }] : [];
+  }
+
+  if (raw.type === "session.message.content.updated") {
+    const content = Array.isArray(data.content) ? data.content : [];
+    const events: FoundryEvent[] = [];
+    for (const part of content) {
+      const p = part as Record<string, unknown>;
+      if (p.type !== "tool") continue;
+      const event = translateToolPart(p);
+      if (event) events.push(event);
     }
-    return undefined;
+    return events;
   }
 
-  if (raw.type === "tool.execute.before") {
-    const tool = String(props.tool ?? "unknown");
-    const input = (props.input ?? {}) as Json;
-    return { type: "tool.started", tool, input };
-  }
-
-  if (raw.type === "tool.execute.after") {
-    const tool = String(props.tool ?? "unknown");
-    const result = (props.result ?? { content: "" }) as ToolResultLike;
-    return { type: "tool.completed", tool, result };
-  }
-
-  return undefined;
+  return [];
 }
 ```
 
-> **Verification step (do before committing):** confirm the raw event type names
-> (`message.part.updated`, `tool.execute.before`, `tool.execute.after`) and the
-> `properties` shape against the installed `@opencode/sdk` typings
-> (`node_modules/@opencode/sdk/dist/*.d.ts`). If names differ, update the three
-> comparisons in `translateRawEvent` and the fixtures in the test. This is the
-> only SDK-shape dependency in the pure layer.
+> **Verification step (do before committing):** confirm the event names
+> (`session.text.delta`, `session.message.content.updated`) and the `data` payload
+> shapes against the installed `@opencode/schema` typings
+> (`node_modules/@opencode/schema/dist/event-manifest.d.ts` and `session-event.d.ts`).
+> If they differ in this version, update the two `raw.type` comparisons and the
+> fixtures. This is the only SDK-shape dependency in the pure layer.
 
 - [ ] **Step 4: Run tests and typecheck**
 
@@ -1633,8 +1691,8 @@ const policy = {
 
 function fakeHost() {
   const raw = [
-    { type: "message.part.updated", properties: { part: { type: "text", role: "assistant", text: "hi" }, delta: "hi" } },
-    { type: "message.part.updated", properties: { part: { type: "text", role: "assistant", text: "hi there" }, delta: " there" } },
+    { type: "session.text.delta", sessionID: "ses_1", data: { sessionID: "ses_1", delta: "hi" } },
+    { type: "session.text.delta", sessionID: "ses_1", data: { sessionID: "ses_1", delta: " there" } },
   ];
   let closed = false;
   const host = {
@@ -1710,8 +1768,8 @@ Expected: FAIL — cannot resolve `../../src/runtime/foundry`.
 
 ```ts
 import { OpenCode } from "@opencode/sdk";
-import type { FoundryError } from "./errors";
 import { normalizeError } from "./errors";
+import type { RawEvent } from "./events";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
 
@@ -1730,7 +1788,7 @@ export interface Host {
     }): Promise<unknown>;
   };
   events: {
-    subscribe(input?: { signal?: AbortSignal }): AsyncIterable<{ type: string; properties?: Record<string, unknown> }>;
+    subscribe(input?: { signal?: AbortSignal }): AsyncIterable<RawEvent>;
   };
   close(): Promise<void>;
 }
@@ -1857,10 +1915,11 @@ export async function createFoundry(
     try {
       await runtime.sessions.prompt({ sessionID: session.id, text: input.prompt });
       for await (const raw of runtime.events.subscribe({ signal: input.signal })) {
-        const event = translateRawEvent(raw);
-        if (!event) continue;
-        if (event.type === "text.delta") deltas.push(event.text);
-        yield event;
+        if (raw.sessionID && raw.sessionID !== session.id) continue;
+        for (const event of translateRawEvent(raw)) {
+          if (event.type === "text.delta") deltas.push(event.text);
+          yield event;
+        }
       }
     } catch (error) {
       aborted = input.signal?.aborted ?? false;
