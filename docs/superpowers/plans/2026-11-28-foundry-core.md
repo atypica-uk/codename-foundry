@@ -1691,8 +1691,8 @@ const policy = {
 
 function fakeHost() {
   const raw = [
-    { type: "session.text.delta", sessionID: "ses_1", data: { sessionID: "ses_1", delta: "hi" } },
-    { type: "session.text.delta", sessionID: "ses_1", data: { sessionID: "ses_1", delta: " there" } },
+    { type: "session.text.delta", data: { sessionID: "ses_1", delta: "hi" } },
+    { type: "session.text.delta", data: { sessionID: "ses_1", delta: " there" } },
   ];
   let closed = false;
   const host = {
@@ -1767,8 +1767,7 @@ Expected: FAIL — cannot resolve `../../src/runtime/foundry`.
 - [ ] **Step 3: Implement `src/runtime/runtime.ts`**
 
 ```ts
-import { OpenCode } from "@opencode/sdk";
-import { normalizeError } from "./errors";
+import { FoundryError, normalizeError } from "./errors";
 import type { RawEvent } from "./events";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
@@ -1800,17 +1799,13 @@ export async function createHost(
   const mode = options?.mode ?? "embedded";
   try {
     if (mode === "embedded") {
+      const { OpenCode } = await import("@opencode/sdk");
       const host = await OpenCode.create({ plugins: [plugin as never] });
       return host as unknown as Host;
     }
-    const { OpenCodeClient } = (await import("@opencode/client")) as {
-      OpenCodeClient: {
-        create(input: { baseURL: string; headers?: Record<string, string> }): Promise<Host>;
-      };
-    };
-    return await OpenCodeClient.create({
-      baseURL: options && options.mode === "client" ? options.baseURL : "",
-      headers: options && options.mode === "client" ? options.headers : undefined,
+    throw new FoundryError({
+      code: "RUNTIME_BOOT_FAILED",
+      message: "Client runtime mode is not yet implemented",
     });
   } catch (error) {
     throw normalizeError(error, "RUNTIME_BOOT_FAILED", "Failed to start OpenCode runtime");
@@ -1818,10 +1813,11 @@ export async function createHost(
 }
 ```
 
-> **Verification step:** the client-mode branch imports `@opencode/client`. Confirm
-> the exact factory name/args against `node_modules/@opencode/client` exports; adjust
-> the import and `create` call if it differs. The embedded branch (`@opencode/sdk`)
-> is already validated by the SDK docs.
+> **Client-mode note (verified against `@opencode/client` 2.4.2):** the real client
+> exposes `OpenCode.make({ baseUrl, headers })` (synchronous) with a `session`
+> (singular) / `event` surface — it does not match the internal `Host`
+> (`sessions`/`events`). Client mode is therefore **deferred in v1**: the client
+> branch throws an explicit `RUNTIME_BOOT_FAILED`. Deferred to a follow-up spec item.
 
 - [ ] **Step 4: Implement `src/runtime/foundry.ts`**
 
@@ -1915,7 +1911,8 @@ export async function createFoundry(
     try {
       await runtime.sessions.prompt({ sessionID: session.id, text: input.prompt });
       for await (const raw of runtime.events.subscribe({ signal: input.signal })) {
-        if (raw.sessionID && raw.sessionID !== session.id) continue;
+        const eventSession = raw.data?.sessionID;
+        if (typeof eventSession === "string" && eventSession !== session.id) continue;
         for (const event of translateRawEvent(raw)) {
           if (event.type === "text.delta") deltas.push(event.text);
           yield event;

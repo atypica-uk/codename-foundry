@@ -155,6 +155,12 @@ type RuntimeOptions =
   | { mode: "client"; baseURL: string; headers?: Record<string, string> };
 ```
 
+**Client mode is deferred in v1.** The real `@opencode/client` (`OpenCode.make`,
+with a singular `session`/`event` surface) does not match the internal `Host`
+abstraction, and embedded mode is the primary path. Selecting client mode throws an
+explicit `RUNTIME_BOOT_FAILED` rather than silently misbehaving. A client adapter is
+a follow-up.
+
 ---
 
 ## 5. Data Model
