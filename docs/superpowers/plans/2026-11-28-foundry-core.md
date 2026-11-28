@@ -1147,16 +1147,27 @@ git commit -m "feat: add bridge plan builder and tool-reference validation"
   - `interface BridgeAgentEditor { update(id, cb, seed?): void; list(): unknown[]; default(id): void }`
   - `interface BridgeToolEditor { namespace(ns): void; add(tool): void; list(): unknown[] }`
   - `interface BridgeModelEditor { list(): unknown[]; default: { set(providerID, modelID): void } }`
-  - `interface BridgeContext { agent; tool; model }`
+  - `interface BridgeContextHookEvent { readonly agent: string; tools: Record<string, unknown> }`
+  - `interface BridgeSessionHook { hook(name: "context", handler): Promise<unknown> }`
+  - `interface BridgeContext { agent; tool; model; session: BridgeSessionHook }`
   - `createBridgePlugin(plan: BridgePlan): { id: string; setup(ctx: BridgeContext): Promise<void> }`
 
 Note: the plugin object is a **structural subset** of what `@opencode/sdk` expects. The runtime (Task 10) passes it straight to `OpenCode.create({ plugins: [...] })`.
+
+**Tool scoping:** OpenCode's `Agent.Info` has no `tools` field, so per-agent tool selection is enforced via the `context` request hook, whose event exposes `agent` and a mutable `tools` map. The bridge removes any tool not in the current agent's `tools[]` allowlist. An agent that omits `tools` is left unrestricted (all tools available).
 
 - [ ] **Step 1: Write the failing test**
 
 ```ts
 import { describe, expect, it } from "vitest";
-import { createBridgePlugin, type BridgeContext } from "../../src/bridge/plugin";
+import {
+  createBridgePlugin,
+  type BridgeAgentEditor,
+  type BridgeContext,
+  type BridgeContextHookEvent,
+  type BridgeModelEditor,
+  type BridgeToolEditor,
+} from "../../src/bridge/plugin";
 import { buildBridgePlan } from "../../src/bridge/plan";
 import { defineAgent } from "../../src/descriptors/agent";
 import { defineTool } from "../../src/descriptors/tool";
@@ -1174,33 +1185,51 @@ function fakeContext() {
   const agents: Record<string, unknown> = {};
   const tools: Array<{ name: string }> = [];
   let defaultModel: { providerID: string; modelID: string } | undefined;
+  const contextHooks: Array<(event: BridgeContextHookEvent) => void> = [];
 
-  const ctx: BridgeContext = {
-    agent: {
-      list: () => Object.values(agents),
-      default: () => {},
-      update: (id, update, seed) => {
-        const agent = (agents[id] ??= seed ?? {});
-        update(agent as never);
-      },
+  const agentEditor: BridgeAgentEditor = {
+    list: () => Object.values(agents),
+    default: () => {},
+    update: (id, update) => {
+      const agent = (agents[id] ??= {});
+      update(agent as never);
     },
-    tool: {
-      list: () => tools,
-      namespace: () => {},
-      add: (tool) => {
-        tools.push(tool as { name: string });
-      },
+  };
+  const toolEditor: BridgeToolEditor = {
+    list: () => tools,
+    namespace: () => {},
+    add: (tool) => {
+      tools.push(tool as { name: string });
     },
-    model: {
-      list: () => [],
-      default: {
-        set: (providerID, modelID) => {
-          defaultModel = { providerID, modelID };
-        },
+  };
+  const modelEditor: BridgeModelEditor = {
+    list: () => [],
+    default: {
+      set: (providerID, modelID) => {
+        defaultModel = { providerID, modelID };
       },
     },
   };
-  return { ctx, agents, tools, getDefaultModel: () => defaultModel };
+
+  const ctx: BridgeContext = {
+    agent: { ...agentEditor, transform: async (cb) => cb(agentEditor) },
+    tool: { ...toolEditor, transform: async (cb) => cb(toolEditor) },
+    model: { ...modelEditor, transform: async (cb) => cb(modelEditor) },
+    session: {
+      hook: async (_name, handler) => {
+        contextHooks.push(handler);
+      },
+    },
+  };
+  return {
+    ctx,
+    agents,
+    tools,
+    getDefaultModel: () => defaultModel,
+    runContextHook: (event: BridgeContextHookEvent) => {
+      for (const handler of contextHooks) handler(event);
+    },
+  };
 }
 
 describe("createBridgePlugin", () => {
@@ -1214,6 +1243,10 @@ describe("createBridgePlugin", () => {
     const architect = registered.architect as { description: string; system: string };
     expect(architect.description).toBe("d");
     expect(architect.system).toBe("S");
+    expect((registered.architect as { model: unknown }).model).toEqual({
+      providerID: "anthropic",
+      id: "claude-sonnet-4",
+    });
   });
 
   it("registers custom tools", async () => {
@@ -1237,6 +1270,30 @@ describe("createBridgePlugin", () => {
     await createBridgePlugin(plan).setup(ctx);
     expect(getDefaultModel()).toEqual({ providerID: "anthropic", modelID: "claude-sonnet-4" });
   });
+
+  it("scopes tools per agent via the context hook", async () => {
+    const agents = [defineAgent({ id: "architect", description: "d", system: "S", tools: ["read"] })];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, runContextHook } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    const tools: Record<string, unknown> = { read: {}, bash: {} };
+    runContextHook({ agent: "architect", tools });
+    expect(Object.keys(tools)).toEqual(["read"]);
+  });
+
+  it("leaves tools unrestricted for agents without an allowlist", async () => {
+    const agents = [defineAgent({ id: "free", description: "d", system: "S" })];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, runContextHook } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    const tools: Record<string, unknown> = { read: {}, bash: {} };
+    runContextHook({ agent: "free", tools });
+    expect(Object.keys(tools)).toEqual(["read", "bash"]);
+  });
 });
 ```
 
@@ -1256,7 +1313,7 @@ import type { BridgePlan } from "./plan";
 export interface BridgeAgentEditor {
   list(): unknown[];
   default(id: string | undefined): void;
-  update(id: string, update: (agent: Record<string, unknown>) => void, seed?: Record<string, unknown>): void;
+  update(id: string, update: (agent: Record<string, unknown>) => void): void;
 }
 
 export interface BridgeToolEditor {
@@ -1270,10 +1327,20 @@ export interface BridgeModelEditor {
   default: { set(providerID: string, modelID: string): void };
 }
 
+export interface BridgeContextHookEvent {
+  readonly agent: string;
+  tools: Record<string, unknown>;
+}
+
+export interface BridgeSessionHook {
+  hook(name: "context", handler: (event: BridgeContextHookEvent) => void): Promise<unknown>;
+}
+
 export interface BridgeContext {
   agent: { transform(cb: (editor: BridgeAgentEditor) => void): Promise<unknown> } & BridgeAgentEditor;
   tool: { transform(cb: (editor: BridgeToolEditor) => void): Promise<unknown> } & BridgeToolEditor;
   model: { transform(cb: (editor: BridgeModelEditor) => void): Promise<unknown> } & BridgeModelEditor;
+  session: BridgeSessionHook;
 }
 
 export interface BridgePlugin {
@@ -1287,9 +1354,7 @@ function toOpenCodeAgent(agent: AgentDescriptor, plan: BridgePlan): Record<strin
     description: agent.description,
     system: agent.system,
     mode: agent.mode ?? "primary",
-    providerID: model.providerID,
-    modelID: model.modelID,
-    tools: agent.tools ?? [],
+    model: { providerID: model.providerID, id: model.modelID },
     permissions: agent.permissions ?? [],
   };
 }
@@ -1305,6 +1370,11 @@ function toOpenCodeTool(tool: ToolDescriptor): Record<string, unknown> {
 }
 
 export function createBridgePlugin(plan: BridgePlan): BridgePlugin {
+  const allowlists = new Map<string, Set<string>>();
+  for (const agent of plan.agents) {
+    if (agent.tools) allowlists.set(agent.id, new Set(agent.tools));
+  }
+
   return {
     id: "foundry.bridge",
     async setup(ctx) {
@@ -1327,6 +1397,14 @@ export function createBridgePlugin(plan: BridgePlan): BridgePlugin {
       await ctx.model.transform((editor) => {
         const fallback = resolveModel(undefined, plan.policy);
         editor.default.set(fallback.providerID, fallback.modelID);
+      });
+
+      await ctx.session.hook("context", (event) => {
+        const allowed = allowlists.get(event.agent);
+        if (!allowed) return;
+        for (const name of Object.keys(event.tools)) {
+          if (!allowed.has(name)) delete event.tools[name];
+        }
       });
     },
   };

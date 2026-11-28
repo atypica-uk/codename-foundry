@@ -115,11 +115,16 @@ Registered via `OpenCode.create({ plugins: [bridge] })`. In a single `setup(ctx)
 applies:
 
 - `ctx.agent.transform` — one OpenCode agent per `AgentDescriptor`
-  (`id`, `description`, `system`, `mode`, model, tools).
+  (`id`, `description`, `system`, `mode`, nested `model`). OpenCode's `Agent.Info`
+  has no `tools` field, so tool selection is **not** set here.
 - `ctx.tool.transform` — one OpenCode tool per custom `ToolDescriptor`.
 - `ctx.model.transform` / `ctx.provider.transform` — **only** to set the
   tier→model mapping and `model.default` from the `ModelPolicy`. We rely on
   OpenCode's existing provider catalog rather than re-registering providers.
+- `ctx.session.hook("context", …)` — **per-agent tool scoping.** The request hook
+  event exposes `agent` and a mutable `tools` map; the bridge deletes every tool not
+  in the current agent's `tools[]` allowlist. An agent that omits `tools` is left
+  unrestricted (all tools available).
 - Permission rules flow through the agent's `permissions`.
 
 The bridge is the single, swappable seam to the runtime.
