@@ -135,6 +135,7 @@ resolveModel(ref: ModelRef | undefined, policy: ModelPolicy): ConcreteModel
     "@opencode/sdk": "*"
   },
   "devDependencies": {
+    "@opencode/client": "latest",
     "@opencode/sdk": "latest",
     "tsup": "^8.0.0",
     "typescript": "^5.5.0",
@@ -1337,6 +1338,12 @@ export * from "./plan";
 export * from "./plugin";
 ```
 
+> **Verification step:** confirm against installed `@opencode/sdk` typings
+> (`Agent.Info` schema) whether an agent's model is expressed as
+> `{ providerID, modelID }`, `{ providerID, id }`, or a nested `model` object. Adjust
+> `toOpenCodeAgent` in `src/bridge/plugin.ts` to match. The agent `description`/`system`/`mode`
+> fields are confirmed by the SDK docs; only the model field name is in question.
+
 - [ ] **Step 5: Run tests and typecheck**
 
 Run: `mise run test test/bridge/plugin.test.ts && mise run typecheck`
@@ -1639,7 +1646,7 @@ export interface Host {
     switchAgent(input: { sessionID: string; agent: string }): Promise<unknown>;
     switchModel(input: {
       sessionID: string;
-      model: { providerID: string; modelID: string };
+      model: { providerID: string; id: string };
     }): Promise<unknown>;
   };
   events: {
@@ -1756,7 +1763,10 @@ export async function createFoundry(
       : await runtime.sessions.create({ location: { directory: input.directory ?? process.cwd() } });
 
     await runtime.sessions.switchAgent({ sessionID: session.id, agent: descriptor.id });
-    await runtime.sessions.switchModel({ sessionID: session.id, model });
+    await runtime.sessions.switchModel({
+      sessionID: session.id,
+      model: { providerID: model.providerID, id: model.modelID },
+    });
 
     yield { type: "run.started", runID, agentID: descriptor.id, sessionID: session.id };
 
