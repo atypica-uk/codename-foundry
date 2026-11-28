@@ -31,17 +31,22 @@ describe("buildBridgePlan", () => {
 });
 
 describe("validateToolReferences", () => {
-  it("allows built-in tool names", () => {
+  it("allows built-in tool names (pass-through)", () => {
     const plan = buildBridgePlan({ modelPolicy: policy }, [
       defineAgent({ id: "a", description: "d", system: "s", tools: ["read", "bash"] }),
     ]);
     expect(() => validateToolReferences(plan)).not.toThrow();
   });
 
-  it("throws UNKNOWN_TOOL for an unknown namespaced custom reference", () => {
-    const plan = buildBridgePlan({ modelPolicy: policy }, [
-      defineAgent({ id: "a", description: "d", system: "s", tools: ["custom:missing"] }),
+  it("allows a reference to a registered custom tool by bare name", () => {
+    const plan = buildBridgePlan({ modelPolicy: policy, tools: [scan] }, [
+      defineAgent({ id: "a", description: "d", system: "s", tools: ["security_scan"] }),
     ]);
+    expect(() => validateToolReferences(plan)).not.toThrow();
+  });
+
+  it("throws INVALID_DESCRIPTOR on duplicate custom tool names", () => {
+    const plan = buildBridgePlan({ modelPolicy: policy, tools: [scan, scan] }, []);
     expect(() => validateToolReferences(plan)).toThrowError(FoundryError);
   });
 });

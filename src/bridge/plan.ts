@@ -22,17 +22,14 @@ export function buildBridgePlan(
 }
 
 export function validateToolReferences(plan: BridgePlan): void {
-  const customNames = new Set(plan.tools.map((tool) => tool.name));
-  for (const agent of plan.agents) {
-    for (const ref of agent.tools ?? []) {
-      if (!ref.startsWith("custom:")) continue;
-      const name = ref.slice("custom:".length);
-      if (!customNames.has(name)) {
-        throw new FoundryError({
-          code: "UNKNOWN_TOOL",
-          message: `Agent "${agent.id}" references unknown custom tool "${name}"`,
-        });
-      }
+  const seen = new Set<string>();
+  for (const tool of plan.tools) {
+    if (seen.has(tool.name)) {
+      throw new FoundryError({
+        code: "INVALID_DESCRIPTOR",
+        message: `Duplicate custom tool name "${tool.name}"`,
+      });
     }
+    seen.add(tool.name);
   }
 }
