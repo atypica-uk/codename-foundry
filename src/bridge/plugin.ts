@@ -1,0 +1,85 @@
+import type { AgentDescriptor } from "../descriptors/agent";
+import type { ToolDescriptor } from "../descriptors/tool";
+import { resolveModel } from "../descriptors/model";
+import type { BridgePlan } from "./plan";
+
+export interface BridgeAgentEditor {
+  list(): unknown[];
+  default(id: string | undefined): void;
+  update(id: string, update: (agent: Record<string, unknown>) => void, seed?: Record<string, unknown>): void;
+}
+
+export interface BridgeToolEditor {
+  list(): unknown[];
+  namespace(ns: { name: string; description: string }): void;
+  add(tool: Record<string, unknown>): void;
+}
+
+export interface BridgeModelEditor {
+  list(): unknown[];
+  default: { set(providerID: string, modelID: string): void };
+}
+
+export interface BridgeContext {
+  agent: { transform(cb: (editor: BridgeAgentEditor) => void): Promise<unknown> } & BridgeAgentEditor;
+  tool: { transform(cb: (editor: BridgeToolEditor) => void): Promise<unknown> } & BridgeToolEditor;
+  model: { transform(cb: (editor: BridgeModelEditor) => void): Promise<unknown> } & BridgeModelEditor;
+}
+
+export interface BridgePlugin {
+  id: string;
+  setup(ctx: BridgeContext): Promise<void>;
+}
+
+function toOpenCodeAgent(agent: AgentDescriptor, plan: BridgePlan): Record<string, unknown> {
+  const model = resolveModel(agent.model, plan.policy);
+  return {
+    description: agent.description,
+    system: agent.system,
+    mode: agent.mode ?? "primary",
+    model: {
+      providerID: model.providerID,
+      id: model.modelID,
+    },
+    tools: agent.tools ?? [],
+    permissions: agent.permissions ?? [],
+  };
+}
+
+function toOpenCodeTool(tool: ToolDescriptor): Record<string, unknown> {
+  return {
+    name: tool.name,
+    description: tool.description,
+    input: tool.input,
+    execute: tool.execute,
+    namespace: tool.namespace,
+  };
+}
+
+export function createBridgePlugin(plan: BridgePlan): BridgePlugin {
+  return {
+    id: "foundry.bridge",
+    async setup(ctx) {
+      await ctx.agent.transform((editor) => {
+        for (const agent of plan.agents) {
+          editor.update(agent.id, (draft) => {
+            Object.assign(draft, toOpenCodeAgent(agent, plan));
+          });
+        }
+      });
+
+      if (plan.tools.length > 0) {
+        await ctx.tool.transform((editor) => {
+          for (const tool of plan.tools) {
+            editor.add(toOpenCodeTool(tool));
+          }
+        });
+      }
+
+      await ctx.model.transform((editor) => {
+        const fallback = resolveModel(undefined, plan.policy);
+        editor.default.set(fallback.providerID, fallback.modelID);
+      });
+    },
+  };
+}
