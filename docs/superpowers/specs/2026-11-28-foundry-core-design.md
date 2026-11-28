@@ -118,9 +118,10 @@ applies:
   (`id`, `description`, `system`, `mode`, nested `model`). OpenCode's `Agent.Info`
   has no `tools` field, so tool selection is **not** set here.
 - `ctx.tool.transform` — one OpenCode tool per custom `ToolDescriptor`.
-- `ctx.model.transform` / `ctx.provider.transform` — **only** to set the
-  tier→model mapping and `model.default` from the `ModelPolicy`. We rely on
-  OpenCode's existing provider catalog rather than re-registering providers.
+- `ctx.model.transform` — **only** to set `model.default` from the `ModelPolicy`'s
+  `defaultTier`. Each agent's own tier is resolved to a concrete `{ providerID, id }`
+  and set inline on the agent (see above). We rely on OpenCode's existing provider
+  catalog rather than re-registering providers (`ctx.provider.transform` is not used).
 - `ctx.session.hook("context", …)` — **per-agent tool scoping.** The request hook
   event exposes `agent` and a mutable `tools` map; the bridge deletes every tool not
   in the current agent's `tools[]` allowlist. An agent that omits `tools` is left
@@ -137,12 +138,16 @@ The bridge is the single, swappable seam to the runtime.
 3. Ensure host is booted (lazy, once per handle) with catalog + bridge installed.
 4. `sessions.create({ location: { directory } })` (or reuse `input.sessionID`).
 5. `switchAgent` / `switchModel` to our registered agent id + resolved model.
-6. Subscribe `events.subscribe({ signal })`; emit `run.started`.
-7. `sessions.prompt({ sessionID, text })`.
-8. Translate incoming SDK events → `FoundryEvent` (`text.delta`, `tool.*`, …) and
-   yield them.
-9. On settle → assemble `RunResult`, emit `run.completed`. Abort/error →
-   `run.failed` + normalized `FoundryError`.
+6. Emit `run.started`.
+7. `sessions.prompt({ sessionID, text, files })`.
+8. Subscribe `events.subscribe({ signal })` and translate SDK events → `FoundryEvent`
+   (`text.delta`, `tool.*`, …), yielding them as they arrive.
+9. **Completion:** race event consumption against `sessions.wait({ sessionID })` (the
+   event stream is long-lived and does not end on its own). When `wait` resolves,
+   stop consuming and assemble `RunResult` → emit `run.completed`. User abort
+   (`input.signal`) → `run.completed` with `status: "aborted"`. Any error →
+   `run.failed` + normalized `FoundryError`. Setup failures (host boot, session
+   create, switches) are also normalized and surfaced as `run.failed`.
 
 `run(agent, input)` is a thin wrapper that drains the stream and resolves to the
 final `RunResult`.
