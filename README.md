@@ -71,3 +71,32 @@ for await (const event of foundry.stream("architect", { prompt: "Design a CLI to
 
 Foundation only. Multi-agent orchestration, the agent library, and interfaces
 (CLI/UI) are separate, later layers built on this core.
+
+## Development
+
+```sh
+mise install          # node + pnpm
+mise run test         # unit tests (offline, no secrets)
+mise run typecheck
+mise run build
+```
+
+### Integration tests (opt-in, calls a real model)
+
+`test/integration/` boots the real embedded OpenCode host and runs an agent
+against OpenRouter (`deepseek/deepseek-v4.1-flash`). It is **excluded from
+`mise run test`** and only runs when opted in with a key available:
+
+```sh
+mise run test-integration        # sets FOUNDRY_INTEGRATION=1
+```
+
+The key is resolved in this order:
+
+1. `OPENROUTER_API_KEY` environment variable
+2. `.env` in the repo root (git-ignored — copy `.env.example`)
+3. `~/.local/share/opencode/auth.json` (your existing OpenCode login)
+
+Without a key (or without `FOUNDRY_INTEGRATION=1`) the tests skip cleanly. In CI,
+provide `OPENROUTER_API_KEY` from repository secrets. Keys are never logged or
+committed.
