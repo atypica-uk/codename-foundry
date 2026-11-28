@@ -200,13 +200,13 @@ pnpm = "9"
 run = "pnpm install"
 
 [tasks.test]
-run = "vitest run"
+run = "pnpm exec vitest run"
 
 [tasks.typecheck]
-run = "tsc --noEmit"
+run = "pnpm exec tsc --noEmit"
 
 [tasks.build]
-run = "tsup"
+run = "pnpm exec tsup"
 ```
 
 - [ ] **Step 4: Create `src/index.ts`**
