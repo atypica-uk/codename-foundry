@@ -1,4 +1,4 @@
-import { normalizeError } from "./errors";
+import { FoundryError, normalizeError } from "./errors";
 import type { RawEvent } from "./events";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
@@ -34,14 +34,9 @@ export async function createHost(
       const host = await OpenCode.create({ plugins: [plugin as never] });
       return host as unknown as Host;
     }
-    const { OpenCode: client } = (await import("@opencode/client")) as unknown as {
-      OpenCode: {
-        make(input: { baseUrl: string; headers?: Record<string, string> }): Host;
-      };
-    };
-    return client.make({
-      baseUrl: options && options.mode === "client" ? options.baseURL : "",
-      headers: options && options.mode === "client" ? options.headers : undefined,
+    throw new FoundryError({
+      code: "RUNTIME_BOOT_FAILED",
+      message: "Client runtime mode is not yet implemented",
     });
   } catch (error) {
     throw normalizeError(error, "RUNTIME_BOOT_FAILED", "Failed to start OpenCode runtime");

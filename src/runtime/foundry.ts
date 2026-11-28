@@ -87,7 +87,8 @@ export async function createFoundry(
     try {
       await runtime.sessions.prompt({ sessionID: session.id, text: input.prompt });
       for await (const raw of runtime.events.subscribe({ signal: input.signal })) {
-        if (raw.sessionID && raw.sessionID !== session.id) continue;
+        const eventSession = raw.data?.sessionID;
+        if (typeof eventSession === "string" && eventSession !== session.id) continue;
         for (const event of translateRawEvent(raw)) {
           if (event.type === "text.delta") deltas.push(event.text);
           yield event;

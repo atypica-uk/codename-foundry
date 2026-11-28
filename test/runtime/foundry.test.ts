@@ -12,15 +12,19 @@ const policy = {
   defaultTier: "balanced" as const,
 };
 
-function fakeHost() {
-  const raw = [
-    { type: "session.text.delta", sessionID: "ses_1", data: { sessionID: "ses_1", delta: "hi" } },
-    { type: "session.text.delta", sessionID: "ses_1", data: { sessionID: "ses_1", delta: " there" } },
+function fakeHost(override: {
+  sessionID?: string;
+  raw?: Array<Record<string, unknown>>;
+} = {}) {
+  const sessionID = override.sessionID ?? "ses_1";
+  const raw = override.raw ?? [
+    { type: "session.text.delta", data: { sessionID: "ses_1", delta: "hi" } },
+    { type: "session.text.delta", data: { sessionID: "ses_1", delta: " there" } },
   ];
   let closed = false;
   const host = {
     sessions: {
-      create: async () => ({ id: "ses_1" }),
+      create: async () => ({ id: sessionID }),
       prompt: async () => {},
       switchAgent: async () => {},
       switchModel: async () => {},
@@ -78,5 +82,20 @@ describe("createFoundry (embedded via injected host)", () => {
     const { host } = fakeHost();
     const foundry = await createFoundry({ modelPolicy: policy }, { __host: host } as never);
     await expect(foundry.run("nope", { prompt: "x" })).rejects.toThrowError(/nope/);
+  });
+
+  it("ignores events from other sessions", async () => {
+    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
+    const { host } = fakeHost({
+      sessionID: "ses_1",
+      raw: [
+        { type: "session.text.delta", data: { sessionID: "other", delta: "nope" } },
+        { type: "session.text.delta", data: { sessionID: "ses_1", delta: "yes" } },
+      ],
+    });
+    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+
+    const result = await foundry.run("architect", { prompt: "x" });
+    expect(result.output).toBe("yes");
   });
 });
