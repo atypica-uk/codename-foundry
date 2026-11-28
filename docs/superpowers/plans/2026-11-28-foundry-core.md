@@ -16,7 +16,8 @@
 - Only `src/bridge/**` and `src/runtime/**` may import `@opencode/*`. `src/descriptors/**`, `src/config/**`, `src/loader/**`, `src/types.ts` must stay pure.
 - No code comments in source files.
 - Package name (until renamed): `@foundry/core`. Version starts at `0.0.0`.
-- Tests live under `test/` mirroring `src/`; run with `pnpm test` (vitest run).
+- Tests live under `test/` mirroring `src/`; run with `mise run test` (== `vitest run`).
+- Tool versions pinned via **mise** (`mise.toml`); run tasks with `mise run <task>` where tasks are `install`, `test`, `typecheck`, `build`. `mise run test <path>` runs vitest against `<path>`.
 - Every task ends with a commit.
 
 ---
@@ -24,6 +25,7 @@
 ## File Structure
 
 ```
+mise.toml
 package.json
 tsconfig.json
 tsup.config.ts
@@ -94,7 +96,7 @@ resolveModel(ref: ModelRef | undefined, policy: ModelPolicy): ConcreteModel
 ### Task 1: Project scaffolding & toolchain
 
 **Files:**
-- Create: `package.json`, `tsconfig.json`, `tsup.config.ts`, `vitest.config.ts`
+- Create: `mise.toml`, `package.json`, `tsconfig.json`, `tsup.config.ts`, `vitest.config.ts`
 - Create: `src/index.ts`
 - Test: `test/index.test.ts`
 
@@ -163,7 +165,7 @@ resolveModel(ref: ModelRef | undefined, policy: ModelPolicy): ConcreteModel
 }
 ```
 
-- [ ] **Step 3: Create `tsup.config.ts` and `vitest.config.ts`**
+- [ ] **Step 3: Create `tsup.config.ts`, `vitest.config.ts`, and `mise.toml`**
 
 ```ts
 import { defineConfig } from "tsup";
@@ -188,6 +190,24 @@ export default defineConfig({
 });
 ```
 
+```toml
+[tools]
+node = "22"
+pnpm = "9"
+
+[tasks.install]
+run = "pnpm install"
+
+[tasks.test]
+run = "vitest run"
+
+[tasks.typecheck]
+run = "tsc --noEmit"
+
+[tasks.build]
+run = "tsup"
+```
+
 - [ ] **Step 4: Create `src/index.ts`**
 
 ```ts
@@ -209,13 +229,13 @@ describe("package", () => {
 
 - [ ] **Step 6: Install deps and run the test**
 
-Run: `pnpm install && pnpm test`
-Expected: 1 test passes. Then run `pnpm typecheck` → no errors.
+Run: `mise install && mise run install && mise run test`
+Expected: 1 test passes. Then run `mise run typecheck` → no errors.
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add package.json tsconfig.json tsup.config.ts vitest.config.ts src/index.ts test/index.test.ts pnpm-lock.yaml
+git add mise.toml package.json tsconfig.json tsup.config.ts vitest.config.ts src/index.ts test/index.test.ts pnpm-lock.yaml
 git commit -m "chore: scaffold @foundry/core package and toolchain"
 ```
 
@@ -301,7 +321,7 @@ describe("FoundryError", () => {
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `pnpm test test/runtime/errors.test.ts`
+Run: `mise run test test/runtime/errors.test.ts`
 Expected: FAIL — cannot resolve `../../src/runtime/errors`.
 
 - [ ] **Step 4: Implement `src/runtime/errors.ts`**
@@ -378,7 +398,7 @@ export function normalizeError(
 
 - [ ] **Step 5: Run tests to verify they pass**
 
-Run: `pnpm test test/runtime/errors.test.ts`
+Run: `mise run test test/runtime/errors.test.ts`
 Expected: 4 tests PASS.
 
 - [ ] **Step 6: Commit**
@@ -468,7 +488,7 @@ describe("defineModelPolicy", () => {
 
 - [ ] **Step 3: Run test to verify it fails**
 
-Run: `pnpm test test/descriptors/model.test.ts`
+Run: `mise run test test/descriptors/model.test.ts`
 Expected: FAIL — cannot resolve `../../src/descriptors/model`.
 
 - [ ] **Step 4: Implement `src/descriptors/model.ts`**
@@ -600,7 +620,7 @@ export * from "./agent";
 
 - [ ] **Step 8: Run tests and typecheck**
 
-Run: `pnpm test test/descriptors && pnpm typecheck`
+Run: `mise run test test/descriptors && mise run typecheck`
 Expected: all descriptor tests PASS, no type errors.
 
 - [ ] **Step 9: Commit**
@@ -661,7 +681,7 @@ describe("defineTool", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test test/descriptors/tool.test.ts`
+Run: `mise run test test/descriptors/tool.test.ts`
 Expected: FAIL — cannot resolve `../../src/descriptors/tool`.
 
 - [ ] **Step 3: Implement `src/descriptors/tool.ts`**
@@ -720,7 +740,7 @@ export * from "./tool";
 
 - [ ] **Step 5: Run tests and typecheck**
 
-Run: `pnpm test test/descriptors/tool.test.ts && pnpm typecheck`
+Run: `mise run test test/descriptors/tool.test.ts && mise run typecheck`
 Expected: tests PASS, no type errors.
 
 - [ ] **Step 6: Commit**
@@ -774,7 +794,7 @@ describe("defineConfig", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test test/config/config.test.ts`
+Run: `mise run test test/config/config.test.ts`
 Expected: FAIL — cannot resolve `../../src/config/config`.
 
 - [ ] **Step 3: Implement `src/config/config.ts`**
@@ -810,7 +830,7 @@ export * from "./config";
 
 - [ ] **Step 5: Run test and typecheck**
 
-Run: `pnpm test test/config/config.test.ts && pnpm typecheck`
+Run: `mise run test test/config/config.test.ts && mise run typecheck`
 Expected: tests PASS, no type errors.
 
 - [ ] **Step 6: Commit**
@@ -895,7 +915,7 @@ describe("loadAgents", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test test/loader/loadAgents.test.ts`
+Run: `mise run test test/loader/loadAgents.test.ts`
 Expected: FAIL — cannot resolve loader modules.
 
 - [ ] **Step 3: Implement `src/loader/frontmatter.ts`**
@@ -966,7 +986,7 @@ export * from "./loadAgents";
 
 - [ ] **Step 6: Run tests and typecheck**
 
-Run: `pnpm test test/loader/loadAgents.test.ts && pnpm typecheck`
+Run: `mise run test test/loader/loadAgents.test.ts && mise run typecheck`
 Expected: tests PASS, no type errors.
 
 - [ ] **Step 7: Commit**
@@ -1045,7 +1065,7 @@ describe("validateToolReferences", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test test/bridge/plan.test.ts`
+Run: `mise run test test/bridge/plan.test.ts`
 Expected: FAIL — cannot resolve `../../src/bridge/plan`.
 
 - [ ] **Step 3: Implement `src/bridge/plan.ts`**
@@ -1099,7 +1119,7 @@ export * from "./plan";
 
 - [ ] **Step 5: Run tests and typecheck**
 
-Run: `pnpm test test/bridge/plan.test.ts && pnpm typecheck`
+Run: `mise run test test/bridge/plan.test.ts && mise run typecheck`
 Expected: tests PASS, no type errors.
 
 - [ ] **Step 6: Commit**
@@ -1219,7 +1239,7 @@ describe("createBridgePlugin", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test test/bridge/plugin.test.ts`
+Run: `mise run test test/bridge/plugin.test.ts`
 Expected: FAIL — cannot resolve `../../src/bridge/plugin`.
 
 - [ ] **Step 3: Implement `src/bridge/plugin.ts`**
@@ -1319,7 +1339,7 @@ export * from "./plugin";
 
 - [ ] **Step 5: Run tests and typecheck**
 
-Run: `pnpm test test/bridge/plugin.test.ts && pnpm typecheck`
+Run: `mise run test test/bridge/plugin.test.ts && mise run typecheck`
 Expected: tests PASS, no type errors.
 
 - [ ] **Step 6: Commit**
@@ -1387,7 +1407,7 @@ describe("translateRawEvent", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test test/runtime/events.test.ts`
+Run: `mise run test test/runtime/events.test.ts`
 Expected: FAIL — cannot resolve `../../src/runtime/events`.
 
 - [ ] **Step 3: Implement `src/runtime/events.ts`**
@@ -1480,7 +1500,7 @@ export function translateRawEvent(raw: RawEvent): FoundryEvent | undefined {
 
 - [ ] **Step 4: Run tests and typecheck**
 
-Run: `pnpm test test/runtime/events.test.ts && pnpm typecheck`
+Run: `mise run test test/runtime/events.test.ts && mise run typecheck`
 Expected: tests PASS, no type errors.
 
 - [ ] **Step 5: Commit**
@@ -1596,7 +1616,7 @@ describe("createFoundry (embedded via injected host)", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test test/runtime/foundry.test.ts`
+Run: `mise run test test/runtime/foundry.test.ts`
 Expected: FAIL — cannot resolve `../../src/runtime/foundry`.
 
 - [ ] **Step 3: Implement `src/runtime/runtime.ts`**
@@ -1805,7 +1825,7 @@ export * from "./foundry";
 
 - [ ] **Step 6: Run tests and typecheck**
 
-Run: `pnpm test test/runtime/foundry.test.ts && pnpm typecheck`
+Run: `mise run test test/runtime/foundry.test.ts && mise run typecheck`
 Expected: 4 tests PASS, no type errors.
 
 - [ ] **Step 7: Commit**
@@ -1857,7 +1877,7 @@ describe("public API", () => {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm test test/index.test.ts`
+Run: `mise run test test/index.test.ts`
 Expected: FAIL — `createFoundry` etc. not exported from `../src/index`.
 
 - [ ] **Step 3: Implement `src/index.ts`**
@@ -1874,7 +1894,7 @@ export * from "./runtime";
 
 - [ ] **Step 4: Run tests and typecheck**
 
-Run: `pnpm test && pnpm typecheck`
+Run: `mise run test && mise run typecheck`
 Expected: entire suite PASS, no type errors.
 
 - [ ] **Step 5: Create `README.md`**
@@ -1957,7 +1977,7 @@ Foundation only. Multi-agent orchestration, the agent library, and interfaces
 
 - [ ] **Step 6: Verify the build**
 
-Run: `pnpm build`
+Run: `mise run build`
 Expected: `dist/index.js` and `dist/index.d.ts` produced with no errors.
 
 - [ ] **Step 7: Commit**
