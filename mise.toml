@@ -8,6 +8,9 @@ run = "pnpm install"
 [tasks.test]
 run = "pnpm exec vitest run"
 
+[tasks.test-integration]
+run = "FOUNDRY_INTEGRATION=1 pnpm exec vitest run --config vitest.integration.config.ts"
+
 [tasks.typecheck]
 run = "pnpm exec tsc --noEmit"
 
