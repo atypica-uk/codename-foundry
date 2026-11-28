@@ -1,5 +1,5 @@
 import { FoundryError, normalizeError } from "./errors";
-import type { RawEvent } from "./events";
+import type { Attachment, RawEvent } from "./events";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
 
@@ -10,12 +10,13 @@ export interface HostSession {
 export interface Host {
   sessions: {
     create(input: { location: { directory: string } }): Promise<HostSession>;
-    prompt(input: { sessionID: string; text: string }): Promise<unknown>;
+    prompt(input: { sessionID: string; text: string; files?: Attachment[] }): Promise<unknown>;
     switchAgent(input: { sessionID: string; agent: string }): Promise<unknown>;
     switchModel(input: {
       sessionID: string;
       model: { providerID: string; id: string };
     }): Promise<unknown>;
+    wait(input: { sessionID: string }): Promise<unknown>;
   };
   events: {
     subscribe(input?: { signal?: AbortSignal }): AsyncIterable<RawEvent>;

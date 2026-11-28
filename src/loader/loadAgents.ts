@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defineAgent, type AgentDescriptor } from "../descriptors/agent";
+import { FoundryError, isFoundryError } from "../runtime/errors";
 import { parseFrontmatter } from "./frontmatter";
 
 export function parseAgentFile(raw: string, source?: string): AgentDescriptor {
@@ -9,6 +10,14 @@ export function parseAgentFile(raw: string, source?: string): AgentDescriptor {
     return defineAgent({ ...data, system: content.trim() });
   } catch (error) {
     const label = source ? ` (${source})` : "";
+    if (isFoundryError(error)) {
+      throw new FoundryError({
+        code: error.code,
+        message: `Failed to parse agent${label}: ${error.message}`,
+        details: error.details,
+        cause: error,
+      });
+    }
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Failed to parse agent${label}: ${message}`);
   }

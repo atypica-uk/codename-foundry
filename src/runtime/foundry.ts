@@ -66,29 +66,60 @@ export async function createFoundry(
     const descriptor = resolveDescriptor(ref);
     const runID = newRunID();
     const model = resolveModel(descriptor.model, plan.policy);
-    const runtime = await ensureHost();
 
-    const session = input.sessionID
-      ? { id: input.sessionID }
-      : await runtime.sessions.create({ location: { directory: input.directory ?? process.cwd() } });
+    let runtime: Host;
+    let sessionID: string;
+    try {
+      runtime = await ensureHost();
+      sessionID = input.sessionID
+        ? input.sessionID
+        : (
+            await runtime.sessions.create({
+              location: { directory: input.directory ?? process.cwd() },
+            })
+          ).id;
+      await runtime.sessions.switchAgent({ sessionID, agent: descriptor.id });
+      await runtime.sessions.switchModel({
+        sessionID,
+        model: { providerID: model.providerID, id: model.modelID },
+      });
+    } catch (error) {
+      yield {
+        type: "run.failed",
+        error: normalizeError(error, "RUN_FAILED", "Failed to prepare run"),
+      };
+      return;
+    }
 
-    await runtime.sessions.switchAgent({ sessionID: session.id, agent: descriptor.id });
-    await runtime.sessions.switchModel({
-      sessionID: session.id,
-      model: { providerID: model.providerID, id: model.modelID },
-    });
-
-    yield { type: "run.started", runID, agentID: descriptor.id, sessionID: session.id };
+    yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
 
     const deltas: string[] = [];
     let failure: FoundryError | undefined;
     let aborted = false;
 
     try {
-      await runtime.sessions.prompt({ sessionID: session.id, text: input.prompt });
-      for await (const raw of runtime.events.subscribe({ signal: input.signal })) {
+      await runtime.sessions.prompt({
+        sessionID,
+        text: input.prompt,
+        files: input.files,
+      });
+
+      const iterator = runtime.events.subscribe({ signal: input.signal })[Symbol.asyncIterator]();
+      const completion = runtime.sessions.wait({ sessionID }).then(() => "done" as const);
+
+      for (;;) {
+        const next = await Promise.race([
+          iterator.next().then((result) => ({ kind: "event" as const, result })),
+          completion.then(() => ({ kind: "done" as const })),
+        ]);
+        if (next.kind === "done") {
+          await iterator.return?.(undefined);
+          break;
+        }
+        if (next.result.done) break;
+        const raw = next.result.value;
         const eventSession = raw.data?.sessionID;
-        if (typeof eventSession === "string" && eventSession !== session.id) continue;
+        if (typeof eventSession === "string" && eventSession !== sessionID) continue;
         for (const event of translateRawEvent(raw)) {
           if (event.type === "text.delta") deltas.push(event.text);
           yield event;
@@ -96,7 +127,7 @@ export async function createFoundry(
       }
     } catch (error) {
       aborted = input.signal?.aborted ?? false;
-      failure = normalizeError(error, aborted ? "ABORTED" : "RUN_FAILED");
+      if (!aborted) failure = normalizeError(error, "RUN_FAILED");
     }
 
     if (failure) {
@@ -106,7 +137,7 @@ export async function createFoundry(
 
     const result: RunResult = {
       runID,
-      sessionID: session.id,
+      sessionID,
       output: deltas.join(""),
       status: aborted ? "aborted" : "completed",
     };

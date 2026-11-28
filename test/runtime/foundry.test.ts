@@ -22,17 +22,25 @@ function fakeHost(override: {
     { type: "session.text.delta", data: { sessionID: "ses_1", delta: " there" } },
   ];
   let closed = false;
+  let resolveStreamEnded: () => void = () => {};
+  const streamEnded = new Promise<void>((resolve) => {
+    resolveStreamEnded = resolve;
+  });
   const host = {
     sessions: {
       create: async () => ({ id: sessionID }),
       prompt: async () => {},
       switchAgent: async () => {},
       switchModel: async () => {},
+      wait: async () => {
+        await streamEnded;
+      },
     },
     events: {
       subscribe: () => ({
         async *[Symbol.asyncIterator]() {
           for (const event of raw) yield event;
+          resolveStreamEnded();
         },
       }),
     },
@@ -97,5 +105,38 @@ describe("createFoundry (embedded via injected host)", () => {
 
     const result = await foundry.run("architect", { prompt: "x" });
     expect(result.output).toBe("yes");
+  });
+
+  it("completes when session.wait resolves even if the event stream never ends", async () => {
+    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
+    let yielded = 0;
+    const host = {
+      sessions: {
+        create: async () => ({ id: "ses_1" }),
+        prompt: async () => {},
+        switchAgent: async () => {},
+        switchModel: async () => {},
+        wait: async () => {
+          while (yielded < 3) await new Promise((resolve) => setTimeout(resolve, 1));
+        },
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            for (;;) {
+              yielded += 1;
+              yield { type: "session.text.delta", data: { sessionID: "ses_1", delta: "x" } };
+              await new Promise((resolve) => setImmediate(resolve));
+            }
+          },
+        }),
+      },
+      async close() {},
+    };
+    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+
+    const result = await foundry.run("architect", { prompt: "loop" });
+    expect(result.status).toBe("completed");
+    expect(yielded).toBeGreaterThanOrEqual(3);
   });
 });
