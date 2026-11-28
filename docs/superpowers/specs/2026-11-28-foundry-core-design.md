@@ -359,9 +359,12 @@ export default defineConfig({
 - `loadAgents(dir)` reads `agents/*.md`, validates frontmatter, returns
   `AgentDescriptor[]`. Code-defined and markdown agents are interchangeable — both
   feed `createFoundry({ agents })` or pass directly to `run()`.
-- `tools[]` names resolve in order: **custom registry** (ToolDescriptors) →
-  **built-in OpenCode tools** → **MCP** tools. Unknown names fail fast with a clear
-  error.
+- `tools[]` entries are **plain tool names, passed through unchanged** to OpenCode.
+  A name resolves to a custom (foundation-authored) tool registered under the same
+  `name`, a built-in OpenCode tool, or an MCP tool. The foundation validates
+  custom-tool *definitions* (unique names); names it does not recognise are passed
+  through, since OpenCode owns built-in/MCP resolution. (OpenCode tool names cannot
+  contain `:`, so no `custom:`-style prefix is used.)
 - `createFoundry(config)` wires the catalog, builds the bridge plugin, and lazily
   boots the host on first run.
 

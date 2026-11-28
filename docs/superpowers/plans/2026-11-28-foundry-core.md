@@ -1048,17 +1048,22 @@ describe("buildBridgePlan", () => {
 });
 
 describe("validateToolReferences", () => {
-  it("allows built-in tool names", () => {
+  it("allows built-in tool names (pass-through)", () => {
     const plan = buildBridgePlan({ modelPolicy: policy }, [
       defineAgent({ id: "a", description: "d", system: "s", tools: ["read", "bash"] }),
     ]);
     expect(() => validateToolReferences(plan)).not.toThrow();
   });
 
-  it("throws UNKNOWN_TOOL for an unknown namespaced custom reference", () => {
-    const plan = buildBridgePlan({ modelPolicy: policy }, [
-      defineAgent({ id: "a", description: "d", system: "s", tools: ["custom:missing"] }),
+  it("allows a reference to a registered custom tool by bare name", () => {
+    const plan = buildBridgePlan({ modelPolicy: policy, tools: [scan] }, [
+      defineAgent({ id: "a", description: "d", system: "s", tools: ["security_scan"] }),
     ]);
+    expect(() => validateToolReferences(plan)).not.toThrow();
+  });
+
+  it("throws INVALID_DESCRIPTOR on duplicate custom tool names", () => {
+    const plan = buildBridgePlan({ modelPolicy: policy, tools: [scan, scan] }, []);
     expect(() => validateToolReferences(plan)).toThrowError(FoundryError);
   });
 });
@@ -1096,18 +1101,15 @@ export function buildBridgePlan(
 }
 
 export function validateToolReferences(plan: BridgePlan): void {
-  const customNames = new Set(plan.tools.map((tool) => tool.name));
-  for (const agent of plan.agents) {
-    for (const ref of agent.tools ?? []) {
-      if (!ref.startsWith("custom:")) continue;
-      const name = ref.slice("custom:".length);
-      if (!customNames.has(name)) {
-        throw new FoundryError({
-          code: "UNKNOWN_TOOL",
-          message: `Agent "${agent.id}" references unknown custom tool "${name}"`,
-        });
-      }
+  const seen = new Set<string>();
+  for (const tool of plan.tools) {
+    if (seen.has(tool.name)) {
+      throw new FoundryError({
+        code: "INVALID_DESCRIPTOR",
+        message: `Duplicate custom tool name "${tool.name}"`,
+      });
     }
+    seen.add(tool.name);
   }
 }
 ```
