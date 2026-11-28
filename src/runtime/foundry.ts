@@ -130,6 +130,8 @@ export async function createFoundry(
       if (!aborted) failure = normalizeError(error, "RUN_FAILED");
     }
 
+    aborted = aborted || (input.signal?.aborted ?? false);
+
     if (failure) {
       yield { type: "run.failed", error: failure };
       return;

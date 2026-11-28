@@ -139,4 +139,61 @@ describe("createFoundry (embedded via injected host)", () => {
     expect(result.status).toBe("completed");
     expect(yielded).toBeGreaterThanOrEqual(3);
   });
+
+  it("reports aborted status when the signal aborts mid-run", async () => {
+    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
+    const controller = new AbortController();
+    const host = {
+      sessions: {
+        create: async () => ({ id: "ses_1" }),
+        prompt: async () => {
+          controller.abort();
+        },
+        switchAgent: async () => {},
+        switchModel: async () => {},
+        wait: () => new Promise<never>(() => {}),
+      },
+      events: {
+        subscribe: (input?: { signal?: AbortSignal }) => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "session.text.delta", data: { sessionID: "ses_1", delta: "partial" } };
+            if (input?.signal?.aborted) return;
+          },
+        }),
+      },
+      async close() {},
+    };
+    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+
+    const result = await foundry.run("architect", { prompt: "x", signal: controller.signal });
+    expect(result.status).toBe("aborted");
+  });
+
+  it("forwards input files to the prompt", async () => {
+    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
+    let seenFiles: unknown;
+    const host = {
+      sessions: {
+        create: async () => ({ id: "ses_1" }),
+        prompt: async (input: { files?: unknown }) => {
+          seenFiles = input.files;
+        },
+        switchAgent: async () => {},
+        switchModel: async () => {},
+        wait: async () => {},
+      },
+      events: {
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { type: "session.text.delta", data: { sessionID: "ses_1", delta: "ok" } };
+          },
+        }),
+      },
+      async close() {},
+    };
+    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+
+    await foundry.run("architect", { prompt: "x", files: [{ uri: "file:///a.md" }] });
+    expect(seenFiles).toEqual([{ uri: "file:///a.md" }]);
+  });
 });

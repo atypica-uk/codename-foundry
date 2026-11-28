@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseFrontmatter } from "../../src/loader/frontmatter";
 import { loadAgents, parseAgentFile } from "../../src/loader/loadAgents";
+import { FoundryError } from "../../src/runtime/errors";
 
 const agentFile = `---
 id: architect
@@ -37,6 +38,17 @@ describe("parseAgentFile", () => {
     expect(agent.id).toBe("architect");
     expect(agent.system).toBe("You are the Architect.");
     expect(agent.model).toEqual({ tier: "powerful" });
+  });
+
+  it("preserves FoundryError code when an agent is malformed", () => {
+    const malformed = "---\nid: Bad ID!\ndescription: d\n---\nSystem\n";
+    try {
+      parseAgentFile(malformed, "bad.md");
+      throw new Error("should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(FoundryError);
+      expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+    }
   });
 });
 
