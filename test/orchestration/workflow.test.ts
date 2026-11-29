@@ -10,6 +10,17 @@ const step = (id: string, agent: string, produces: string, consumes?: string[]) 
   prompt: () => "do the thing",
 });
 
+function expectInvalid(fn: () => unknown): FoundryError {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(FoundryError);
+    expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+    return error as FoundryError;
+  }
+  throw new Error("expected defineWorkflow to throw");
+}
+
 describe("defineWorkflow", () => {
   it("returns the descriptor unchanged for a valid workflow", () => {
     const wf = { id: "w", steps: [step("a", "agent-a", "art-a"), step("b", "agent-b", "art-b", ["art-a"])] };
@@ -18,31 +29,30 @@ describe("defineWorkflow", () => {
 
   it("throws INVALID_DESCRIPTOR for duplicate step ids", () => {
     const wf = { id: "w", steps: [step("a", "x", "one"), step("a", "y", "two")] };
-    expect(() => defineWorkflow(wf)).toThrowError(FoundryError);
+    expectInvalid(() => defineWorkflow(wf));
   });
 
   it("throws INVALID_DESCRIPTOR for duplicate artifact names", () => {
     const wf = { id: "w", steps: [step("a", "x", "dup"), step("b", "y", "dup")] };
-    expect(() => defineWorkflow(wf)).toThrowError(FoundryError);
+    expectInvalid(() => defineWorkflow(wf));
   });
 
-  it("throws when a step consumes an artifact not produced earlier", () => {
+  it("throws INVALID_DESCRIPTOR when a step consumes an artifact not produced earlier", () => {
     const wf = { id: "w", steps: [step("a", "x", "one", ["missing"]), step("b", "y", "two")] };
-    try {
-      defineWorkflow(wf);
-      throw new Error("should have thrown");
-    } catch (error) {
-      expect(error).toBeInstanceOf(FoundryError);
-      expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
-    }
+    expectInvalid(() => defineWorkflow(wf));
   });
 
-  it("throws when output references an unknown artifact", () => {
+  it("throws INVALID_DESCRIPTOR when a step entry is not an object", () => {
+    const wf = { id: "w", steps: [null as never] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("throws INVALID_DESCRIPTOR when output references an unknown artifact", () => {
     const wf = { id: "w", steps: [step("a", "x", "one")], output: "nope" };
-    expect(() => defineWorkflow(wf)).toThrowError(FoundryError);
+    expectInvalid(() => defineWorkflow(wf));
   });
 
-  it("throws when there are no steps", () => {
-    expect(() => defineWorkflow({ id: "w", steps: [] })).toThrowError(FoundryError);
+  it("throws INVALID_DESCRIPTOR when there are no steps", () => {
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [] }));
   });
 });

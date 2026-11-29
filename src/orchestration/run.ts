@@ -4,10 +4,7 @@ import type { WorkflowEvent, WorkflowInput, WorkflowResult } from "./events";
 import type { WorkflowDescriptor } from "./workflow";
 import type { Foundry } from "../runtime/foundry";
 import type { RunResult } from "../runtime/events";
-
-function newRunID(): string {
-  return `wf_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
-}
+import { newID } from "../runtime/ids";
 
 function resolveOutput(workflow: WorkflowDescriptor, artifacts: Record<string, unknown>): unknown {
   const last = workflow.steps[workflow.steps.length - 1];
@@ -25,7 +22,7 @@ export async function* streamWorkflow(
   workflow: WorkflowDescriptor,
   input: WorkflowInput,
 ): AsyncIterable<WorkflowEvent> {
-  const runID = newRunID();
+  const runID = newID("wf");
   const artifacts: Record<string, unknown> = {};
 
   yield { type: "workflow.started", workflowID: workflow.id, runID };
