@@ -35,7 +35,7 @@ describeIntegration("factory workflow (integration)", () => {
   });
 
   it(
-    "runs architect -> engineer -> reviewer and writes files",
+    "runs architect -> engineer -> (review -> fix)* and writes files",
     async () => {
       dir = await mkdtemp(join(tmpdir(), "foundry-factory-"));
       const hasBlocking = (review: unknown) =>

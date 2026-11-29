@@ -1,6 +1,7 @@
 /**
- * Reference factory runner: runs the Architect -> Engineer -> Reviewer workflow
- * against a target directory. Not part of the core package; manual smoke test.
+ * Reference factory runner: runs Architect -> Engineer -> (Review -> Fix)* against
+ * a target directory, looping until the reviewer reports clean (or maxIterations).
+ * Not part of the core package; manual smoke test.
  *
  * Usage: mise run factory -- <targetDir> "<idea>"
  */
