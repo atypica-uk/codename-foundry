@@ -5,7 +5,8 @@ export type FoundryErrorCode =
   | "INVALID_DESCRIPTOR"
   | "UNKNOWN_AGENT"
   | "RUNTIME_BOOT_FAILED"
-  | "RUN_FAILED";
+  | "RUN_FAILED"
+  | "ARTIFACT_VALIDATION_FAILED";
 
 export interface FoundryErrorOptions {
   code: FoundryErrorCode;
