@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { streamWorkflow, runWorkflow } from "../../src/orchestration/run";
 import { defineWorkflow } from "../../src/orchestration/workflow";
 import { defineAgent } from "../../src/descriptors/agent";
+import { FoundryError } from "../../src/runtime/errors";
 import type { Foundry } from "../../src/runtime/foundry";
 import type { FoundryEvent } from "../../src/runtime/events";
 
@@ -113,5 +115,62 @@ describe("streamWorkflow", () => {
     await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
       code: "RUN_FAILED",
     });
+  });
+});
+
+describe("streamWorkflow failures and abort", () => {
+  it("fails fast with UNKNOWN_AGENT when a step references a missing agent", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "missing", produces: { name: "one" }, prompt: () => "a" }],
+    });
+    const { foundry } = fakeFoundry({});
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({ code: "UNKNOWN_AGENT" });
+  });
+
+  it("propagates an agent run failure as a WorkflowError with the step id", async () => {
+    const failure = {
+      type: "run.failed",
+      error: new FoundryError({ code: "RUN_FAILED", message: "agent blew up" }),
+    } as const;
+    const { foundry } = fakeFoundry({ "agent-a": [failure as never] });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" }],
+    });
+
+    const events = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) events.push(event);
+
+    const failed = events.find((e) => e.type === "step.failed");
+    expect(failed?.type === "step.failed" && failed.error.code).toBe("RUN_FAILED");
+    expect(failed?.type === "step.failed" && failed.error.stepID).toBe("a");
+  });
+
+  it("fails with ARTIFACT_VALIDATION_FAILED when structured output is invalid", async () => {
+    const { foundry } = fakeFoundry({ "agent-a": completed("not json") });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "a", agent: "agent-a", produces: { name: "plan", schema: z.object({ title: z.string() }) }, prompt: () => "a" },
+      ],
+    });
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
+      code: "ARTIFACT_VALIDATION_FAILED",
+    });
+  });
+
+  it("reports aborted status when the run is aborted", async () => {
+    const aborted = [
+      { type: "text.delta", text: "partial" },
+      { type: "run.completed", result: { runID: "r", sessionID: "ses", output: "partial", status: "aborted" } },
+    ] as never;
+    const { foundry } = fakeFoundry({ "agent-a": aborted });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" }],
+    });
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+    expect(result.status).toBe("aborted");
   });
 });
