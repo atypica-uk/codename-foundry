@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeEvent } from "../examples/render";
+import { createRenderer, describeEvent } from "../examples/render";
 import type { WorkflowEvent } from "../src/orchestration/events";
 import { WorkflowError } from "../src/orchestration/errors";
 
@@ -87,5 +87,31 @@ describe("describeEvent", () => {
     } as WorkflowEvent;
     expect(wf(event, false)).toBeUndefined();
     expect(wf(event, true)).toBe("⚙ read");
+  });
+});
+
+describe("createRenderer", () => {
+  it("streams text deltas inline in verbose mode and newlines before the next line", () => {
+    const chunks: string[] = [];
+    const render = createRenderer({ verbose: true, write: (chunk) => chunks.push(chunk) });
+    render({ type: "step.event", workflowID: "w", stepID: "s", event: { type: "text.delta", text: "hello" } });
+    render({ type: "step.event", workflowID: "w", stepID: "s", event: { type: "text.delta", text: " world" } });
+    render({ type: "step.completed", workflowID: "w", stepID: "s", artifact: { name: "x", value: 1 } });
+    expect(chunks.join("")).toBe("hello world\n✓ s → x\n");
+  });
+
+  it("does not write text deltas in non-verbose mode", () => {
+    const chunks: string[] = [];
+    const render = createRenderer({ verbose: false, write: (chunk) => chunks.push(chunk) });
+    render({ type: "step.event", workflowID: "w", stepID: "s", event: { type: "text.delta", text: "hello" } });
+    expect(chunks.join("")).toBe("");
+  });
+
+  it("renders tool completion and failure lines in verbose mode", () => {
+    const chunks: string[] = [];
+    const render = createRenderer({ verbose: true, write: (chunk) => chunks.push(chunk) });
+    render({ type: "step.event", workflowID: "w", stepID: "s", event: { type: "tool.completed", tool: "read", result: { content: "ok" } } });
+    render({ type: "step.event", workflowID: "w", stepID: "s", event: { type: "tool.failed", tool: "bash", error: new Error("boom") as never } });
+    expect(chunks.join("")).toBe("⚙ read ✓\n⚙ bash ✗\n");
   });
 });
