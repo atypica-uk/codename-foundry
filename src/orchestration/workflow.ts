@@ -9,29 +9,45 @@ export interface WorkflowInput {
   signal?: AbortSignal;
 }
 
-export interface StepPromptContext {
+export interface WorkflowContext {
   input: WorkflowInput;
   artifacts: Readonly<Record<string, unknown>>;
 }
+
+export type StepPromptContext = WorkflowContext;
 
 export interface StepDescriptor {
   id: string;
   agent: string;
   consumes?: string[];
   produces: ArtifactSpec;
-  prompt: (ctx: StepPromptContext) => string;
-  when?: (ctx: StepPromptContext) => boolean;
+  prompt: (ctx: WorkflowContext) => string;
+  when?: (ctx: WorkflowContext) => boolean;
 }
+
+export interface LoopDescriptor {
+  type: "loop";
+  id: string;
+  until: (ctx: WorkflowContext) => boolean;
+  maxIterations: number;
+  steps: StepDescriptor[];
+}
+
+export type WorkflowNode = StepDescriptor | LoopDescriptor;
 
 export interface WorkflowDescriptor {
   id: string;
   description?: string;
-  steps: StepDescriptor[];
+  steps: WorkflowNode[];
   output?: string | string[];
 }
 
 function invalid(message: string): never {
   throw new FoundryError({ code: "INVALID_DESCRIPTOR", message });
+}
+
+function isLoop(node: WorkflowNode): node is LoopDescriptor {
+  return (node as LoopDescriptor).type === "loop";
 }
 
 export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor {
@@ -41,13 +57,15 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
   if (!Array.isArray(workflow.steps) || workflow.steps.length === 0) {
     invalid(`Workflow "${workflow.id}" must have at least one step`);
   }
-  const stepIds = new Set<string>();
-  const produced = new Set<string>();
-  for (const step of workflow.steps) {
+
+  const ids = new Set<string>();
+  const known = new Set<string>();
+
+  const validateStep = (step: StepDescriptor, scopeProduced: Set<string>): void => {
     if (!step || typeof step !== "object") invalid("Step entry must be an object");
     if (typeof step.id !== "string" || step.id.length === 0) invalid("Step id is required");
-    if (stepIds.has(step.id)) invalid(`Duplicate step id "${step.id}"`);
-    stepIds.add(step.id);
+    if (ids.has(step.id)) invalid(`Duplicate id "${step.id}"`);
+    ids.add(step.id);
     if (typeof step.agent !== "string" || step.agent.length === 0) {
       invalid(`Step "${step.id}" requires an agent`);
     }
@@ -58,18 +76,48 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     if (!step.produces || typeof step.produces.name !== "string" || step.produces.name.length === 0) {
       invalid(`Step "${step.id}" requires produces.name`);
     }
-    if (produced.has(step.produces.name)) invalid(`Duplicate artifact "${step.produces.name}"`);
+    if (scopeProduced.has(step.produces.name)) {
+      invalid(`Duplicate artifact "${step.produces.name}" in the same scope`);
+    }
     for (const name of step.consumes ?? []) {
-      if (!produced.has(name)) {
-        invalid(`Step "${step.id}" consumes artifact "${name}" not produced by an earlier step`);
+      if (!known.has(name)) {
+        invalid(`Step "${step.id}" consumes artifact "${name}" which is not available`);
       }
     }
-    produced.add(step.produces.name);
+    scopeProduced.add(step.produces.name);
+    known.add(step.produces.name);
+  };
+
+  const topScope = new Set<string>();
+  for (const node of workflow.steps) {
+    if (!node || typeof node !== "object") invalid("Workflow entry must be an object");
+    if (isLoop(node)) {
+      if (typeof node.id !== "string" || node.id.length === 0) invalid("Loop id is required");
+      if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
+      ids.add(node.id);
+      if (typeof node.until !== "function") invalid(`Loop "${node.id}" requires an until function`);
+      if (!Number.isInteger(node.maxIterations) || node.maxIterations < 1) {
+        invalid(`Loop "${node.id}" requires maxIterations to be a positive integer`);
+      }
+      if (!Array.isArray(node.steps) || node.steps.length === 0) {
+        invalid(`Loop "${node.id}" must have at least one step`);
+      }
+      const bodyScope = new Set<string>();
+      for (const bodyStep of node.steps) {
+        if (isLoop(bodyStep as unknown as WorkflowNode)) {
+          invalid(`Loop "${node.id}" must not contain nested loops`);
+        }
+        validateStep(bodyStep, bodyScope);
+      }
+    } else {
+      validateStep(node, topScope);
+    }
   }
+
   if (workflow.output !== undefined) {
     const names = Array.isArray(workflow.output) ? workflow.output : [workflow.output];
     for (const name of names) {
-      if (!produced.has(name)) invalid(`Workflow output "${name}" is not produced by any step`);
+      if (!known.has(name)) invalid(`Workflow output "${name}" is not produced by any step`);
     }
   }
   return workflow;

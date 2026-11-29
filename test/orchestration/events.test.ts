@@ -29,4 +29,14 @@ describe("WorkflowEvent", () => {
       "workflow.failed",
     ]);
   });
+
+  it("covers the loop lifecycle", () => {
+    const events: WorkflowEvent[] = [
+      { type: "loop.started", workflowID: "w", loopID: "l" },
+      { type: "loop.iteration", workflowID: "w", loopID: "l", iteration: 0 },
+      { type: "step.skipped", workflowID: "w", stepID: "s", loopID: "l", iteration: 0 },
+      { type: "loop.completed", workflowID: "w", loopID: "l", iterations: 1, converged: true },
+    ];
+    expect(events.map((e) => e.type)).toEqual(["loop.started", "loop.iteration", "step.skipped", "loop.completed"]);
+  });
 });

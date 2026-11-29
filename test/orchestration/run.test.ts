@@ -252,3 +252,163 @@ describe("streamWorkflow failures and abort", () => {
     expect(result.status).toBe("aborted");
   });
 });
+
+function scriptedFoundry(outputs: Record<string, (call: number) => string>): Foundry {
+  const calls: Record<string, number> = {};
+  return {
+    agents: new Map(Object.keys(outputs).map((id) => [id, defineAgent({ id, description: "d", system: "s" })])),
+    run: async () => {
+      throw new Error("unused");
+    },
+    stream: (agent) => {
+      const id = String(agent);
+      calls[id] = (calls[id] ?? 0) + 1;
+      const output = outputs[id](calls[id]);
+      return (async function* () {
+        yield {
+          type: "run.completed",
+          result: { runID: "r", sessionID: "s", output, status: "completed" },
+        } as FoundryEvent;
+      })();
+    },
+    close: async () => {},
+  };
+}
+
+describe("streamWorkflow loops", () => {
+  it("runs the body until the predicate is true", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 5,
+          until: ({ artifacts }) => artifacts.count === "3",
+          steps: [
+            { id: "inc", agent: "counter", produces: { name: "count" }, prompt: () => "x" },
+          ],
+        },
+      ],
+    });
+    const foundry = scriptedFoundry({ counter: (call) => String(call) });
+
+    const types: string[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      types.push(event.type);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(types).toContain("loop.started");
+    expect(types.filter((t) => t === "loop.iteration")).toHaveLength(3);
+    expect(result?.loops?.loop).toEqual({ iterations: 3, converged: true });
+  });
+
+  it("stops at maxIterations and continues with converged false", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 2,
+          until: () => false,
+          steps: [
+            { id: "inc", agent: "counter", produces: { name: "count" }, prompt: () => "x" },
+          ],
+        },
+      ],
+    });
+    const foundry = scriptedFoundry({ counter: (call) => String(call) });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+    expect(result.status).toBe("completed");
+    expect(result.loops?.loop).toEqual({ iterations: 2, converged: false });
+    expect(result.artifacts.count).toBe("2");
+  });
+
+  it("skips a conditional step inside a loop when its predicate is false", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 3,
+          until: ({ artifacts }) => artifacts.review === "clean",
+          steps: [
+            { id: "review", agent: "reviewer", produces: { name: "review" }, prompt: () => "r" },
+            {
+              id: "fix",
+              agent: "engineer",
+              when: ({ artifacts }) => artifacts.review !== "clean",
+              consumes: ["review"],
+              produces: { name: "fixed" },
+              prompt: () => "f",
+            },
+          ],
+        },
+      ],
+    });
+    const foundry = scriptedFoundry({ reviewer: () => "clean", engineer: () => "fixed" });
+
+    const types: string[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) types.push(event.type);
+
+    expect(types).toContain("step.skipped");
+    expect(types.filter((t) => t === "loop.iteration")).toHaveLength(1);
+  });
+
+  it("fails the workflow when a step inside a loop fails", async () => {
+    const failure = {
+      type: "run.failed",
+      error: new FoundryError({ code: "RUN_FAILED", message: "boom" }),
+    } as const;
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 3,
+          until: () => true,
+          steps: [{ id: "s", agent: "agent-a", produces: { name: "one" }, prompt: () => "x" }],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": [failure as never] });
+
+    const types: string[] = [];
+    let last;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      types.push(event.type);
+      last = event;
+    }
+
+    expect(types).toContain("step.failed");
+    expect(last?.type).toBe("workflow.failed");
+  });
+
+  it("aborts the workflow when a step inside a loop is aborted", async () => {
+    const aborted = [
+      { type: "run.completed", result: { runID: "r", sessionID: "s", output: "", status: "aborted" } },
+    ] as never;
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 3,
+          until: () => true,
+          steps: [{ id: "s", agent: "agent-a", produces: { name: "one" }, prompt: () => "x" }],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": aborted });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+    expect(result.status).toBe("aborted");
+  });
+});
