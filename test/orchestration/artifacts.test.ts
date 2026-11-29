@@ -16,11 +16,13 @@ describe("parseArtifact", () => {
     const spec = { name: "plan", schema: z.object({ title: z.string() }) };
     const result = parseArtifact(spec, "not json");
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.message).toContain("plan");
+    if (!result.ok) expect(result.message).toContain("is not valid JSON");
   });
 
   it("fails on schema mismatch", () => {
     const spec = { name: "plan", schema: z.object({ title: z.string() }) };
-    expect(parseArtifact(spec, '{"title":1}').ok).toBe(false);
+    const result = parseArtifact(spec, '{"title":1}');
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain("failed schema validation");
   });
 });
