@@ -97,6 +97,9 @@ Reviewer — and a runnable factory script in `examples/factory.ts` that runs th
 a workflow (Architect → Engineer → Reviewer). The Engineer is the only agent with
 write tools.
 
+The factory runs Architect → Engineer → a review loop: the Reviewer reviews and the
+Engineer fixes, repeating (up to 3 times) until the Reviewer reports `STATUS: CLEAN`.
+
 ```sh
 mise run build
 mise run factory -- /tmp/my-project "Build a CLI todo app"
