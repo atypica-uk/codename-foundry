@@ -86,8 +86,26 @@ for await (const event of foundry.stream("architect", { prompt: "Design a CLI to
 
 ## Status
 
-Foundation only. Multi-agent orchestration, the agent library, and interfaces
-(CLI/UI) are separate, later layers built on this core.
+The core is the shared foundation. This repo also ships a reference agent library
+(see below); multi-agent orchestration is available, and interfaces (CLI/UI),
+persistence, and evals are later layers.
+
+## Agent library (reference factory)
+
+The repo ships a reference agent library in `agents/` — Architect, Engineer, and
+Reviewer — and a runnable factory script in `examples/factory.ts` that runs them as
+a workflow (Architect → Engineer → Reviewer). The Engineer is the only agent with
+write tools.
+
+```sh
+mise run build
+mise run factory -- /tmp/my-project "Build a CLI todo app"
+```
+
+The script defaults to OpenRouter's `deepseek/deepseek-v4.1-flash`; override with
+`FOUNDRY_PROVIDER` and `FOUNDRY_MODEL`. It requires an OpenRouter key (see the
+integration-test key resolution below) and is intended to run against the target
+directory you pass it.
 
 ## Development
 
