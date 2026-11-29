@@ -43,3 +43,14 @@ export type {
   RunUsage,
   Attachment,
 } from "./runtime/events";
+
+export {
+  defineWorkflow,
+  type WorkflowDescriptor,
+  type StepDescriptor,
+  type StepPromptContext,
+} from "./orchestration/workflow";
+export { runWorkflow, streamWorkflow } from "./orchestration/run";
+export { WorkflowError } from "./orchestration/errors";
+export type { WorkflowInput, WorkflowResult, WorkflowEvent } from "./orchestration/events";
+export type { ArtifactSpec } from "./orchestration/artifacts";

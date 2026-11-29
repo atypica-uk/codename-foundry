@@ -14,6 +14,9 @@ describe("public API", () => {
       "defineModelPolicy",
       "defineTool",
       "loadAgents",
+      "defineWorkflow",
+      "runWorkflow",
+      "streamWorkflow",
     ] as const) {
       expect(api[name]).toBeTypeOf("function");
     }
@@ -31,6 +34,7 @@ describe("public API", () => {
       "buildBridgePlan",
       "validateToolReferences",
       "createBridgePlugin",
+      "parseArtifact",
     ]) {
       expect((api as Record<string, unknown>)[name]).toBeUndefined();
     }
