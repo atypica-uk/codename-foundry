@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { translateRawEvent } from "../../src/runtime/events";
+import { createEventTranslator, translateRawEvent } from "../../src/runtime/events";
 
 describe("translateRawEvent", () => {
   it("maps session.text.delta to text.delta", () => {
@@ -129,5 +129,43 @@ describe("translateRawEvent", () => {
 
   it("returns no events for unrelated events", () => {
     expect(translateRawEvent({ type: "session.updated" })).toEqual([]);
+  });
+});
+
+describe("createEventTranslator", () => {
+  it("correlates the tool name from input.started with a completed tool", () => {
+    const translate = createEventTranslator();
+    expect(
+      translate({ type: "session.tool.input.started", data: { id: "t1", name: "write" } }),
+    ).toEqual([{ type: "tool.started", tool: "write", input: {} }]);
+    expect(
+      translate({ type: "session.tool.success", data: { id: "t1", content: [{ type: "text", text: "ok" }] } }),
+    ).toEqual([{ type: "tool.completed", tool: "write", result: { content: "ok" } }]);
+  });
+
+  it("correlates the tool name with a failed tool", () => {
+    const translate = createEventTranslator();
+    translate({ type: "session.tool.input.started", data: { id: "t2", name: "bash" } });
+    const events = translate({ type: "session.tool.failed", data: { id: "t2", error: { message: "boom" } } });
+    expect(events).toHaveLength(1);
+    expect(events[0].type).toBe("tool.failed");
+    if (events[0].type === "tool.failed") {
+      expect(events[0].tool).toBe("bash");
+      expect(events[0].error.message).toBe("boom");
+    }
+  });
+
+  it("falls back to unknown when no name was seen", () => {
+    const translate = createEventTranslator();
+    expect(translate({ type: "session.tool.success", data: { id: "x", content: [] } })).toEqual([
+      { type: "tool.completed", tool: "unknown", result: { content: "" } },
+    ]);
+  });
+
+  it("still translates text deltas", () => {
+    const translate = createEventTranslator();
+    expect(translate({ type: "session.text.delta", data: { delta: "hi" } })).toEqual([
+      { type: "text.delta", text: "hi" },
+    ]);
   });
 });
