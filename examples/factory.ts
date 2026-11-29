@@ -3,7 +3,7 @@
  * a target directory, looping until the reviewer reports clean (or maxIterations).
  * Not part of the core package; manual smoke test.
  *
- * Usage: mise run factory -- <targetDir> "<idea>"
+ * Usage: mise run factory -- <targetDir> "<idea>" [--verbose]
  */
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -12,16 +12,20 @@ import {
   defineModelPolicy,
   defineWorkflow,
   loadAgents,
-  runWorkflow,
+  streamWorkflow,
 } from "../dist/index.js";
+import { createRenderer } from "./render.ts";
 
 const agentsDir = fileURLToPath(new URL("../agents", import.meta.url));
 
-const [targetArg, ...ideaParts] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const verbose = args.includes("--verbose") || args.includes("-v") || process.env.FOUNDRY_VERBOSE === "1";
+const positional = args.filter((arg) => arg !== "--verbose" && arg !== "-v");
+const [targetArg, ...ideaParts] = positional;
 const idea = ideaParts.join(" ").trim();
 
 if (!targetArg || !idea) {
-  console.error('Usage: mise run factory -- <targetDir> "<idea>"');
+  console.error('Usage: mise run factory -- <targetDir> "<idea>" [--verbose]');
   process.exit(1);
 }
 
@@ -90,13 +94,16 @@ const factory = defineWorkflow({
   output: ["code", "review"],
 });
 
+console.log(`target: ${targetArg}`);
+console.log(`idea:   "${idea}"`);
+
+const render = createRenderer({ verbose, write: (chunk) => process.stdout.write(chunk) });
+
 const foundry = await createFoundry({ modelPolicy, agents });
 try {
-  const result = await runWorkflow(foundry, factory, { prompt: idea, directory: targetArg });
-  console.log(`\nStatus: ${result.status}`);
-  console.log(`Artifacts: ${Object.keys(result.artifacts).join(", ")}`);
-  console.log("\n--- Review ---\n");
-  console.log(String(result.artifacts.review ?? ""));
+  for await (const event of streamWorkflow(foundry, factory, { prompt: idea, directory: targetArg })) {
+    render(event);
+  }
 } finally {
   await foundry.close();
 }
