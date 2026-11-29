@@ -10,13 +10,13 @@ const step = (id: string, agent: string, produces: string, consumes?: string[]) 
   prompt: () => "do the thing",
 });
 
-function expectInvalid(fn: () => unknown): FoundryError {
+function expectInvalid(fn: () => unknown): void {
   try {
     fn();
   } catch (error) {
     expect(error).toBeInstanceOf(FoundryError);
     expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
-    return error as FoundryError;
+    return;
   }
   throw new Error("expected defineWorkflow to throw");
 }

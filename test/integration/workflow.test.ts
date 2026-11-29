@@ -60,6 +60,7 @@ describeIntegration("workflow (integration)", () => {
       expect(result.output).toBe(result.artifacts.upper);
       const word = String(result.artifacts.word).trim().toUpperCase();
       const upper = String(result.artifacts.upper).trim().toUpperCase();
+      expect(word.length).toBeGreaterThan(0);
       expect(upper).toContain(word);
     });
   });
