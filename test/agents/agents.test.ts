@@ -1,0 +1,28 @@
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { loadAgents } from "../../src/index";
+
+const agentsDir = fileURLToPath(new URL("../../agents", import.meta.url));
+
+describe("agent library", () => {
+  it("loads the three factory agents", async () => {
+    const agents = await loadAgents(agentsDir);
+    expect(agents.map((agent) => agent.id).sort()).toEqual(["architect", "engineer", "reviewer"]);
+  });
+
+  it("assigns least-privilege tools per role", async () => {
+    const agents = await loadAgents(agentsDir);
+    const byId = new Map(agents.map((agent) => [agent.id, agent]));
+    expect(byId.get("architect")?.tools).toEqual(["read", "grep", "glob"]);
+    expect(byId.get("engineer")?.tools).toEqual(["read", "write", "edit", "shell", "grep", "glob", "patch"]);
+    expect(byId.get("reviewer")?.tools).toEqual(["read", "grep", "glob"]);
+  });
+
+  it("assigns model tiers", async () => {
+    const agents = await loadAgents(agentsDir);
+    const byId = new Map(agents.map((agent) => [agent.id, agent]));
+    expect(byId.get("architect")?.model).toEqual({ tier: "powerful" });
+    expect(byId.get("engineer")?.model).toEqual({ tier: "powerful" });
+    expect(byId.get("reviewer")?.model).toEqual({ tier: "balanced" });
+  });
+});
