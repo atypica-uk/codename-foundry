@@ -43,6 +43,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
   const stepIds = new Set<string>();
   const produced = new Set<string>();
   for (const step of workflow.steps) {
+    if (!step || typeof step !== "object") invalid("Step entry must be an object");
     if (typeof step.id !== "string" || step.id.length === 0) invalid("Step id is required");
     if (stepIds.has(step.id)) invalid(`Duplicate step id "${step.id}"`);
     stepIds.add(step.id);

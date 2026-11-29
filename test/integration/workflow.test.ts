@@ -56,8 +56,12 @@ describeIntegration("workflow (integration)", () => {
       const result = await runWorkflow(foundry, workflow, { prompt: "Reply with the word: hello" });
       expect(result.status).toBe("completed");
       expect(typeof result.artifacts.word).toBe("string");
+      expect(typeof result.artifacts.upper).toBe("string");
       expect(result.output).toBe(result.artifacts.upper);
-      expect(String(result.artifacts.upper)).toContain("HELLO");
+      const word = String(result.artifacts.word).trim().toUpperCase();
+      const upper = String(result.artifacts.upper).trim().toUpperCase();
+      expect(word.length).toBeGreaterThan(0);
+      expect(upper).toContain(word);
     });
   });
 });

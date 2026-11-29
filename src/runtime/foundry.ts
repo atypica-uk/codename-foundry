@@ -7,6 +7,7 @@ import { loadAgents } from "../loader/loadAgents";
 import { FoundryError, normalizeError } from "./errors";
 import { translateRawEvent, type FoundryEvent, type RunInput, type RunResult } from "./events";
 import { createHost, type Host } from "./runtime";
+import { newID } from "./ids";
 
 export interface Foundry {
   readonly agents: ReadonlyMap<string, AgentDescriptor>;
@@ -17,10 +18,6 @@ export interface Foundry {
 
 interface FoundryInternals {
   __host?: Host;
-}
-
-function newRunID(): string {
-  return `run_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
 }
 
 export async function createFoundry(
@@ -64,7 +61,7 @@ export async function createFoundry(
     input: RunInput,
   ): AsyncIterable<FoundryEvent> {
     const descriptor = resolveDescriptor(ref);
-    const runID = newRunID();
+    const runID = newID("run");
     const model = resolveModel(descriptor.model, plan.policy);
 
     let runtime: Host;
