@@ -65,4 +65,56 @@ describe("defineWorkflow", () => {
     const wf = { id: "w", steps: [{ ...step("a", "x", "one"), when: () => true }] };
     expect(defineWorkflow(wf)).toBe(wf);
   });
+
+  it("accepts a valid loop", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        { id: "a", agent: "x", produces: { name: "one" }, prompt: () => "a" },
+        { id: "loop", type: "loop" as const, until: () => true, maxIterations: 2, steps: [
+          { id: "b", agent: "y", consumes: ["one"], produces: { name: "two" }, prompt: () => "b" },
+        ] },
+      ],
+    };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects a loop with non-positive maxIterations", () => {
+    const wf = { id: "w", steps: [{ id: "loop", type: "loop" as const, until: () => true, maxIterations: 0, steps: [{ id: "b", agent: "y", produces: { name: "two" }, prompt: () => "b" }] }] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("rejects a loop with an empty body", () => {
+    const wf = { id: "w", steps: [{ id: "loop", type: "loop" as const, until: () => true, maxIterations: 1, steps: [] }] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("rejects a loop without until", () => {
+    const wf = { id: "w", steps: [{ id: "loop", type: "loop" as const, maxIterations: 1, steps: [{ id: "b", agent: "y", produces: { name: "two" }, prompt: () => "b" }] } as never] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("rejects nested loops", () => {
+    const wf = { id: "w", steps: [{ id: "loop", type: "loop" as const, until: () => true, maxIterations: 1, steps: [{ id: "loop2", type: "loop" as const, until: () => true, maxIterations: 1, steps: [{ id: "b", agent: "y", produces: { name: "two" }, prompt: () => "b" }] }] } as never] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("rejects duplicate ids across a loop and its body", () => {
+    const wf = { id: "w", steps: [
+      { id: "dup", agent: "x", produces: { name: "one" }, prompt: () => "a" },
+      { id: "loop", type: "loop" as const, until: () => true, maxIterations: 1, steps: [{ id: "dup", agent: "y", produces: { name: "two" }, prompt: () => "b" }] },
+    ] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("allows a loop body to shadow an outer artifact", () => {
+    const wf = { id: "w", steps: [
+      { id: "a", agent: "x", produces: { name: "code" }, prompt: () => "a" },
+      { id: "loop", type: "loop" as const, until: () => true, maxIterations: 1, steps: [
+        { id: "review", agent: "r", consumes: ["code"], produces: { name: "review" }, prompt: () => "r" },
+        { id: "fix", agent: "e", consumes: ["code", "review"], produces: { name: "code" }, prompt: () => "f" },
+      ] },
+    ] };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
 });

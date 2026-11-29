@@ -47,7 +47,10 @@ export type {
 export {
   defineWorkflow,
   type WorkflowDescriptor,
+  type WorkflowNode,
   type StepDescriptor,
+  type LoopDescriptor,
+  type WorkflowContext,
   type StepPromptContext,
 } from "./orchestration/workflow";
 export { runWorkflow, streamWorkflow } from "./orchestration/run";
