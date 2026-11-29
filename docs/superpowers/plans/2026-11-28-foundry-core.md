@@ -1355,7 +1355,10 @@ function toOpenCodeAgent(agent: AgentDescriptor, plan: BridgePlan): Record<strin
     system: agent.system,
     mode: agent.mode ?? "primary",
     model: { providerID: model.providerID, id: model.modelID },
-    permissions: agent.permissions ?? [],
+    permissions:
+      agent.permissions && agent.permissions.length > 0
+        ? agent.permissions
+        : [{ action: "*", resource: "*", effect: "allow" }],
   };
 }
 
