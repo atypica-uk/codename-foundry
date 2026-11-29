@@ -244,8 +244,8 @@ git commit -m "feat: add artifact parsing and validation"
 - Test: `test/orchestration/workflow.test.ts`
 
 **Interfaces:**
-- Consumes: `FoundryError` (`../runtime/errors`); `ArtifactSpec` (Task 2); `WorkflowInput` (Task 4 — referenced by `StepPromptContext`)
-- Produces: `StepPromptContext`, `StepDescriptor`, `WorkflowDescriptor`, `defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor`
+- Consumes: `FoundryError` (`../runtime/errors`); `ArtifactSpec` (Task 2); `Attachment` (`../runtime/events`)
+- Produces: `WorkflowInput`, `StepPromptContext`, `StepDescriptor`, `WorkflowDescriptor`, `defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor`
 
 - [ ] **Step 1: Write the failing test**
 
@@ -309,8 +309,15 @@ Expected: FAIL — cannot resolve `../../src/orchestration/workflow`.
 
 ```ts
 import { FoundryError } from "../runtime/errors";
+import type { Attachment } from "../runtime/events";
 import type { ArtifactSpec } from "./artifacts";
-import type { WorkflowInput } from "./events";
+
+export interface WorkflowInput {
+  prompt: string;
+  directory?: string;
+  files?: Attachment[];
+  signal?: AbortSignal;
+}
 
 export interface StepPromptContext {
   input: WorkflowInput;
@@ -395,8 +402,8 @@ git commit -m "feat: add workflow descriptor and validation"
 - Test: `test/orchestration/events.test.ts`
 
 **Interfaces:**
-- Consumes: `Attachment`, `FoundryEvent` (`../runtime/events`); `WorkflowError` (Task 1)
-- Produces: `WorkflowInput`, `WorkflowResult`, `WorkflowEvent`
+- Consumes: `FoundryEvent` (`../runtime/events`); `WorkflowError` (Task 1); re-exports `WorkflowInput` (Task 3)
+- Produces: `WorkflowInput` (re-exported), `WorkflowResult`, `WorkflowEvent`
 
 - [ ] **Step 1: Write the failing test**
 
@@ -443,15 +450,10 @@ Expected: FAIL — cannot resolve `../../src/orchestration/events`.
 - [ ] **Step 3: Implement `src/orchestration/events.ts`**
 
 ```ts
-import type { Attachment, FoundryEvent } from "../runtime/events";
+import type { FoundryEvent } from "../runtime/events";
 import type { WorkflowError } from "./errors";
 
-export interface WorkflowInput {
-  prompt: string;
-  directory?: string;
-  files?: Attachment[];
-  signal?: AbortSignal;
-}
+export type { WorkflowInput } from "./workflow";
 
 export interface WorkflowResult {
   workflowID: string;

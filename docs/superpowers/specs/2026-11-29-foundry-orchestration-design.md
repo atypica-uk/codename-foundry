@@ -117,7 +117,7 @@ interface WorkflowDescriptor {
   output?: string | string[];  // artifact name(s) exposed as the result; default = last step's
 }
 
-interface WorkflowInput {         // mirrors RunInput
+interface WorkflowInput {         // mirrors RunInput; defined in workflow.ts, re-exported via events.ts
   prompt: string;
   directory?: string;
   files?: Attachment[];
