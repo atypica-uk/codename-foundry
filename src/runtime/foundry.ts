@@ -5,7 +5,7 @@ import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
 import { loadAgents } from "../loader/loadAgents";
 import { FoundryError, normalizeError } from "./errors";
-import { translateRawEvent, type FoundryEvent, type RunInput, type RunResult } from "./events";
+import { createEventTranslator, type FoundryEvent, type RunInput, type RunResult } from "./events";
 import { createHost, type Host } from "./runtime";
 import { newID } from "./ids";
 
@@ -103,6 +103,7 @@ export async function createFoundry(
 
       const iterator = runtime.events.subscribe({ signal: input.signal })[Symbol.asyncIterator]();
       const completion = runtime.sessions.wait({ sessionID }).then(() => "done" as const);
+      const translate = createEventTranslator();
 
       for (;;) {
         const next = await Promise.race([
@@ -117,7 +118,7 @@ export async function createFoundry(
         const raw = next.result.value;
         const eventSession = raw.data?.sessionID;
         if (typeof eventSession === "string" && eventSession !== sessionID) continue;
-        for (const event of translateRawEvent(raw)) {
+        for (const event of translate(raw)) {
           if (event.type === "text.delta") deltas.push(event.text);
           yield event;
         }

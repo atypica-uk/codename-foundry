@@ -106,3 +106,40 @@ export function translateRawEvent(raw: RawEvent): FoundryEvent[] {
 
   return [];
 }
+
+export function createEventTranslator(): (raw: RawEvent) => FoundryEvent[] {
+  const toolNames = new Map<string, string>();
+
+  return (raw) => {
+    const data = raw.data ?? {};
+    const id = typeof data.id === "string" ? data.id : "";
+
+    if (raw.type === "session.tool.input.started") {
+      const name = typeof data.name === "string" ? data.name : "unknown";
+      if (id.length > 0) toolNames.set(id, name);
+      return [{ type: "tool.started", tool: name, input: {} }];
+    }
+
+    if (raw.type === "session.tool.success") {
+      const tool = toolNames.get(id) ?? "unknown";
+      return [{ type: "tool.completed", tool, result: { content: toolContentText(data.content) } }];
+    }
+
+    if (raw.type === "session.tool.failed") {
+      const tool = toolNames.get(id) ?? "unknown";
+      const error = (data.error ?? {}) as { message?: string };
+      return [
+        {
+          type: "tool.failed",
+          tool,
+          error: new FoundryError({
+            code: "RUN_FAILED",
+            message: typeof error.message === "string" ? error.message : `Tool "${tool}" failed`,
+          }),
+        },
+      ];
+    }
+
+    return translateRawEvent(raw);
+  };
+}
