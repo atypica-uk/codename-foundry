@@ -145,6 +145,7 @@ describe("streamWorkflow failures and abort", () => {
     const failed = events.find((e) => e.type === "step.failed");
     expect(failed?.type === "step.failed" && failed.error.code).toBe("RUN_FAILED");
     expect(failed?.type === "step.failed" && failed.error.stepID).toBe("a");
+    expect(failed?.type === "step.failed" && failed.error.message).toBe("agent blew up");
   });
 
   it("fails with ARTIFACT_VALIDATION_FAILED when structured output is invalid", async () => {
