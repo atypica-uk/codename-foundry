@@ -143,6 +143,56 @@ describe("streamWorkflow", () => {
       code: "RUN_FAILED",
     });
   });
+
+  it("continues past a skipped step to run later steps", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" },
+        { id: "b", agent: "agent-b", produces: { name: "two" }, prompt: () => "b", when: () => false },
+        { id: "c", agent: "agent-c", produces: { name: "three" }, prompt: () => "c" },
+      ],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completed("A"),
+      "agent-b": completed("B"),
+      "agent-c": completed("C"),
+    });
+
+    const types: string[] = [];
+    const result = await (async () => {
+      let last;
+      for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+        types.push(event.type);
+        last = event;
+      }
+      return last?.type === "workflow.completed" ? last.result : undefined;
+    })();
+
+    expect(types).toContain("step.skipped");
+    expect(result?.artifacts).toEqual({ one: "A", three: "C" });
+    expect(types.filter((t) => t === "step.started")).toHaveLength(2);
+  });
+
+  it("passes the artifacts produced so far to the when predicate", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" },
+        {
+          id: "b",
+          agent: "agent-b",
+          produces: { name: "two" },
+          prompt: () => "b",
+          when: ({ artifacts }) => artifacts.one === "A",
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": completed("A"), "agent-b": completed("B") });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+    expect(result.artifacts).toEqual({ one: "A", two: "B" });
+  });
 });
 
 describe("streamWorkflow failures and abort", () => {
