@@ -16,3 +16,7 @@ run = "pnpm exec tsc --noEmit"
 
 [tasks.build]
 run = "pnpm exec tsup"
+
+# Manual smoke test (not CI): builds, then runs the example workflow against a real model.
+[tasks.example]
+run = "pnpm exec tsup && node --env-file-if-exists=.env examples/run.ts"
