@@ -127,7 +127,13 @@ applies:
   in the current agent's `tools[]` allowlist. An agent that omits `tools` is left
   unrestricted (all tools available); an explicit empty list (`tools: []`) allows no
   tools.
-- Permission rules flow through the agent's `permissions`.
+- Permission rules flow through the agent's `permissions`. When an agent omits
+  `permissions` (or supplies an empty list), the bridge defaults to a single
+  allow-all rule (`{ action: "*", resource: "*", effect: "allow" }`). This is
+  required for headless runs: OpenCode's fallback for an unmatched rule is
+  `effect: "ask"`, which hangs with no one to answer. Tool availability is still
+  scoped by the per-agent allowlist above; supply explicit `permissions` to
+  restrict actions (deny/ask) further.
 
 The bridge is the single, swappable seam to the runtime.
 

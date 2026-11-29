@@ -1,4 +1,5 @@
 import type { AgentDescriptor } from "../descriptors/agent";
+import type { PermissionRule } from "../descriptors/permission";
 import type { ToolDescriptor } from "../descriptors/tool";
 import { resolveModel } from "../descriptors/model";
 import type { BridgePlan } from "./plan";
@@ -41,6 +42,10 @@ export interface BridgePlugin {
   setup(ctx: BridgeContext): Promise<void>;
 }
 
+function defaultPermissions(): PermissionRule[] {
+  return [{ action: "*", resource: "*", effect: "allow" }];
+}
+
 function toOpenCodeAgent(agent: AgentDescriptor, plan: BridgePlan): Record<string, unknown> {
   const model = resolveModel(agent.model, plan.policy);
   return {
@@ -48,7 +53,8 @@ function toOpenCodeAgent(agent: AgentDescriptor, plan: BridgePlan): Record<strin
     system: agent.system,
     mode: agent.mode ?? "primary",
     model: { providerID: model.providerID, id: model.modelID },
-    permissions: agent.permissions ?? [],
+    permissions:
+      agent.permissions && agent.permissions.length > 0 ? agent.permissions : defaultPermissions(),
   };
 }
 
