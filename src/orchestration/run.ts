@@ -4,7 +4,6 @@ import type { WorkflowEvent, WorkflowInput, WorkflowResult } from "./events";
 import type {
   LoopDescriptor,
   StepDescriptor,
-  WorkflowContext,
   WorkflowDescriptor,
   WorkflowNode,
 } from "./workflow";
