@@ -429,9 +429,8 @@ interface FoundryError extends Error {
 }
 
 type FoundryErrorCode =
-  | "INVALID_DESCRIPTOR" | "UNKNOWN_AGENT" | "UNKNOWN_TOOL"
-  | "MODEL_RESOLUTION_FAILED" | "RUNTIME_BOOT_FAILED"
-  | "RUN_FAILED" | "ABORTED";
+  | "INVALID_DESCRIPTOR" | "UNKNOWN_AGENT"
+  | "RUNTIME_BOOT_FAILED" | "RUN_FAILED";
 ```
 
 Validation failures surface Zod issues (with paths) wrapped in `FoundryError` —

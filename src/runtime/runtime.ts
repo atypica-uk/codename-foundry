@@ -2,6 +2,7 @@ import { normalizeError } from "./errors";
 import type { Attachment, RawEvent } from "./events";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
+import type { OpenCodeClient } from "@opencode/client";
 
 export interface HostSession {
   id: string;
@@ -39,6 +40,9 @@ interface ClientLike {
     subscribe(input?: { signal?: AbortSignal }): AsyncIterable<RawEvent>;
   };
 }
+
+const _clientLikeCompatibility: OpenCodeClient extends ClientLike ? true : never = true;
+void _clientLikeCompatibility;
 
 export function adaptClientToHost(client: ClientLike): Host {
   return {

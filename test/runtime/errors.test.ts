@@ -17,7 +17,7 @@ describe("FoundryError", () => {
   });
 
   it("isFoundryError narrows correctly", () => {
-    expect(isFoundryError(new FoundryError({ code: "ABORTED", message: "x" }))).toBe(true);
+    expect(isFoundryError(new FoundryError({ code: "RUN_FAILED", message: "x" }))).toBe(true);
     expect(isFoundryError(new Error("x"))).toBe(false);
   });
 

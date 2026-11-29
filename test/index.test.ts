@@ -23,9 +23,6 @@ describe("public API", () => {
     for (const name of [
       "createHost",
       "adaptClientToHost",
-      "Host",
-      "HostSession",
-      "RawEvent",
       "translateRawEvent",
       "normalizeError",
       "fromZodError",
@@ -34,7 +31,6 @@ describe("public API", () => {
       "buildBridgePlan",
       "validateToolReferences",
       "createBridgePlugin",
-      "BridgePlugin",
     ]) {
       expect((api as Record<string, unknown>)[name]).toBeUndefined();
     }
