@@ -35,9 +35,13 @@ everything needed) and renders `WorkflowEvent`s. No core/public API changes.
 
 ### Minimal (default)
 
+The runner prints a short preamble (it has the target dir and idea), then renders
+events:
+
 ```
-▶ factory → /Users/luke/Projects/example
-  "Build a Sinatra scaffold"
+target: /Users/luke/Projects/example
+idea:   "Build a Sinatra scaffold"
+▶ factory
 → architect (architect)
 ✓ architect → plan
 → engineer (engineer)
@@ -57,7 +61,7 @@ everything needed) and renders `WorkflowEvent`s. No core/public API changes.
 
 | event | output |
 |---|---|
-| `workflow.started` | `▶ <workflowID> → <directory>` then the idea line (`  "<idea>"`) |
+| `workflow.started` | `▶ <workflowID>` |
 | `step.started` | `→ <stepID> (<agentID>)` (+ `[<loopID> #<n>]` inside a loop) |
 | `step.completed` | `✓ <stepID> → <artifact>` |
 | `step.skipped` | `· <stepID> (skipped)` |
