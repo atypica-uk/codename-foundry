@@ -22,11 +22,18 @@ describe("public API", () => {
   it("does not expose internal helpers", () => {
     for (const name of [
       "createHost",
+      "adaptClientToHost",
+      "Host",
+      "HostSession",
+      "RawEvent",
       "translateRawEvent",
       "normalizeError",
       "fromZodError",
       "parseFrontmatter",
+      "parseAgentFile",
       "buildBridgePlan",
+      "validateToolReferences",
+      "createBridgePlugin",
       "BridgePlugin",
     ]) {
       expect((api as Record<string, unknown>)[name]).toBeUndefined();

@@ -1,4 +1,4 @@
-import { FoundryError, normalizeError } from "./errors";
+import { normalizeError } from "./errors";
 import type { Attachment, RawEvent } from "./events";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
@@ -24,6 +24,38 @@ export interface Host {
   close(): Promise<void>;
 }
 
+interface ClientLike {
+  session: {
+    create(input: { location: { directory: string } }): Promise<HostSession>;
+    prompt(input: { sessionID: string; text: string; files?: Attachment[] }): Promise<unknown>;
+    switchAgent(input: { sessionID: string; agent: string }): Promise<unknown>;
+    switchModel(input: {
+      sessionID: string;
+      model: { providerID: string; id: string };
+    }): Promise<unknown>;
+    wait(input: { sessionID: string }): Promise<unknown>;
+  };
+  event: {
+    subscribe(input?: { signal?: AbortSignal }): AsyncIterable<RawEvent>;
+  };
+}
+
+export function adaptClientToHost(client: ClientLike): Host {
+  return {
+    sessions: {
+      create: (input) => client.session.create(input),
+      prompt: (input) => client.session.prompt(input),
+      switchAgent: (input) => client.session.switchAgent(input),
+      switchModel: (input) => client.session.switchModel(input),
+      wait: (input) => client.session.wait(input),
+    },
+    events: {
+      subscribe: (input) => client.event.subscribe(input),
+    },
+    close: async () => {},
+  };
+}
+
 export async function createHost(
   options: RuntimeOptions | undefined,
   plugin: BridgePlugin,
@@ -35,10 +67,17 @@ export async function createHost(
       const host = await OpenCode.create({ plugins: [plugin as never] });
       return host as unknown as Host;
     }
-    throw new FoundryError({
-      code: "RUNTIME_BOOT_FAILED",
-      message: "Client runtime mode is not yet implemented",
+    const clientOptions = options && options.mode === "client" ? options : undefined;
+    const clientModule = (await import("@opencode/client")) as unknown as {
+      OpenCode: {
+        make(input: { baseUrl: string; headers?: Record<string, string> }): ClientLike;
+      };
+    };
+    const client = clientModule.OpenCode.make({
+      baseUrl: clientOptions?.baseURL ?? "",
+      headers: clientOptions?.headers,
     });
+    return adaptClientToHost(client);
   } catch (error) {
     throw normalizeError(error, "RUNTIME_BOOT_FAILED", "Failed to start OpenCode runtime");
   }

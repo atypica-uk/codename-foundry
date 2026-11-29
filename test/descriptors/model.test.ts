@@ -4,6 +4,7 @@ import {
   resolveModel,
   type ModelPolicy,
 } from "../../src/descriptors/model";
+import { FoundryError } from "../../src/runtime/errors";
 
 const policy: ModelPolicy = {
   tiers: {
@@ -29,6 +30,12 @@ describe("resolveModel", () => {
       modelID: "gpt-4o",
     });
   });
+
+  it("returns a copy so callers cannot mutate the policy", () => {
+    const resolved = resolveModel({ tier: "fast" }, policy);
+    resolved.modelID = "mutated";
+    expect(policy.tiers.fast.modelID).toBe("llama3.2");
+  });
 });
 
 describe("defineModelPolicy", () => {
@@ -36,9 +43,13 @@ describe("defineModelPolicy", () => {
     expect(defineModelPolicy(policy)).toEqual(policy);
   });
 
-  it("throws INVALID_DESCRIPTOR on a bad tier key", () => {
-    expect(() =>
-      defineModelPolicy({ tiers: { fast: { providerID: "a", modelID: "b" } }, defaultTier: "fast" }),
-    ).toThrowError(/Invalid/);
+  it("throws INVALID_DESCRIPTOR when a tier is missing", () => {
+    try {
+      defineModelPolicy({ tiers: { fast: { providerID: "a", modelID: "b" } }, defaultTier: "fast" });
+      throw new Error("should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(FoundryError);
+      expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+    }
   });
 });

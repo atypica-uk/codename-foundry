@@ -44,7 +44,6 @@ export type FoundryEvent =
 
 export interface RawEvent {
   type: string;
-  sessionID?: string;
   data?: Record<string, unknown>;
 }
 
@@ -52,8 +51,10 @@ function toolContentText(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
     .map((part) => {
-      const p = part as { type?: string; text?: string };
-      return p.type === "text" && typeof p.text === "string" ? p.text : "";
+      const p = part as { type?: string; text?: string; uri?: string };
+      if (p.type === "text" && typeof p.text === "string") return p.text;
+      if (p.type === "file" && typeof p.uri === "string") return p.uri;
+      return "";
     })
     .filter((text) => text.length > 0)
     .join("\n");
@@ -77,7 +78,10 @@ function translateToolPart(part: Record<string, unknown>): FoundryEvent | undefi
       }),
     };
   }
-  return { type: "tool.started", tool, input: (state.input ?? {}) as Json };
+  if (status === "running") {
+    return { type: "tool.started", tool, input: (state.input ?? {}) as Json };
+  }
+  return undefined;
 }
 
 export function translateRawEvent(raw: RawEvent): FoundryEvent[] {

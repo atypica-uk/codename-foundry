@@ -5,7 +5,6 @@ describe("translateRawEvent", () => {
   it("maps session.text.delta to text.delta", () => {
     const events = translateRawEvent({
       type: "session.text.delta",
-      sessionID: "ses_1",
       data: { sessionID: "ses_1", delta: "hello" },
     });
     expect(events).toEqual([{ type: "text.delta", text: "hello" }]);
@@ -27,7 +26,27 @@ describe("translateRawEvent", () => {
     expect(events).toEqual([{ type: "tool.started", tool: "read", input: { filePath: "a.ts" } }]);
   });
 
-  it("maps a completed tool part to tool.completed with joined text content", () => {
+  it("ignores a streaming tool part (partial input)", () => {
+    const events = translateRawEvent({
+      type: "session.message.content.updated",
+      data: {
+        content: [{ type: "tool", id: "t1", name: "read", state: { status: "streaming", input: '{"file' } }],
+      },
+    });
+    expect(events).toEqual([]);
+  });
+
+  it("ignores an unknown tool status", () => {
+    const events = translateRawEvent({
+      type: "session.message.content.updated",
+      data: {
+        content: [{ type: "tool", id: "t1", name: "read", state: { status: "mystery" } }],
+      },
+    });
+    expect(events).toEqual([]);
+  });
+
+  it("joins multi-part text content for a completed tool", () => {
     const events = translateRawEvent({
       type: "session.message.content.updated",
       data: {
@@ -36,12 +55,47 @@ describe("translateRawEvent", () => {
             type: "tool",
             id: "t1",
             name: "read",
-            state: { status: "completed", input: { filePath: "a.ts" }, content: [{ type: "text", text: "file contents" }] },
+            state: {
+              status: "completed",
+              input: {},
+              content: [
+                { type: "text", text: "line 1" },
+                { type: "text", text: "line 2" },
+              ],
+            },
           },
         ],
       },
     });
-    expect(events).toEqual([{ type: "tool.completed", tool: "read", result: { content: "file contents" } }]);
+    expect(events).toEqual([
+      { type: "tool.completed", tool: "read", result: { content: "line 1\nline 2" } },
+    ]);
+  });
+
+  it("includes file parts by uri in a completed tool result", () => {
+    const events = translateRawEvent({
+      type: "session.message.content.updated",
+      data: {
+        content: [
+          {
+            type: "tool",
+            id: "t1",
+            name: "read",
+            state: {
+              status: "completed",
+              input: {},
+              content: [
+                { type: "text", text: "see" },
+                { type: "file", uri: "file:///a.ts", mime: "text/plain" },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(events).toEqual([
+      { type: "tool.completed", tool: "read", result: { content: "see\nfile:///a.ts" } },
+    ]);
   });
 
   it("maps an errored tool part to tool.failed", () => {
@@ -55,6 +109,22 @@ describe("translateRawEvent", () => {
     });
     expect(events).toHaveLength(1);
     expect(events[0].type).toBe("tool.failed");
+    if (events[0].type === "tool.failed") {
+      expect(events[0].error.message).toBe("boom");
+    }
+  });
+
+  it("maps multiple tool parts in one update", () => {
+    const events = translateRawEvent({
+      type: "session.message.content.updated",
+      data: {
+        content: [
+          { type: "tool", id: "t1", name: "read", state: { status: "running", input: {} } },
+          { type: "tool", id: "t2", name: "grep", state: { status: "running", input: {} } },
+        ],
+      },
+    });
+    expect(events.map((e) => (e.type === "tool.started" ? e.tool : ""))).toEqual(["read", "grep"]);
   });
 
   it("returns no events for unrelated events", () => {

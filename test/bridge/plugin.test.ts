@@ -102,6 +102,21 @@ describe("createBridgePlugin", () => {
     expect(tools.map((t) => t.name)).toEqual(["security_scan"]);
   });
 
+  it("nests a tool namespace under options", async () => {
+    const scan = defineTool({
+      name: "security_scan",
+      description: "scan",
+      input: { type: "object" },
+      namespace: "acme",
+      execute: async () => ({ content: "ok" }),
+    });
+    const plan = buildBridgePlan({ modelPolicy: policy, tools: [scan] }, []);
+    const { ctx, tools } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+    expect((tools[0] as { options?: { namespace?: string } }).options).toEqual({ namespace: "acme" });
+  });
+
   it("sets the default model from the policy default tier", async () => {
     const plan = buildBridgePlan({ modelPolicy: policy }, []);
     const { ctx, getDefaultModel } = fakeContext();

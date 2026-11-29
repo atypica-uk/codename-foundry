@@ -47,6 +47,12 @@ describe("validateToolReferences", () => {
 
   it("throws INVALID_DESCRIPTOR on duplicate custom tool names", () => {
     const plan = buildBridgePlan({ modelPolicy: policy, tools: [scan, scan] }, []);
-    expect(() => validateToolReferences(plan)).toThrowError(FoundryError);
+    try {
+      validateToolReferences(plan);
+      throw new Error("should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(FoundryError);
+      expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+    }
   });
 });

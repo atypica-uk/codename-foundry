@@ -4,8 +4,6 @@ import type { Json } from "../types";
 export type FoundryErrorCode =
   | "INVALID_DESCRIPTOR"
   | "UNKNOWN_AGENT"
-  | "UNKNOWN_TOOL"
-  | "MODEL_RESOLUTION_FAILED"
   | "RUNTIME_BOOT_FAILED"
   | "RUN_FAILED"
   | "ABORTED";

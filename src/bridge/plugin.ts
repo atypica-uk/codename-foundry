@@ -58,7 +58,7 @@ function toOpenCodeTool(tool: ToolDescriptor): Record<string, unknown> {
     description: tool.description,
     input: tool.input,
     execute: tool.execute,
-    namespace: tool.namespace,
+    options: tool.namespace ? { namespace: tool.namespace } : {},
   };
 }
 

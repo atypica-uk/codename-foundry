@@ -29,7 +29,12 @@ export {
 export { loadAgents } from "./loader/loadAgents";
 
 export { createFoundry, type Foundry } from "./runtime/foundry";
-export { FoundryError, isFoundryError, type FoundryErrorCode } from "./runtime/errors";
+export {
+  FoundryError,
+  isFoundryError,
+  type FoundryErrorCode,
+  type FoundryErrorOptions,
+} from "./runtime/errors";
 export type {
   FoundryEvent,
   RunInput,
