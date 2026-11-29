@@ -20,6 +20,7 @@ export interface StepDescriptor {
   consumes?: string[];
   produces: ArtifactSpec;
   prompt: (ctx: StepPromptContext) => string;
+  when?: (ctx: StepPromptContext) => boolean;
 }
 
 export interface WorkflowDescriptor {
@@ -51,6 +52,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       invalid(`Step "${step.id}" requires an agent`);
     }
     if (typeof step.prompt !== "function") invalid(`Step "${step.id}" requires a prompt function`);
+    if (step.when !== undefined && typeof step.when !== "function") {
+      invalid(`Step "${step.id}" when must be a function`);
+    }
     if (!step.produces || typeof step.produces.name !== "string" || step.produces.name.length === 0) {
       invalid(`Step "${step.id}" requires produces.name`);
     }

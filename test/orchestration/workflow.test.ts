@@ -55,4 +55,14 @@ describe("defineWorkflow", () => {
   it("throws INVALID_DESCRIPTOR when there are no steps", () => {
     expectInvalid(() => defineWorkflow({ id: "w", steps: [] }));
   });
+
+  it("rejects a non-function when", () => {
+    const wf = { id: "w", steps: [{ ...step("a", "x", "one"), when: 123 as never }] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("accepts a function when", () => {
+    const wf = { id: "w", steps: [{ ...step("a", "x", "one"), when: () => true }] };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
 });

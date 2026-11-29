@@ -28,6 +28,11 @@ export async function* streamWorkflow(
   yield { type: "workflow.started", workflowID: workflow.id, runID };
 
   for (const step of workflow.steps) {
+    if (step.when && !step.when({ input, artifacts: { ...artifacts } })) {
+      yield { type: "step.skipped", workflowID: workflow.id, stepID: step.id };
+      continue;
+    }
+
     if (!foundry.agents.has(step.agent)) {
       const error = new WorkflowError({
         code: "UNKNOWN_AGENT",
