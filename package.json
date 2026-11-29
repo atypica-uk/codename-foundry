@@ -23,7 +23,11 @@
     "zod": "^4.0.0"
   },
   "peerDependencies": {
+    "@opencode/client": "*",
     "@opencode/sdk": "*"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/client": { "optional": true }
   },
   "devDependencies": {
     "@opencode/client": "latest",

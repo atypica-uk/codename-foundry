@@ -160,11 +160,12 @@ type RuntimeOptions =
   | { mode: "client"; baseURL: string; headers?: Record<string, string> };
 ```
 
-**Client mode is deferred in v1.** The real `@opencode/client` (`OpenCode.make`,
-with a singular `session`/`event` surface) does not match the internal `Host`
-abstraction, and embedded mode is the primary path. Selecting client mode throws an
-explicit `RUNTIME_BOOT_FAILED` rather than silently misbehaving. A client adapter is
-a follow-up.
+**Client mode** connects to a separate OpenCode server via `@opencode/client`'s
+`OpenCode.make({ baseUrl, headers })`. Because that client exposes a singular
+`session`/`event` surface, `adaptClientToHost()` maps it onto the internal `Host`
+(`sessions`/`events`). Note: in client mode the bridge plugin is **not** installed
+locally — the remote server owns its own agents/tools, so the agent id passed to
+`run()` must exist on that server.
 
 ---
 
@@ -428,9 +429,8 @@ interface FoundryError extends Error {
 }
 
 type FoundryErrorCode =
-  | "INVALID_DESCRIPTOR" | "UNKNOWN_AGENT" | "UNKNOWN_TOOL"
-  | "MODEL_RESOLUTION_FAILED" | "RUNTIME_BOOT_FAILED"
-  | "RUN_FAILED" | "ABORTED";
+  | "INVALID_DESCRIPTOR" | "UNKNOWN_AGENT"
+  | "RUNTIME_BOOT_FAILED" | "RUN_FAILED";
 ```
 
 Validation failures surface Zod issues (with paths) wrapped in `FoundryError` —

@@ -38,7 +38,7 @@ export function resolveModel(
   ref: ModelRef | undefined,
   policy: ModelPolicy,
 ): ConcreteModel {
-  if (!ref) return policy.tiers[policy.defaultTier];
-  if ("tier" in ref) return policy.tiers[ref.tier];
+  if (!ref) return { ...policy.tiers[policy.defaultTier] };
+  if ("tier" in ref) return { ...policy.tiers[ref.tier] };
   return { providerID: ref.providerID, modelID: ref.modelID };
 }

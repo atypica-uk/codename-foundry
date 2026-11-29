@@ -20,7 +20,7 @@ export interface ToolDescriptor {
   namespace?: string;
 }
 
-const toolDescriptorSchema = z.strictObject({
+export const toolDescriptorSchema = z.strictObject({
   name: z.string().regex(/^[a-zA-Z0-9_-]+$/),
   description: z.string().min(1),
   input: z.record(z.string(), z.unknown()),
