@@ -148,4 +148,62 @@ describe("createBridgePlugin", () => {
     runContextHook({ agent: "free", tools });
     expect(Object.keys(tools)).toEqual(["read", "bash"]);
   });
+
+  it("defaults permissions to allow-all when the agent omits them", async () => {
+    const agents = [
+      defineAgent({ id: "architect", description: "d", system: "S", tools: ["read", "grep"] }),
+    ];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, agents: registered } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    expect((registered.architect as { permissions: unknown }).permissions).toEqual([
+      { action: "*", resource: "*", effect: "allow" },
+    ]);
+  });
+
+  it("defaults permissions to allow-all for agents without an allowlist", async () => {
+    const agents = [defineAgent({ id: "free", description: "d", system: "S" })];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, agents: registered } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    expect((registered.free as { permissions: unknown }).permissions).toEqual([
+      { action: "*", resource: "*", effect: "allow" },
+    ]);
+  });
+
+  it("defaults permissions to allow-all when the agent sets an empty list", async () => {
+    const agents = [defineAgent({ id: "empty", description: "d", system: "S", permissions: [] })];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, agents: registered } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    expect((registered.empty as { permissions: unknown }).permissions).toEqual([
+      { action: "*", resource: "*", effect: "allow" },
+    ]);
+  });
+
+  it("preserves explicit permissions over the default", async () => {
+    const agents = [
+      defineAgent({
+        id: "locked",
+        description: "d",
+        system: "S",
+        tools: ["read"],
+        permissions: [{ action: "read", resource: "*", effect: "deny" }],
+      }),
+    ];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, agents: registered } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    expect((registered.locked as { permissions: unknown }).permissions).toEqual([
+      { action: "read", resource: "*", effect: "deny" },
+    ]);
+  });
 });

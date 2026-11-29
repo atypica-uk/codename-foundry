@@ -42,6 +42,23 @@ console.log(result.output);
 await foundry.close();
 ```
 
+### Permissions
+
+An agent's `tools` list scopes which tools it can use. If an agent omits
+`permissions` (or supplies an empty list), the bridge defaults to a single
+allow-all rule so headless runs don't block on an approval prompt. Supply
+explicit `permissions` to deny or ask for specific actions:
+
+```ts
+const locked = defineAgent({
+  id: "locked",
+  description: "Read-only agent",
+  system: "You are a reviewer.",
+  tools: ["read", "grep", "glob"],
+  permissions: [{ action: "read", resource: "*", effect: "allow" }],
+});
+```
+
 ## Or author agents as markdown
 
 ```md
