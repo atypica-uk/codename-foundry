@@ -106,6 +106,33 @@ describe("streamWorkflow", () => {
     expect(multi.output).toEqual({ one: "A", two: "B" });
   });
 
+  it("skips a step whose when predicate is false", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a", when: () => false },
+      ],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": completed("A") });
+
+    const types: string[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) types.push(event.type);
+
+    expect(types).toEqual(["workflow.started", "step.skipped", "workflow.completed"]);
+  });
+
+  it("runs a step whose when predicate is true", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a", when: () => true },
+      ],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": completed("A") });
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+    expect(result.artifacts.one).toBe("A");
+  });
+
   it("fails when a step's stream ends without a terminal result", async () => {
     const { foundry } = fakeFoundry({ "agent-a": [{ type: "text.delta", text: "partial" }] });
     const workflow = defineWorkflow({

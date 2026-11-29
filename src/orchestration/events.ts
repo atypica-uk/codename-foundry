@@ -15,6 +15,7 @@ export type WorkflowEvent =
   | { type: "step.started"; workflowID: string; stepID: string; agentID: string }
   | { type: "step.event"; workflowID: string; stepID: string; event: FoundryEvent }
   | { type: "step.completed"; workflowID: string; stepID: string; artifact: { name: string; value: unknown } }
+  | { type: "step.skipped"; workflowID: string; stepID: string }
   | { type: "step.failed"; workflowID: string; stepID: string; error: WorkflowError }
   | { type: "workflow.completed"; workflowID: string; result: WorkflowResult }
   | { type: "workflow.failed"; workflowID: string; error: WorkflowError };
