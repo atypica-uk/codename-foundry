@@ -126,10 +126,9 @@ interface WorkflowInput {         // mirrors RunInput; defined in workflow.ts, r
 
 interface WorkflowResult {
   workflowID: string;
-  status: "completed" | "aborted" | "failed";
+  status: "completed" | "aborted";
   artifacts: Record<string, unknown>;  // every produced artifact, by name
   output: unknown;                     // resolved from `WorkflowDescriptor.output`
-  error?: WorkflowError;
 }
 ```
 

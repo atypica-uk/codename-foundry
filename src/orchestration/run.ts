@@ -71,12 +71,34 @@ export async function* streamWorkflow(
       }
     }
 
-    if (!result || result.status === "aborted") {
+    if (!result) {
+      const error = new WorkflowError({
+        code: "RUN_FAILED",
+        message: `Workflow "${workflow.id}" step "${step.id}" produced no result`,
+        stepID: step.id,
+      });
+      yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error };
+      yield { type: "workflow.failed", workflowID: workflow.id, error };
+      return;
+    }
+
+    if (result.status === "aborted") {
       yield {
         type: "workflow.completed",
         workflowID: workflow.id,
         result: { workflowID: workflow.id, status: "aborted", artifacts: { ...artifacts }, output: undefined },
       };
+      return;
+    }
+
+    if (result.status === "failed") {
+      const error = new WorkflowError({
+        code: "RUN_FAILED",
+        message: `Workflow "${workflow.id}" step "${step.id}" failed`,
+        stepID: step.id,
+      });
+      yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error };
+      yield { type: "workflow.failed", workflowID: workflow.id, error };
       return;
     }
 

@@ -103,4 +103,15 @@ describe("streamWorkflow", () => {
     const multi = await runWorkflow(foundry, defineWorkflow({ id: "w", steps, output: ["one", "two"] }), { prompt: "go" });
     expect(multi.output).toEqual({ one: "A", two: "B" });
   });
+
+  it("fails when a step's stream ends without a terminal result", async () => {
+    const { foundry } = fakeFoundry({ "agent-a": [{ type: "text.delta", text: "partial" }] });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" }],
+    });
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
+      code: "RUN_FAILED",
+    });
+  });
 });

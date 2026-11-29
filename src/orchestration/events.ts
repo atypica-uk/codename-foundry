@@ -5,10 +5,9 @@ export type { WorkflowInput } from "./workflow";
 
 export interface WorkflowResult {
   workflowID: string;
-  status: "completed" | "aborted" | "failed";
+  status: "completed" | "aborted";
   artifacts: Record<string, unknown>;
   output: unknown;
-  error?: WorkflowError;
 }
 
 export type WorkflowEvent =
