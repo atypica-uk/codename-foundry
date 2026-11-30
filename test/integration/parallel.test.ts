@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createFoundry,
+  defineAgent,
   defineModelPolicy,
   defineWorkflow,
   runWorkflow,
@@ -21,11 +22,11 @@ const modelPolicy = defineModelPolicy({
   defaultTier: "balanced",
 });
 
-const reviewer = {
+const reviewer = defineAgent({
   id: "reviewer",
   description: "Reviews code",
   system: "Review the requested code and produce a short list of findings.",
-};
+});
 
 describeIntegration("parallel review panel (integration)", () => {
   it("runs independent reviewer branches and joins their artifacts", async () => {
@@ -52,6 +53,11 @@ describeIntegration("parallel review panel (integration)", () => {
       expect(typeof result.artifacts.correctness).toBe("string");
       expect(typeof result.artifacts.security).toBe("string");
       expect(typeof result.artifacts.simplicity).toBe("string");
+      expect(result.output).toEqual({
+        correctness: expect.any(String),
+        security: expect.any(String),
+        simplicity: expect.any(String),
+      });
     } finally {
       await foundry.close();
     }
