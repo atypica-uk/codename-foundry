@@ -143,6 +143,28 @@ describe("defineWorkflow", () => {
     expectInvalid(() => defineWorkflow(wf as never));
   });
 
+  it("rejects parallel nested inside a loop", () => {
+    const wf = { id: "w", steps: [
+      { id: "l", type: "loop" as const, until: () => true, maxIterations: 1, steps: [
+        { id: "p", type: "parallel" as const, steps: [
+          { id: "a", agent: "x", produces: { name: "fa" }, prompt: () => "a" },
+        ] },
+      ] },
+    ] };
+    expectInvalid(() => defineWorkflow(wf as never));
+  });
+
+  it("rejects parallel nested inside a parallel group", () => {
+    const wf = { id: "w", steps: [
+      { id: "p", type: "parallel" as const, steps: [
+        { id: "q", type: "parallel" as const, steps: [
+          { id: "a", agent: "x", produces: { name: "fa" }, prompt: () => "a" },
+        ] },
+      ] },
+    ] };
+    expectInvalid(() => defineWorkflow(wf as never));
+  });
+
   it("rejects duplicate branch artifacts in a parallel group", () => {
     const wf = { id: "w", steps: [{ id: "panel", type: "parallel" as const, steps: [
       { id: "a", agent: "ra", produces: { name: "dup" }, prompt: () => "a" },

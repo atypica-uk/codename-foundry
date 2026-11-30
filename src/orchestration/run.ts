@@ -102,8 +102,9 @@ async function* executeStep(
   tag: StepTag | undefined,
 ): AsyncGenerator<WorkflowEvent, StepResult> {
   const tagFields: StepTag = tag ?? {};
+  const readContext = { ...artifacts };
 
-  if (step.when && !step.when({ input, artifacts: { ...artifacts } })) {
+  if (step.when && !step.when({ input, artifacts: readContext })) {
     yield { type: "step.skipped", workflowID: workflow.id, stepID: step.id, ...tagFields };
     return { outcome: "skipped" };
   }
@@ -121,7 +122,7 @@ async function* executeStep(
   yield { type: "step.started", workflowID: workflow.id, stepID: step.id, agentID: step.agent, ...tagFields };
 
   const consumed: Record<string, unknown> = {};
-  for (const name of step.consumes ?? []) consumed[name] = artifacts[name];
+  for (const name of step.consumes ?? []) consumed[name] = readContext[name];
   const prompt = step.prompt({ input, artifacts: consumed });
 
   let result: RunResult | undefined;

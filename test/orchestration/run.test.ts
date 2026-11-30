@@ -502,4 +502,44 @@ describe("streamWorkflow parallel", () => {
     expect(types).toContain("step.skipped");
     expect(result?.artifacts).toEqual({ fa: "A" });
   });
+
+  it("starts all branches before any completes (concurrency)", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "panel", type: "parallel", steps: [
+          { id: "a", agent: "ra", produces: { name: "fa" }, prompt: () => "a" },
+          { id: "b", agent: "rb", produces: { name: "fb" }, prompt: () => "b" },
+        ] },
+      ],
+    });
+    const { foundry } = fakeFoundry({ ra: completed("A"), rb: completed("B") });
+
+    const order: string[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      if (event.type === "step.started") order.push(`start:${event.stepID}`);
+      if (event.type === "step.completed") order.push(`done:${event.stepID}`);
+    }
+    const lastStart = Math.max(order.indexOf("start:a"), order.indexOf("start:b"));
+    const firstDone = Math.min(order.indexOf("done:a"), order.indexOf("done:b"));
+    expect(lastStart).toBeGreaterThanOrEqual(0);
+    expect(firstDone).toBeGreaterThan(lastStart);
+  });
+
+  it("aborts the workflow when a branch is aborted", async () => {
+    const aborted = [
+      { type: "run.completed", result: { runID: "r", sessionID: "s", output: "", status: "aborted" } },
+    ] as never;
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "panel", type: "parallel", steps: [
+          { id: "a", agent: "ra", produces: { name: "fa" }, prompt: () => "a" },
+        ] },
+      ],
+    });
+    const { foundry } = fakeFoundry({ ra: aborted });
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+    expect(result.status).toBe("aborted");
+  });
 });
