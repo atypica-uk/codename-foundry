@@ -8,8 +8,6 @@
 
 > **defineModelPolicy**(`input`): `object`
 
-Defined in: [src/descriptors/model.ts:34](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/descriptors/model.ts#L34)
-
 Validates and returns a `ModelPolicy`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input.
 
 ## Parameters

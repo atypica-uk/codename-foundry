@@ -4,5 +4,6 @@
   "out": "docs/api",
   "readme": "none",
   "githubPages": false,
-  "hideGenerator": true
+  "hideGenerator": true,
+  "disableSources": true
 }

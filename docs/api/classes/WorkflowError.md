@@ -6,8 +6,6 @@
 
 # Class: WorkflowError
 
-Defined in: [src/orchestration/errors.ts:8](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/orchestration/errors.ts#L8)
-
 A workflow error: a `FoundryError` carrying the failing `stepID` when known.
 
 ## Extends
@@ -19,8 +17,6 @@ A workflow error: a `FoundryError` carrying the failing `stepID` when known.
 ### new WorkflowError()
 
 > **new WorkflowError**(`options`): [`WorkflowError`](WorkflowError.md)
-
-Defined in: [src/orchestration/errors.ts:11](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/orchestration/errors.ts#L11)
 
 #### Parameters
 
@@ -42,8 +38,6 @@ Defined in: [src/orchestration/errors.ts:11](https://github.com/atypica-uk/coden
 
 > `readonly` `optional` **~effect/ErrorReporter/attributes**: `ReadonlyRecord`\<`string`, `unknown`\>
 
-Defined in: node\_modules/.pnpm/effect@4.1.0/node\_modules/effect/dist/ErrorReporter.d.ts:285
-
 Attach extra key/value metadata to this error.
 
 #### Stability
@@ -63,8 +57,6 @@ unstable
 ### ~effect/ErrorReporter/ignore?
 
 > `readonly` `optional` **~effect/ErrorReporter/ignore**: `boolean`
-
-Defined in: node\_modules/.pnpm/effect@4.1.0/node\_modules/effect/dist/ErrorReporter.d.ts:271
 
 Suppress reports for this error.
 
@@ -86,8 +78,6 @@ unstable
 
 > `readonly` `optional` **~effect/ErrorReporter/severity**: `Severity`
 
-Defined in: node\_modules/.pnpm/effect@4.1.0/node\_modules/effect/dist/ErrorReporter.d.ts:278
-
 Override the severity level for this error.
 
 #### Stability
@@ -108,8 +98,6 @@ unstable
 
 > `readonly` `optional` **~effect/Runtime/errorExitCode**: `number`
 
-Defined in: node\_modules/.pnpm/effect@4.1.0/node\_modules/effect/dist/Runtime.d.ts:176
-
 #### Inherited from
 
 [`FoundryError`](FoundryError.md).[`~effect/Runtime/errorExitCode`](FoundryError.md#~effect/runtime/errorexitcode)
@@ -119,8 +107,6 @@ Defined in: node\_modules/.pnpm/effect@4.1.0/node\_modules/effect/dist/Runtime.d
 ### ~effect/Runtime/errorReported?
 
 > `readonly` `optional` **~effect/Runtime/errorReported**: `boolean`
-
-Defined in: node\_modules/.pnpm/effect@4.1.0/node\_modules/effect/dist/Runtime.d.ts:177
 
 #### Inherited from
 
@@ -132,8 +118,6 @@ Defined in: node\_modules/.pnpm/effect@4.1.0/node\_modules/effect/dist/Runtime.d
 
 > `optional` **cause**: `unknown`
 
-Defined in: node\_modules/.pnpm/typescript@5.9.3/node\_modules/typescript/lib/lib.es2022.error.d.ts:26
-
 #### Inherited from
 
 [`FoundryError`](FoundryError.md).[`cause`](FoundryError.md#cause)
@@ -143,8 +127,6 @@ Defined in: node\_modules/.pnpm/typescript@5.9.3/node\_modules/typescript/lib/li
 ### code
 
 > `readonly` **code**: [`FoundryErrorCode`](../type-aliases/FoundryErrorCode.md)
-
-Defined in: [src/runtime/errors.ts:23](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/runtime/errors.ts#L23)
 
 #### Inherited from
 
@@ -156,8 +138,6 @@ Defined in: [src/runtime/errors.ts:23](https://github.com/atypica-uk/codename-fo
 
 > `readonly` `optional` **details**: [`Json`](../type-aliases/Json.md)
 
-Defined in: [src/runtime/errors.ts:24](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/runtime/errors.ts#L24)
-
 #### Inherited from
 
 [`FoundryError`](FoundryError.md).[`details`](FoundryError.md#details)
@@ -167,8 +147,6 @@ Defined in: [src/runtime/errors.ts:24](https://github.com/atypica-uk/codename-fo
 ### message
 
 > **message**: `string`
-
-Defined in: node\_modules/.pnpm/typescript@5.9.3/node\_modules/typescript/lib/lib.es5.d.ts:1077
 
 #### Inherited from
 
@@ -180,8 +158,6 @@ Defined in: node\_modules/.pnpm/typescript@5.9.3/node\_modules/typescript/lib/li
 
 > **name**: `string`
 
-Defined in: node\_modules/.pnpm/typescript@5.9.3/node\_modules/typescript/lib/lib.es5.d.ts:1076
-
 #### Inherited from
 
 [`FoundryError`](FoundryError.md).[`name`](FoundryError.md#name)
@@ -191,8 +167,6 @@ Defined in: node\_modules/.pnpm/typescript@5.9.3/node\_modules/typescript/lib/li
 ### retryable
 
 > `readonly` **retryable**: `boolean`
-
-Defined in: [src/runtime/errors.ts:25](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/runtime/errors.ts#L25)
 
 #### Inherited from
 
@@ -204,8 +178,6 @@ Defined in: [src/runtime/errors.ts:25](https://github.com/atypica-uk/codename-fo
 
 > `optional` **stack**: `string`
 
-Defined in: node\_modules/.pnpm/typescript@5.9.3/node\_modules/typescript/lib/lib.es5.d.ts:1078
-
 #### Inherited from
 
 [`FoundryError`](FoundryError.md).[`stack`](FoundryError.md#stack)
@@ -216,15 +188,11 @@ Defined in: node\_modules/.pnpm/typescript@5.9.3/node\_modules/typescript/lib/li
 
 > `readonly` `optional` **stepID**: `string`
 
-Defined in: [src/orchestration/errors.ts:9](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/orchestration/errors.ts#L9)
-
 ***
 
 ### stackTraceLimit
 
 > `static` **stackTraceLimit**: `number`
-
-Defined in: node\_modules/.pnpm/@types+node@26.6.11/node\_modules/@types/node/globals.d.ts:67
 
 The `Error.stackTraceLimit` property specifies the number of stack frames
 collected by a stack trace (whether generated by `new Error().stack` or
@@ -245,8 +213,6 @@ not capture any frames.
 ### captureStackTrace()
 
 > `static` **captureStackTrace**(`targetObject`, `constructorOpt`?): `void`
-
-Defined in: node\_modules/.pnpm/@types+node@26.6.11/node\_modules/@types/node/globals.d.ts:51
 
 Creates a `.stack` property on `targetObject`, which when accessed returns
 a string representing the location in the code at which
@@ -315,8 +281,6 @@ a();
 ### prepareStackTrace()
 
 > `static` **prepareStackTrace**(`err`, `stackTraces`): `any`
-
-Defined in: node\_modules/.pnpm/@types+node@26.6.11/node\_modules/@types/node/globals.d.ts:55
 
 #### Parameters
 

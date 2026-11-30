@@ -8,8 +8,6 @@
 
 > **defineAgent**(`input`): `object`
 
-Defined in: [src/descriptors/agent.ts:24](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/descriptors/agent.ts#L24)
-
 Validates and returns an `AgentDescriptor`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input.
 
 ## Parameters

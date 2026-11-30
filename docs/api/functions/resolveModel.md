@@ -8,8 +8,6 @@
 
 > **resolveModel**(`ref`, `policy`): `object`
 
-Defined in: [src/descriptors/model.ts:43](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/descriptors/model.ts#L43)
-
 Resolves a `ModelRef` (or the policy default) to a concrete `{ providerID, modelID }`.
 
 ## Parameters

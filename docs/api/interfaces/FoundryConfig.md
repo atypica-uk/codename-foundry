@@ -6,8 +6,6 @@
 
 # Interface: FoundryConfig
 
-Defined in: [src/config/config.ts:14](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/config/config.ts#L14)
-
 The top-level configuration for `createFoundry`.
 
 ## Properties
@@ -16,15 +14,11 @@ The top-level configuration for `createFoundry`.
 
 > `optional` **agents**: [`AgentsConfig`](../type-aliases/AgentsConfig.md)
 
-Defined in: [src/config/config.ts:16](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/config/config.ts#L16)
-
 ***
 
 ### modelPolicy
 
 > **modelPolicy**: `object`
-
-Defined in: [src/config/config.ts:15](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/config/config.ts#L15)
 
 #### defaultTier
 
@@ -76,12 +70,8 @@ Defined in: [src/config/config.ts:15](https://github.com/atypica-uk/codename-fou
 
 > `optional` **runtime**: [`RuntimeOptions`](../type-aliases/RuntimeOptions.md)
 
-Defined in: [src/config/config.ts:18](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/config/config.ts#L18)
-
 ***
 
 ### tools?
 
 > `optional` **tools**: [`ToolDescriptor`](ToolDescriptor.md)[]
-
-Defined in: [src/config/config.ts:17](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/config/config.ts#L17)

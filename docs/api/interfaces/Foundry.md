@@ -6,8 +6,6 @@
 
 # Interface: Foundry
 
-Defined in: [src/runtime/foundry.ts:13](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/runtime/foundry.ts#L13)
-
 The runtime handle: run/stream agents over the configured catalog and model policy.
 
 ## Properties
@@ -16,15 +14,11 @@ The runtime handle: run/stream agents over the configured catalog and model poli
 
 > `readonly` **agents**: `ReadonlyMap`\<`string`, \{ `description`: `string`; `id`: `string`; `maxTokens`: `number`; `metadata`: `Record`\<`string`, `unknown`\>; `mode`: `"primary"` \| `"subagent"`; `model`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}; `name`: `string`; `permissions`: `object`[]; `system`: `string`; `temperature`: `number`; `tools`: `string`[]; \}\>
 
-Defined in: [src/runtime/foundry.ts:14](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/runtime/foundry.ts#L14)
-
 ## Methods
 
 ### close()
 
 > **close**(): `Promise`\<`void`\>
-
-Defined in: [src/runtime/foundry.ts:17](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/runtime/foundry.ts#L17)
 
 #### Returns
 
@@ -35,8 +29,6 @@ Defined in: [src/runtime/foundry.ts:17](https://github.com/atypica-uk/codename-f
 ### run()
 
 > **run**(`agent`, `input`): `Promise`\<[`RunResult`](RunResult.md)\>
-
-Defined in: [src/runtime/foundry.ts:15](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/runtime/foundry.ts#L15)
 
 #### Parameters
 
@@ -57,8 +49,6 @@ Defined in: [src/runtime/foundry.ts:15](https://github.com/atypica-uk/codename-f
 ### stream()
 
 > **stream**(`agent`, `input`): `AsyncIterable`\<[`FoundryEvent`](../type-aliases/FoundryEvent.md)\>
-
-Defined in: [src/runtime/foundry.ts:16](https://github.com/atypica-uk/codename-foundry/blob/f079f2173fc40734fec85a47415a7c7d33baf853/src/runtime/foundry.ts#L16)
 
 #### Parameters
 
