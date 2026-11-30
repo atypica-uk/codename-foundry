@@ -8,21 +8,24 @@ the checks a change must pass, and how changes land.
 Node ≥ 24 and pnpm are managed by [mise](https://mise.jdx.dev/):
 
 ```sh
-mise install          # installs node + pnpm, then `pnpm install`
+mise install          # install the pinned node + pnpm versions
+mise run install      # install dependencies (`pnpm install`)
 ```
 
 Run tasks with `mise run <task>`:
 
-| Task              | What it does                                              |
-| ----------------- | --------------------------------------------------------- |
-| `test`            | Unit tests (offline, no secrets).                         |
-| `typecheck`       | `tsc --noEmit`.                                           |
-| `build`           | Bundle with tsup.                                         |
-| `test-examples`   | Build, then typecheck `examples/` against the public API. |
-| `docs`            | Regenerate the TypeDoc API reference (`docs/api`).        |
-| `docs-check`      | Regenerate and fail on any diff in `docs/api`.            |
-| `test-integration`| Opt-in integration tests that call a real model.          |
-| `factory`         | Manual smoke test: build, then run the reference factory. |
+| Task               | What it does                                              |
+| ------------------ | --------------------------------------------------------- |
+| `install`          | Install dependencies (`pnpm install`).                    |
+| `test`             | Unit tests (offline, no secrets).                         |
+| `typecheck`        | `tsc --noEmit`.                                           |
+| `build`            | Bundle with tsup.                                         |
+| `test-examples`    | Build, then typecheck `examples/` against the public API. |
+| `docs`             | Regenerate the TypeDoc API reference (`docs/api`).        |
+| `docs-check`       | Regenerate and fail on any diff in `docs/api`.            |
+| `test-integration` | Opt-in integration tests that call a real model.          |
+| `factory`          | Manual smoke test: build, then run the reference factory. |
+| `example`          | Manual smoke test: build, then run `examples/run.ts`.     |
 
 `test-integration` and `factory` are opt-in (they call a real model) and are not
 part of the default checks. See the README for API-key setup.
@@ -34,8 +37,8 @@ A change is ready to merge when:
 - [ ] `mise run test` passes.
 - [ ] `mise run typecheck` passes.
 - [ ] `mise run build` passes.
-- [ ] `mise run test-examples` passes.
-- [ ] `mise run docs-check` passes.
+- [ ] `mise run test-examples` passes (if `examples/` changed).
+- [ ] `mise run docs-check` passes (if the public API changed).
 - [ ] New or changed public API has JSDoc.
 - [ ] Affected `docs/guide/` pages are updated.
 
