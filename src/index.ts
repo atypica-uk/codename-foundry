@@ -50,6 +50,7 @@ export {
   type WorkflowNode,
   type StepDescriptor,
   type LoopDescriptor,
+  type ParallelDescriptor,
   type WorkflowContext,
   type StepPromptContext,
 } from "./orchestration/workflow";

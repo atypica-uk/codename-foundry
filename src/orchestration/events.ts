@@ -13,13 +13,15 @@ export interface WorkflowResult {
 
 export type WorkflowEvent =
   | { type: "workflow.started"; workflowID: string; runID: string }
-  | { type: "step.started"; workflowID: string; stepID: string; agentID: string; loopID?: string; iteration?: number }
-  | { type: "step.event"; workflowID: string; stepID: string; event: FoundryEvent; loopID?: string; iteration?: number }
-  | { type: "step.completed"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number }
-  | { type: "step.skipped"; workflowID: string; stepID: string; loopID?: string; iteration?: number }
-  | { type: "step.failed"; workflowID: string; stepID: string; error: WorkflowError; loopID?: string; iteration?: number }
+  | { type: "step.started"; workflowID: string; stepID: string; agentID: string; loopID?: string; iteration?: number; parallelID?: string }
+  | { type: "step.event"; workflowID: string; stepID: string; event: FoundryEvent; loopID?: string; iteration?: number; parallelID?: string }
+  | { type: "step.completed"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number; parallelID?: string }
+  | { type: "step.skipped"; workflowID: string; stepID: string; loopID?: string; iteration?: number; parallelID?: string }
+  | { type: "step.failed"; workflowID: string; stepID: string; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string }
   | { type: "loop.started"; workflowID: string; loopID: string }
   | { type: "loop.iteration"; workflowID: string; loopID: string; iteration: number }
   | { type: "loop.completed"; workflowID: string; loopID: string; iterations: number; converged: boolean }
+  | { type: "parallel.started"; workflowID: string; parallelID: string }
+  | { type: "parallel.completed"; workflowID: string; parallelID: string; branches: number; failed: number }
   | { type: "workflow.completed"; workflowID: string; result: WorkflowResult }
   | { type: "workflow.failed"; workflowID: string; error: WorkflowError };
