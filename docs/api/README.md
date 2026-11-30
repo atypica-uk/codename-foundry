@@ -1,0 +1,68 @@
+**@foundry/core**
+
+***
+
+# @foundry/core
+
+## Classes
+
+- [FoundryError](classes/FoundryError.md)
+- [WorkflowError](classes/WorkflowError.md)
+
+## Interfaces
+
+- [ArtifactSpec](interfaces/ArtifactSpec.md)
+- [Attachment](interfaces/Attachment.md)
+- [Foundry](interfaces/Foundry.md)
+- [FoundryConfig](interfaces/FoundryConfig.md)
+- [FoundryErrorOptions](interfaces/FoundryErrorOptions.md)
+- [LoopDescriptor](interfaces/LoopDescriptor.md)
+- [ParallelDescriptor](interfaces/ParallelDescriptor.md)
+- [RunInput](interfaces/RunInput.md)
+- [RunResult](interfaces/RunResult.md)
+- [RunUsage](interfaces/RunUsage.md)
+- [StepDescriptor](interfaces/StepDescriptor.md)
+- [ToolContext](interfaces/ToolContext.md)
+- [ToolDescriptor](interfaces/ToolDescriptor.md)
+- [ToolResult](interfaces/ToolResult.md)
+- [WorkflowContext](interfaces/WorkflowContext.md)
+- [WorkflowDescriptor](interfaces/WorkflowDescriptor.md)
+- [WorkflowInput](interfaces/WorkflowInput.md)
+- [WorkflowResult](interfaces/WorkflowResult.md)
+
+## Type Aliases
+
+- [AgentDescriptor](type-aliases/AgentDescriptor.md)
+- [AgentsConfig](type-aliases/AgentsConfig.md)
+- [ConcreteModel](type-aliases/ConcreteModel.md)
+- [FoundryErrorCode](type-aliases/FoundryErrorCode.md)
+- [FoundryEvent](type-aliases/FoundryEvent.md)
+- [Json](type-aliases/Json.md)
+- [JSONSchema](type-aliases/JSONSchema.md)
+- [ModelPolicy](type-aliases/ModelPolicy.md)
+- [ModelRef](type-aliases/ModelRef.md)
+- [ModelTier](type-aliases/ModelTier.md)
+- [PermissionRule](type-aliases/PermissionRule.md)
+- [RunStatus](type-aliases/RunStatus.md)
+- [RuntimeOptions](type-aliases/RuntimeOptions.md)
+- [StepPromptContext](type-aliases/StepPromptContext.md)
+- [WorkflowEvent](type-aliases/WorkflowEvent.md)
+- [WorkflowNode](type-aliases/WorkflowNode.md)
+
+## Variables
+
+- [VERSION](variables/VERSION.md)
+
+## Functions
+
+- [createFoundry](functions/createFoundry.md)
+- [defineAgent](functions/defineAgent.md)
+- [defineConfig](functions/defineConfig.md)
+- [defineModelPolicy](functions/defineModelPolicy.md)
+- [defineTool](functions/defineTool.md)
+- [defineWorkflow](functions/defineWorkflow.md)
+- [isFoundryError](functions/isFoundryError.md)
+- [loadAgents](functions/loadAgents.md)
+- [resolveModel](functions/resolveModel.md)
+- [runWorkflow](functions/runWorkflow.md)
+- [streamWorkflow](functions/streamWorkflow.md)

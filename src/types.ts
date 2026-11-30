@@ -1,3 +1,4 @@
+/** Any JSON-serializable value. */
 export type Json =
   | null
   | boolean
@@ -6,4 +7,5 @@ export type Json =
   | Json[]
   | { [key: string]: Json };
 
+/** A JSON Schema object describing a tool's input. */
 export type JSONSchema = Record<string, unknown>;

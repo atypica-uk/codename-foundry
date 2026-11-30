@@ -1,0 +1,11 @@
+[**@foundry/core**](../README.md)
+
+***
+
+[@foundry/core](../README.md) / FoundryErrorCode
+
+# Type Alias: FoundryErrorCode
+
+> **FoundryErrorCode**: `"INVALID_DESCRIPTOR"` \| `"UNKNOWN_AGENT"` \| `"RUNTIME_BOOT_FAILED"` \| `"RUN_FAILED"` \| `"ARTIFACT_VALIDATION_FAILED"`
+
+The set of normalized foundation error codes.

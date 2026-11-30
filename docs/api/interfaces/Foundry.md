@@ -1,0 +1,65 @@
+[**@foundry/core**](../README.md)
+
+***
+
+[@foundry/core](../README.md) / Foundry
+
+# Interface: Foundry
+
+The runtime handle: run/stream agents over the configured catalog and model policy.
+
+## Properties
+
+### agents
+
+> `readonly` **agents**: `ReadonlyMap`\<`string`, \{ `description`: `string`; `id`: `string`; `maxTokens`: `number`; `metadata`: `Record`\<`string`, `unknown`\>; `mode`: `"primary"` \| `"subagent"`; `model`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}; `name`: `string`; `permissions`: `object`[]; `system`: `string`; `temperature`: `number`; `tools`: `string`[]; \}\>
+
+## Methods
+
+### close()
+
+> **close**(): `Promise`\<`void`\>
+
+#### Returns
+
+`Promise`\<`void`\>
+
+***
+
+### run()
+
+> **run**(`agent`, `input`): `Promise`\<[`RunResult`](RunResult.md)\>
+
+#### Parameters
+
+##### agent
+
+`string` | \{ `description`: `string`; `id`: `string`; `maxTokens`: `number`; `metadata`: `Record`\<`string`, `unknown`\>; `mode`: `"primary"` \| `"subagent"`; `model`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}; `name`: `string`; `permissions`: `object`[]; `system`: `string`; `temperature`: `number`; `tools`: `string`[]; \}
+
+##### input
+
+[`RunInput`](RunInput.md)
+
+#### Returns
+
+`Promise`\<[`RunResult`](RunResult.md)\>
+
+***
+
+### stream()
+
+> **stream**(`agent`, `input`): `AsyncIterable`\<[`FoundryEvent`](../type-aliases/FoundryEvent.md)\>
+
+#### Parameters
+
+##### agent
+
+`string` | \{ `description`: `string`; `id`: `string`; `maxTokens`: `number`; `metadata`: `Record`\<`string`, `unknown`\>; `mode`: `"primary"` \| `"subagent"`; `model`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}; `name`: `string`; `permissions`: `object`[]; `system`: `string`; `temperature`: `number`; `tools`: `string`[]; \}
+
+##### input
+
+[`RunInput`](RunInput.md)
+
+#### Returns
+
+`AsyncIterable`\<[`FoundryEvent`](../type-aliases/FoundryEvent.md)\>

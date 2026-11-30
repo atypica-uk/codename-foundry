@@ -6,4 +6,5 @@ export const permissionRuleSchema = z.strictObject({
   effect: z.enum(["allow", "deny", "ask"]),
 });
 
+/** A permission rule: an `action`/`resource` pattern with an `allow`/`deny`/`ask` effect. */
 export type PermissionRule = z.infer<typeof permissionRuleSchema>;

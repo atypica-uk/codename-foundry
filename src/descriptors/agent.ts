@@ -17,8 +17,10 @@ export const agentDescriptorSchema = z.strictObject({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
+/** A declarative definition of an agent: identity, prompt, model, and capabilities. */
 export type AgentDescriptor = z.infer<typeof agentDescriptorSchema>;
 
+/** Validates and returns an `AgentDescriptor`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input. */
 export function defineAgent(input: unknown): AgentDescriptor {
   const result = agentDescriptorSchema.safeParse(input);
   if (!result.success) {

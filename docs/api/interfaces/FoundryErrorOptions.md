@@ -1,0 +1,39 @@
+[**@foundry/core**](../README.md)
+
+***
+
+[@foundry/core](../README.md) / FoundryErrorOptions
+
+# Interface: FoundryErrorOptions
+
+Options for constructing a `FoundryError`.
+
+## Properties
+
+### cause?
+
+> `optional` **cause**: `unknown`
+
+***
+
+### code
+
+> **code**: [`FoundryErrorCode`](../type-aliases/FoundryErrorCode.md)
+
+***
+
+### details?
+
+> `optional` **details**: [`Json`](../type-aliases/Json.md)
+
+***
+
+### message
+
+> **message**: `string`
+
+***
+
+### retryable?
+
+> `optional` **retryable**: `boolean`

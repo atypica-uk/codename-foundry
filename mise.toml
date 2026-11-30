@@ -23,3 +23,12 @@ run = "pnpm exec tsup && node --env-file-if-exists=.env examples/run.ts"
 
 [tasks.factory]
 run = "pnpm exec tsup && node --env-file-if-exists=.env examples/factory.ts"
+
+[tasks.docs]
+run = "pnpm exec typedoc"
+
+[tasks.docs-check]
+run = "pnpm exec typedoc && git diff --exit-code -- docs/api"
+
+[tasks.test-examples]
+run = "pnpm exec tsup && pnpm exec tsc -p tsconfig.examples.json"

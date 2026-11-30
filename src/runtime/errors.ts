@@ -1,6 +1,7 @@
 import type { ZodError } from "zod";
 import type { Json } from "../types";
 
+/** The set of normalized foundation error codes. */
 export type FoundryErrorCode =
   | "INVALID_DESCRIPTOR"
   | "UNKNOWN_AGENT"
@@ -8,6 +9,7 @@ export type FoundryErrorCode =
   | "RUN_FAILED"
   | "ARTIFACT_VALIDATION_FAILED";
 
+/** Options for constructing a `FoundryError`. */
 export interface FoundryErrorOptions {
   code: FoundryErrorCode;
   message: string;
@@ -16,6 +18,7 @@ export interface FoundryErrorOptions {
   cause?: unknown;
 }
 
+/** The single normalized error type thrown across the foundation. */
 export class FoundryError extends Error {
   readonly code: FoundryErrorCode;
   readonly details?: Json;
@@ -31,6 +34,7 @@ export class FoundryError extends Error {
   }
 }
 
+/** Narrows an unknown value to `FoundryError`. */
 export function isFoundryError(value: unknown): value is FoundryError {
   return value instanceof FoundryError;
 }
