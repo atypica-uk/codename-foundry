@@ -7,3 +7,5 @@
 # Type Alias: Json
 
 > **Json**: `null` \| `boolean` \| `number` \| `string` \| [`Json`](Json.md)[] \| \{\}
+
+Any JSON-serializable value.

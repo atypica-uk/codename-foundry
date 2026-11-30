@@ -1,3 +1,4 @@
+/** The library version. */
 export const VERSION = "0.0.0";
 
 export type { Json, JSONSchema } from "./types";
