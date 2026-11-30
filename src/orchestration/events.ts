@@ -3,6 +3,7 @@ import type { WorkflowError } from "./errors";
 
 export type { WorkflowInput } from "./workflow";
 
+/** The result of a workflow run. */
 export interface WorkflowResult {
   workflowID: string;
   status: "completed" | "aborted";
@@ -11,6 +12,7 @@ export interface WorkflowResult {
   loops?: Record<string, { iterations: number; converged: boolean }>;
 }
 
+/** The canonical stream of workflow events (steps, loops, parallel groups, terminal result). */
 export type WorkflowEvent =
   | { type: "workflow.started"; workflowID: string; runID: string }
   | { type: "step.started"; workflowID: string; stepID: string; agentID: string; loopID?: string; iteration?: number; parallelID?: string }

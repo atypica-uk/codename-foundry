@@ -2,6 +2,7 @@ import { FoundryError } from "../runtime/errors";
 import type { Attachment } from "../runtime/events";
 import type { ArtifactSpec } from "./artifacts";
 
+/** Input to a workflow run. */
 export interface WorkflowInput {
   prompt: string;
   directory?: string;
@@ -9,13 +10,16 @@ export interface WorkflowInput {
   signal?: AbortSignal;
 }
 
+/** Context passed to step prompts and predicates: the workflow input and latest artifacts. */
 export interface WorkflowContext {
   input: WorkflowInput;
   artifacts: Readonly<Record<string, unknown>>;
 }
 
+/** Alias of `WorkflowContext`. */
 export type StepPromptContext = WorkflowContext;
 
+/** A single agent step: consumes/produces artifacts, builds a prompt, optionally skipped by `when`. */
 export interface StepDescriptor {
   id: string;
   agent: string;
@@ -25,6 +29,7 @@ export interface StepDescriptor {
   when?: (ctx: WorkflowContext) => boolean;
 }
 
+/** A loop node: repeats its steps until `until` returns true (bounded by `maxIterations`). */
 export interface LoopDescriptor {
   type: "loop";
   id: string;
@@ -33,14 +38,17 @@ export interface LoopDescriptor {
   steps: StepDescriptor[];
 }
 
+/** A parallel node: runs its branches concurrently and waits for all to settle. */
 export interface ParallelDescriptor {
   type: "parallel";
   id: string;
   steps: StepDescriptor[];
 }
 
+/** A workflow node: a step, a loop, or a parallel group. */
 export type WorkflowNode = StepDescriptor | LoopDescriptor | ParallelDescriptor;
 
+/** A declarative workflow definition. */
 export interface WorkflowDescriptor {
   id: string;
   description?: string;
@@ -60,6 +68,7 @@ function isParallel(node: WorkflowNode): node is ParallelDescriptor {
   return (node as ParallelDescriptor).type === "parallel";
 }
 
+/** Validates and returns a `WorkflowDescriptor`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input. */
 export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor {
   if (typeof workflow.id !== "string" || workflow.id.length === 0) {
     invalid("Workflow id is required");

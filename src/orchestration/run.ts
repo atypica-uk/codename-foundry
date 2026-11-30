@@ -221,6 +221,7 @@ async function runBranch(
   }
 }
 
+/** Streams a workflow's canonical events. */
 export async function* streamWorkflow(
   foundry: Foundry,
   workflow: WorkflowDescriptor,
@@ -335,6 +336,7 @@ export async function* streamWorkflow(
   };
 }
 
+/** Runs a workflow and resolves the final `WorkflowResult` (throws `WorkflowError` on failure). */
 export async function runWorkflow(
   foundry: Foundry,
   workflow: WorkflowDescriptor,

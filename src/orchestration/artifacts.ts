@@ -1,5 +1,6 @@
 import type { ZodType } from "zod";
 
+/** An artifact a step produces: a name and an optional Zod schema for structured output. */
 export interface ArtifactSpec {
   name: string;
   schema?: ZodType;

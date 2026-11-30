@@ -1,11 +1,13 @@
 import type { Json } from "../types";
 import { FoundryError } from "./errors";
 
+/** A file attached to a run. */
 export interface Attachment {
   uri: string;
   mimeType?: string;
 }
 
+/** Input to a single agent run. */
 export interface RunInput {
   prompt: string;
   directory?: string;
@@ -14,14 +16,17 @@ export interface RunInput {
   signal?: AbortSignal;
 }
 
+/** Terminal status of a run. */
 export type RunStatus = "completed" | "aborted" | "failed";
 
+/** Token/cost usage for a run. */
 export interface RunUsage {
   inputTokens: number;
   outputTokens: number;
   cost: number;
 }
 
+/** The result of a single agent run. */
 export interface RunResult {
   runID: string;
   sessionID: string;
@@ -33,6 +38,7 @@ export interface RunResult {
 
 export type ToolResultLike = { content: string; isError?: boolean };
 
+/** The canonical stream of run events (text deltas, tool activity, terminal result). */
 export type FoundryEvent =
   | { type: "run.started"; runID: string; agentID: string; sessionID: string }
   | { type: "text.delta"; text: string }

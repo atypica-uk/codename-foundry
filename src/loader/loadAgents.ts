@@ -23,6 +23,7 @@ export function parseAgentFile(raw: string, source?: string): AgentDescriptor {
   }
 }
 
+/** Loads `*.md` agent files from a directory into validated `AgentDescriptor`s (sorted by id). */
 export async function loadAgents(dir: string): Promise<AgentDescriptor[]> {
   const entries = await readdir(dir);
   const files = entries.filter((name) => name.endsWith(".md")).sort();

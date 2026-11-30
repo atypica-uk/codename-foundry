@@ -9,6 +9,7 @@ import { createEventTranslator, type FoundryEvent, type RunInput, type RunResult
 import { createHost, type Host } from "./runtime";
 import { newID } from "./ids";
 
+/** The runtime handle: run/stream agents over the configured catalog and model policy. */
 export interface Foundry {
   readonly agents: ReadonlyMap<string, AgentDescriptor>;
   run(agent: AgentDescriptor | string, input: RunInput): Promise<RunResult>;
@@ -20,6 +21,7 @@ interface FoundryInternals {
   __host?: Host;
 }
 
+/** Boots a `Foundry` from a config (host is started lazily on first run). */
 export async function createFoundry(
   config: FoundryConfig,
   internals: FoundryInternals = {},
