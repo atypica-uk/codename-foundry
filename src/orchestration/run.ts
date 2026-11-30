@@ -1,8 +1,10 @@
 import { parseArtifact } from "./artifacts";
 import { WorkflowError } from "./errors";
+import { normalizeError } from "../runtime/errors";
 import type { WorkflowEvent, WorkflowInput, WorkflowResult } from "./events";
 import type {
   LoopDescriptor,
+  ParallelDescriptor,
   StepDescriptor,
   WorkflowDescriptor,
   WorkflowNode,
@@ -11,22 +13,65 @@ import type { Foundry } from "../runtime/foundry";
 import type { RunResult } from "../runtime/events";
 import { newID } from "../runtime/ids";
 
-interface LoopTag {
-  loopID: string;
-  iteration: number;
+interface StepTag {
+  loopID?: string;
+  iteration?: number;
+  parallelID?: string;
 }
 
 type StepResult =
   | { outcome: "completed" | "skipped" | "aborted"; error?: undefined }
   | { outcome: "failed"; error: WorkflowError };
 
+interface EventQueue<T> {
+  push(item: T): void;
+  close(): void;
+  drain(): AsyncGenerator<T>;
+}
+
+function createEventQueue<T>(): EventQueue<T> {
+  const buffer: T[] = [];
+  let notify: (() => void) | undefined;
+  let closed = false;
+  const wake = (): void => {
+    if (notify) {
+      const resolve = notify;
+      notify = undefined;
+      resolve();
+    }
+  };
+  return {
+    push(item) {
+      buffer.push(item);
+      wake();
+    },
+    close() {
+      closed = true;
+      wake();
+    },
+    async *drain() {
+      for (;;) {
+        while (buffer.length > 0) yield buffer.shift() as T;
+        if (closed) return;
+        await new Promise<void>((resolve) => {
+          notify = resolve;
+        });
+      }
+    },
+  };
+}
+
 function isLoop(node: WorkflowNode): node is LoopDescriptor {
   return (node as LoopDescriptor).type === "loop";
 }
 
+function isParallel(node: WorkflowNode): node is ParallelDescriptor {
+  return (node as ParallelDescriptor).type === "parallel";
+}
+
 function lastProducedName(workflow: WorkflowDescriptor): string {
   const last = workflow.steps[workflow.steps.length - 1];
-  if (isLoop(last)) return last.steps[last.steps.length - 1].produces.name;
+  if (isLoop(last) || isParallel(last)) return last.steps[last.steps.length - 1].produces.name;
   return last.produces.name;
 }
 
@@ -54,11 +99,9 @@ async function* executeStep(
   step: StepDescriptor,
   input: WorkflowInput,
   artifacts: Record<string, unknown>,
-  tag: LoopTag | undefined,
+  tag: StepTag | undefined,
 ): AsyncGenerator<WorkflowEvent, StepResult> {
-  const tagFields: { loopID?: string; iteration?: number } = tag
-    ? { loopID: tag.loopID, iteration: tag.iteration }
-    : {};
+  const tagFields: StepTag = tag ?? {};
 
   if (step.when && !step.when({ input, artifacts: { ...artifacts } })) {
     yield { type: "step.skipped", workflowID: workflow.id, stepID: step.id, ...tagFields };
@@ -147,6 +190,36 @@ async function* executeStep(
   return { outcome: "completed" };
 }
 
+async function runBranch(
+  foundry: Foundry,
+  workflow: WorkflowDescriptor,
+  step: StepDescriptor,
+  input: WorkflowInput,
+  artifacts: Record<string, unknown>,
+  queue: EventQueue<WorkflowEvent>,
+  parallelID: string,
+): Promise<StepResult> {
+  const generator = executeStep(foundry, workflow, step, input, artifacts, { parallelID });
+  try {
+    let next = await generator.next();
+    while (!next.done) {
+      queue.push(next.value);
+      next = await generator.next();
+    }
+    return next.value;
+  } catch (error) {
+    const failure = normalizeError(error, "RUN_FAILED");
+    queue.push({
+      type: "step.failed",
+      workflowID: workflow.id,
+      stepID: step.id,
+      error: failure,
+      parallelID,
+    });
+    return { outcome: "failed", error: failure };
+  }
+}
+
 export async function* streamWorkflow(
   foundry: Foundry,
   workflow: WorkflowDescriptor,
@@ -165,7 +238,7 @@ export async function* streamWorkflow(
       let converged = false;
 
       for (;;) {
-        const tag: LoopTag = { loopID: node.id, iteration: iterations };
+        const tag: StepTag = { loopID: node.id, iteration: iterations };
         yield { type: "loop.iteration", workflowID: workflow.id, loopID: node.id, iteration: iterations };
 
         for (const step of node.steps) {
@@ -193,6 +266,47 @@ export async function* streamWorkflow(
 
       loops[node.id] = { iterations, converged };
       yield { type: "loop.completed", workflowID: workflow.id, loopID: node.id, iterations, converged };
+      continue;
+    }
+
+    if (isParallel(node)) {
+      yield { type: "parallel.started", workflowID: workflow.id, parallelID: node.id };
+      const queue = createEventQueue<WorkflowEvent>();
+      const branches = node.steps.map((step) =>
+        runBranch(foundry, workflow, step, input, artifacts, queue, node.id),
+      );
+      void Promise.allSettled(branches).then(() => queue.close());
+
+      for await (const event of queue.drain()) {
+        yield event;
+      }
+
+      const settled = await Promise.allSettled(branches);
+      const results: StepResult[] = settled.map((entry) =>
+        entry.status === "fulfilled"
+          ? entry.value
+          : { outcome: "failed", error: normalizeError(entry.reason, "RUN_FAILED") },
+      );
+
+      if (input.signal?.aborted || results.some((result) => result.outcome === "aborted")) {
+        yield { type: "workflow.completed", workflowID: workflow.id, result: abortedResult(workflow.id, artifacts, loops) };
+        return;
+      }
+
+      const failures = results.filter(
+        (result): result is { outcome: "failed"; error: WorkflowError } => result.outcome === "failed",
+      );
+      yield {
+        type: "parallel.completed",
+        workflowID: workflow.id,
+        parallelID: node.id,
+        branches: node.steps.length,
+        failed: failures.length,
+      };
+      if (failures.length > 0) {
+        yield { type: "workflow.failed", workflowID: workflow.id, error: failures[0].error };
+        return;
+      }
       continue;
     }
 

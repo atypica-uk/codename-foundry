@@ -33,7 +33,13 @@ export interface LoopDescriptor {
   steps: StepDescriptor[];
 }
 
-export type WorkflowNode = StepDescriptor | LoopDescriptor;
+export interface ParallelDescriptor {
+  type: "parallel";
+  id: string;
+  steps: StepDescriptor[];
+}
+
+export type WorkflowNode = StepDescriptor | LoopDescriptor | ParallelDescriptor;
 
 export interface WorkflowDescriptor {
   id: string;
@@ -50,6 +56,10 @@ function isLoop(node: WorkflowNode): node is LoopDescriptor {
   return (node as LoopDescriptor).type === "loop";
 }
 
+function isParallel(node: WorkflowNode): node is ParallelDescriptor {
+  return (node as ParallelDescriptor).type === "parallel";
+}
+
 export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor {
   if (typeof workflow.id !== "string" || workflow.id.length === 0) {
     invalid("Workflow id is required");
@@ -61,7 +71,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
   const ids = new Set<string>();
   const known = new Set<string>();
 
-  const validateStep = (step: StepDescriptor, scopeProduced: Set<string>): void => {
+  const validateStepShape = (step: StepDescriptor): void => {
     if (!step || typeof step !== "object") invalid("Step entry must be an object");
     if (typeof step.id !== "string" || step.id.length === 0) invalid("Step id is required");
     if (ids.has(step.id)) invalid(`Duplicate id "${step.id}"`);
@@ -76,21 +86,20 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     if (!step.produces || typeof step.produces.name !== "string" || step.produces.name.length === 0) {
       invalid(`Step "${step.id}" requires produces.name`);
     }
-    if (scopeProduced.has(step.produces.name)) {
-      invalid(`Duplicate artifact "${step.produces.name}" in the same scope`);
-    }
+  };
+
+  const checkConsumes = (step: StepDescriptor, available: Set<string>): void => {
     for (const name of step.consumes ?? []) {
-      if (!known.has(name)) {
+      if (!available.has(name)) {
         invalid(`Step "${step.id}" consumes artifact "${name}" which is not available`);
       }
     }
-    scopeProduced.add(step.produces.name);
-    known.add(step.produces.name);
   };
 
   const topScope = new Set<string>();
   for (const node of workflow.steps) {
     if (!node || typeof node !== "object") invalid("Workflow entry must be an object");
+
     if (isLoop(node)) {
       if (typeof node.id !== "string" || node.id.length === 0) invalid("Loop id is required");
       if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
@@ -104,14 +113,50 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       }
       const bodyScope = new Set<string>();
       for (const bodyStep of node.steps) {
-        if (isLoop(bodyStep as unknown as WorkflowNode)) {
-          invalid(`Loop "${node.id}" must not contain nested loops`);
+        if (isLoop(bodyStep as unknown as WorkflowNode) || isParallel(bodyStep as unknown as WorkflowNode)) {
+          invalid(`Loop "${node.id}" must not contain nested nodes`);
         }
-        validateStep(bodyStep, bodyScope);
+        validateStepShape(bodyStep);
+        if (bodyScope.has(bodyStep.produces.name)) {
+          invalid(`Duplicate artifact "${bodyStep.produces.name}" in the same scope`);
+        }
+        checkConsumes(bodyStep, known);
+        bodyScope.add(bodyStep.produces.name);
+        known.add(bodyStep.produces.name);
       }
-    } else {
-      validateStep(node, topScope);
+      continue;
     }
+
+    if (isParallel(node)) {
+      if (typeof node.id !== "string" || node.id.length === 0) invalid("Parallel id is required");
+      if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
+      ids.add(node.id);
+      if (!Array.isArray(node.steps) || node.steps.length === 0) {
+        invalid(`Parallel "${node.id}" must have at least one step`);
+      }
+      const groupScope = new Set<string>();
+      for (const branch of node.steps) {
+        if (isLoop(branch as unknown as WorkflowNode) || isParallel(branch as unknown as WorkflowNode)) {
+          invalid(`Parallel "${node.id}" must not contain nested nodes`);
+        }
+        validateStepShape(branch);
+        if (groupScope.has(branch.produces.name) || known.has(branch.produces.name)) {
+          invalid(`Parallel "${node.id}" branch "${branch.id}" artifact "${branch.produces.name}" is already produced`);
+        }
+        checkConsumes(branch, known);
+        groupScope.add(branch.produces.name);
+      }
+      for (const name of groupScope) known.add(name);
+      continue;
+    }
+
+    validateStepShape(node);
+    if (topScope.has(node.produces.name)) {
+      invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
+    }
+    checkConsumes(node, known);
+    topScope.add(node.produces.name);
+    known.add(node.produces.name);
   }
 
   if (workflow.output !== undefined) {

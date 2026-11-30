@@ -117,4 +117,55 @@ describe("defineWorkflow", () => {
     ] };
     expect(defineWorkflow(wf)).toBe(wf);
   });
+
+  it("accepts a valid parallel group", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        { id: "seed", agent: "x", produces: { name: "code" }, prompt: () => "s" },
+        { id: "panel", type: "parallel" as const, steps: [
+          { id: "a", agent: "ra", consumes: ["code"], produces: { name: "fa" }, prompt: () => "a" },
+          { id: "b", agent: "rb", consumes: ["code"], produces: { name: "fb" }, prompt: () => "b" },
+        ] },
+      ],
+    };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects a parallel group with an empty body", () => {
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [{ id: "panel", type: "parallel" as const, steps: [] }] }));
+  });
+
+  it("rejects nested nodes inside a parallel group", () => {
+    const wf = { id: "w", steps: [{ id: "panel", type: "parallel" as const, steps: [
+      { id: "l", type: "loop" as const, until: () => true, maxIterations: 1, steps: [{ id: "x", agent: "a", produces: { name: "n" }, prompt: () => "x" }] },
+    ] }] };
+    expectInvalid(() => defineWorkflow(wf as never));
+  });
+
+  it("rejects duplicate branch artifacts in a parallel group", () => {
+    const wf = { id: "w", steps: [{ id: "panel", type: "parallel" as const, steps: [
+      { id: "a", agent: "ra", produces: { name: "dup" }, prompt: () => "a" },
+      { id: "b", agent: "rb", produces: { name: "dup" }, prompt: () => "b" },
+    ] }] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("rejects a parallel branch that shadows a prior artifact", () => {
+    const wf = { id: "w", steps: [
+      { id: "seed", agent: "x", produces: { name: "code" }, prompt: () => "s" },
+      { id: "panel", type: "parallel" as const, steps: [
+        { id: "a", agent: "ra", produces: { name: "code" }, prompt: () => "a" },
+      ] },
+    ] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("rejects a parallel branch consuming a sibling branch output", () => {
+    const wf = { id: "w", steps: [{ id: "panel", type: "parallel" as const, steps: [
+      { id: "a", agent: "ra", produces: { name: "fa" }, prompt: () => "a" },
+      { id: "b", agent: "rb", consumes: ["fa"], produces: { name: "fb" }, prompt: () => "b" },
+    ] }] };
+    expectInvalid(() => defineWorkflow(wf));
+  });
 });

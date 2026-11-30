@@ -39,4 +39,13 @@ describe("WorkflowEvent", () => {
     ];
     expect(events.map((e) => e.type)).toEqual(["loop.started", "loop.iteration", "step.skipped", "loop.completed"]);
   });
+
+  it("covers the parallel lifecycle", () => {
+    const events: WorkflowEvent[] = [
+      { type: "parallel.started", workflowID: "w", parallelID: "panel" },
+      { type: "step.started", workflowID: "w", stepID: "a", agentID: "ra", parallelID: "panel" },
+      { type: "parallel.completed", workflowID: "w", parallelID: "panel", branches: 2, failed: 0 },
+    ];
+    expect(events.map((event) => event.type)).toEqual(["parallel.started", "step.started", "parallel.completed"]);
+  });
 });
