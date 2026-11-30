@@ -85,9 +85,10 @@ interface ParallelDescriptor {
 
 The runner emits `parallel.started`, then the branches' step events tagged with
 `parallelID` (interleaved in completion order), then
-`parallel.completed { branches, failed }`. If any branch failed, the workflow
-fails after all branches settle; branch artifacts produced by successful
-branches remain on the result.
+`parallel.completed { branches, failed }`. The runner waits for **all** branches
+to settle before continuing; if any branch failed, the workflow then fails — each
+failing branch has already emitted `step.failed`, and successful branches have
+emitted `step.completed`.
 
 ## The review-panel pattern
 

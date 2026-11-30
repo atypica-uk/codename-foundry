@@ -48,7 +48,7 @@ interface StepDescriptor {
 - `when` — an optional predicate; returning `false` skips the step. See
   [Control flow](control-flow.md).
 
-`WorkflowContext` is `{ input: WorkflowInput; artifacts: Record<string, unknown> }`,
+`WorkflowContext` is `{ input: WorkflowInput; artifacts: Readonly<Record<string, unknown>> }`,
 where `WorkflowInput` is `{ prompt, directory?, files?, signal? }`.
 
 ## Artifacts

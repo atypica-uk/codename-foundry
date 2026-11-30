@@ -23,10 +23,14 @@ or pass `{ mode: "embedded" }`:
 const foundry = await createFoundry({ modelPolicy, agents: [agent] });
 ```
 
-**Client (deferred).** Connecting to an external OpenCode server via
-`@opencode/client` is not part of the supported surface yet. Until it lands,
-passing `{ mode: "client", baseURL }` fails to boot and surfaces a
-`FoundryError` with code `RUNTIME_BOOT_FAILED`.
+**Client.** Connect to an external OpenCode server via `@opencode/client` (an
+optional peer dependency). Pass `{ mode: "client", baseURL, headers? }`; the
+foundation adapts the client's session/event surface onto the runtime. In client
+mode the bridge plugin is **not** installed locally — the remote server owns its
+own agents and tools, so the agent id you run must exist there. Embedded remains
+the default. Install `@opencode/client` to use this mode; if it is missing or the
+server cannot be reached, boot fails with a `FoundryError` code
+`RUNTIME_BOOT_FAILED`.
 
 ## Requirements and providers
 
@@ -90,7 +94,7 @@ All failures across the foundation normalize to a single `FoundryError` with a
 | --- | --- |
 | `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …) failed validation. |
 | `UNKNOWN_AGENT` | A run or step referenced an agent id that isn't registered. |
-| `RUNTIME_BOOT_FAILED` | The OpenCode host failed to start (for example, client mode). |
+| `RUNTIME_BOOT_FAILED` | The OpenCode host failed to start (for example, the embedded SDK failed to initialise, or client mode could not reach its server). |
 | `RUN_FAILED` | A run failed during execution. |
 | `ARTIFACT_VALIDATION_FAILED` | A step's output did not satisfy its artifact schema. |
 
