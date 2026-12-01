@@ -40,7 +40,7 @@ otherwise.
   loaders and default configurations.
 - The documented defaults themselves, including implicit allow-all permissions
   and the loading of project-scoped OpenCode configuration, plugins or MCP
-  servers from the run directory.
+  servers from the run directory and its ancestors.
 - Behaviours that are unsafe in a way the documentation does not disclose.
 - Documentation that materially misleads users about a security boundary.
 
