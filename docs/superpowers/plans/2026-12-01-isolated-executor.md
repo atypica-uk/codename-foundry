@@ -41,20 +41,22 @@
 
 **Files:**
 - Modify: `src/config/config.ts`, `src/runtime/foundry.ts` (validation only)
-- Create: `src/runtime/isolated/config.ts`, `src/runtime/isolated/workspace.ts`, `src/runtime/isolated/manifest.ts`, `src/runtime/isolated/executor.ts`
-- Test: `test/runtime/isolated/config.test.ts`, `workspace.test.ts`, `manifest.test.ts`
+- Create: `src/runtime/isolated/config.ts`, `src/runtime/isolated/workspace.ts`, `src/runtime/isolated/manifest.ts`, `src/runtime/isolated/configFile.ts`, `src/runtime/isolated/executor.ts`
+- Test: `test/runtime/isolated/config.test.ts`, `workspace.test.ts`, `manifest.test.ts`, `configFile.test.ts`
 
 **Interfaces:**
 - `IsolatedRuntimeOptions` (spec §5) added to `RuntimeOptions`.
-- `ResolvedIsolatedConfig { image; command; workspace; token; routes; credentials; containerName; proxyName; networkName }`.
-- `resolveIsolatedConfig(options, policy, agents): ResolvedIsolatedConfig` — rejects custom tools, `patch`-only agent tool sets, missing keys/routes, OAuth hints, bad workspace (`/`, `$HOME`, non-dir, symlink), unknown providers without an explicit route.
-- `mapWorkspacePath(workspace, directory): string` → `/workspace/<rel>`; realpath containment (sibling-prefix and `..` safe); outside → `INVALID_DESCRIPTOR`.
-- `AgentManifest` type + `buildManifest(policy, agents)` (tool allowlists, denied defaults).
-- `Executor { start(): Promise<{ baseURL; headers; waitReady(client: ReadinessClient): Promise<void> }>; close(): Promise<void> }`; `ReadinessClient { agent:{list}; plugin:{list}; model:{list} }` defined here for Task 5.
+- Provider registry (spec §5 table) exported as `PROVIDER_REGISTRY`.
+- `ResolvedIsolatedConfig { image; command; workspace; serverPassword; proxyToken; routes; credentials; containerName; proxyName; networkName }` (both secrets random per instance).
+- `resolveIsolatedConfig(options, policy, agents): ResolvedIsolatedConfig` — rejects custom tools, `patch`-only tool sets, missing keys/routes, OAuth hints, bad workspace (`/`, `$HOME`, non-dir, symlink), unknown providers without an explicit route.
+- `mapWorkspacePath(workspace, directory): string` → `/workspace/<rel>`; realpath containment; outside → `INVALID_DESCRIPTOR`.
+- `AgentManifest` + `buildManifest(policy, agents)`.
+- `generateOpenCodeConfig(resolved, manifest): string` — exact spec §6.2 shape: `providers.<id>.settings.baseURL`/`apiKey` dummy, provider `models`, agents with `system`/`permissions`, `mcp:{}`, absolute guard plugin, no tools.
+- `Executor` interface `{ start(): Promise<{ baseURL; headers; waitReady(client: ReadinessClient): Promise<void> }>; close(): Promise<void> }`; `ReadinessClient { agent:{list}; plugin:{list}; model:{list} }`.
 
-- [ ] Tests: every reject path above; defaults and overrides; token/name generation; directory mapping (subdir, `.`, `..`, `/workspace-evil`, symlink escape); manifest shape for the engineer/reviewer tools (`patch` removed/denied).
-- [ ] Implement; call validation from `createFoundry` before any host/container work only when mode is isolated.
-- [ ] Commit `feat(runtime): add isolated config, workspace mapping and manifest`.
+- [ ] Tests: every reject path; defaults/overrides; registry entries and auth schemes; secrets differ; directory mapping; manifest shape; generated config has no real key, correct provider/agent/mcp/plugin shapes, and parses as JSON.
+- [ ] Implement; call validation from `createFoundry` before any host/container work when isolated.
+- [ ] Commit `feat(runtime): add isolated config, workspace mapping and generated config`.
 
 ---
 
@@ -66,32 +68,32 @@
 
 **Interfaces:**
 - `ContainerRunner` injected `(args, opts)` with stdout/stderr/code.
-- `startContainerSet(resolved, manifest): Promise<IsolatedContainer>`; `IsolatedContainer { baseURL; headers; close(): Promise<void> }`.
-- `waitReady(client)` via Task 1's `ReadinessClient` (poll 100 ms, 10 s), requiring guard `active`, agents present, models present.
-- `reapOrphans(runner, instanceIDs, olderThanMs)` removes labelled containers/networks.
+- `startContainerSet(resolved, manifest, configContent): Promise<IsolatedContainer>`; `IsolatedContainer { baseURL; headers; waitReady(client): Promise<void>; close(): Promise<void> }`.
+- `createExecutor(resolved, manifest, configContent): Executor` implements Task 1's interface by composing `startContainerSet` and `waitReady` (fixed readiness cwd `/workspace`).
+- `waitReady(client)` polls 100 ms/10 s: guard `active`, agents present, models present.
+- `reapOrphans(runner, ownerPID, olderThanMs)` removes labelled resources only when the owner PID is dead.
 
-- [ ] Tests (recording fake): exact args for network/proxy/agent (internal network; proxy env-file with keys, agent env without; `-p 127.0.0.1::4096`; mount/flags/uid/tmpfs; no host env); port discovery parses `port <container> 4096`; readiness success then timeout → `RUNTIME_BOOT_FAILED`; guard failed state → boot failure; teardown on success, start error, timeout, signal; idempotent close; reaper only removes labelled/stale.
+- [ ] Tests (recording fake): exact args for network/proxy/agent (internal network; proxy internal IP inspected and injected via `--add-host`; `--dns 0.0.0.0`; proxy env-file keys, agent env without; `-p 127.0.0.1::4096`; mount/flags/uid/tmpfs; no host env); port discovery parses `port <container> 4096`; readiness success/timeout/guard-failed; teardown on success, error, timeout, signal; idempotent close; reaper removes dead-owner resources only and never live-owner ones.
 - [ ] Implement; single-flight start; teardown in `finally`.
 - [ ] Commit `feat(runtime): add isolated container lifecycle and reaper`.
 
 ---
 
-### Task 3: Config generation, guard plugin, isolated typecheck
+### Task 3: Guard plugin and isolated package build
 
 **Files:**
-- Create: `src/runtime/isolated/configFile.ts`, `src/runtime/isolated/guardPolicy.ts`
-- Create: `isolated/tsconfig.json`, `isolated/src/plugins/guard/{package.json,index.js}`
-- Add `mise` tasks `typecheck-isolated`
-- Test: `test/runtime/isolated/configFile.test.ts`, `guardPolicy.test.ts`, `test/isolated/typecheck.test.ts`
+- Create: `isolated/tsconfig.json`, `isolated/src/guard/policy.ts`, `isolated/src/guard/index.ts`, `isolated/src/plugins/guard/package.json` (entry points to built `../guard/index.js`)
+- Add `mise` task `typecheck-isolated`, `build-isolated`
+- Test: `test/isolated/guardPolicy.test.ts`, `guardPlugin.test.ts`, `test/isolated/typecheck.test.ts`
 
 **Interfaces:**
-- `generateOpenCodeConfig(resolved, manifest): string` — exact shape from spec §6.2 (`providers.<id>.settings.baseURL`, models, placeholder key field, agents with `system`/permissions, `mcp:{}`, `plugins:["/opt/foundry/plugins/guard"]`, no tools).
-- Guard pure functions: `isToolDenied(tool)`, `resolveToolPath(sessionDir, input)` (realpath), `isShellDenied(command)`, `scrubEnv(env)`, `gitEnv()`, `patchDenied()`; the plugin wires these to `tool.execute.before`, `permission.evaluate`, `shell.create.before`.
-- Guard plugin's `setup` registers hooks and sets a file marker; readiness reads its status via `plugin.list`.
+- Policy (TypeScript inside `isolated/`, built to JS): `isToolDenied(tool)`, `resolveToolPath(sessionDir, input)`, `isShellDenied(command)`, `scrubEnv(env)`, `gitEnv()`, `patchDenied()`.
+- Plugin (`isolated/src/guard/index.ts`) imports the built policy and registers `tool.execute.before`, `permission.evaluate`, `shell.create.before`; sets a marker and exposes its id for readiness.
+- Host tests import `isolated/src/guard/policy.ts` directly (Vitest handles TS); the plugin unit test uses a fake ctx and asserts hook registration and each decision.
 
-- [ ] Tests: config has no real key, correct provider/model/agent shapes, absolute guard path; perfunctory JSON validity; guard denials for `patch`, `cd`, subagent/question, webfetch/websearch/browser/MCP; path escape (`..`, absolute, symlink, sibling prefix); shell deny-list + scrub + git env; plugin declares its id and registers three hooks (unit-test the wiring with a fake ctx).
-- [ ] Implement; add `typecheck-isolated` and make it part of the checks here.
-- [ ] Commit `feat(isolated): generate config and add the guard plugin`.
+- [ ] Tests: policy denials for `patch`, `cd`, subagent/question, webfetch/websearch/browser/MCP; path escape (`..`, absolute, symlink, sibling prefix); shell deny-list, scrub, Git env (no `include.path`, includes `core.hooksPath`/`fsmonitor`/`credential.helper`); plugin registers all three hooks and its id; `typecheck-isolated` covers `isolated/`.
+- [ ] Implement; add the two mise tasks; ensure the plugin package layout is a directory with `package.json` and built JS.
+- [ ] Commit `feat(isolated): add guard policy and plugin package`.
 
 ---
 
@@ -105,10 +107,10 @@
 **Interfaces:**
 - Server entry: `ServerProcess.start` (spike pattern), password/DB/`config.content`/`config.directory` from env/mounts, `models.fetch:false`, SIGTERM fiber interrupt.
 - Proxy: `FOUNDRY_ROLE=proxy`; token check; `/<provider>/...` model-path allowlist; no `..`; hop-by-hop strip; per-provider auth (bearer, `x-api-key`+`anthropic-version`, Google `key=`); stream passthrough.
-- Dockerfile: `node:24-bookworm-slim`, git + node tooling, installs `@opencode/server@2.4.2`, `effect@4.1.0`, builds the Foundry package/plugins, non-root uid/gid build args, entrypoint role switch.
+- Dockerfile: `node:24-bookworm-slim`, git + node tooling, installs `@opencode/server@2.4.2`, `effect@4.1.0`, builds `isolated/` (guard policy + plugin) with the isolated tsc/tsup config, copies the built plugin to `/opt/foundry/plugins/guard`, non-root uid/gid build args, entrypoint role switch.
 
-- [ ] Tests: proxy rejects bad token/unknown provider/traversal, strips token, injects each auth scheme, streams; Dockerfile content pins versions, copies the guard plugin to `/opt/foundry/plugins/guard`, uses non-root; `isolated-image` task exists.
-- [ ] Gated smoke (`FOUNDRY_ISOLATED_INTEGRATION=1`): build image, start server with generated config and Basic auth, `/api/info` 200, guard active.
+- [ ] Tests: proxy rejects bad token/unknown provider/traversal, strips token, injects each registry auth scheme, enforces the registry model paths, streams; Dockerfile content pins versions, copies the built guard plugin to `/opt/foundry/plugins/guard`, uses non-root; `isolated-image` task exists.
+- [ ] Gated smoke (`FOUNDRY_ISOLATED_INTEGRATION=1`): build image, start server with generated config and Basic auth, `/api/info` 200, guard `active`, every configured agent in `agent.list`, every configured model in `model.list`.
 - [ ] Commit `feat(isolated): add runner, proxy and image`.
 
 ---
@@ -120,8 +122,8 @@
 - Test: `test/runtime/foundry.test.ts`, `test/runtime/isolated/wiring.test.ts`
 
 **Interfaces:**
-- `ensureHost` isolated: single-flight `Executor.start()`, build client with `baseURL`+Basic headers, `waitReady(client)`, cache. `close()` calls executor.close() even when the adapted host's close is a no-op.
-- `stream`: validate/map `input.directory` **before** `ensureHost`; reject host attachments and foreign `sessionID`; proceed unchanged otherwise.
+- `ensureHost` isolated: single-flight `Executor.start()`, build client with Basic `serverPassword` headers, `waitReady(client)`, cache. `close()` calls executor.close() even when the adapted host's close is a no-op.
+- `stream`: validate/map `input.directory` **before** `ensureHost`; reject host attachments and **all** caller-supplied `sessionID` in isolated mode; proceed unchanged otherwise.
 
 - [ ] Tests (fake executor + fake readiness client): headers/baseURL; readiness retries→success and timeout→boot failure before `run.started`; mapping passed to `sessions.create` and `models.list`; outside-workspace fails before start; close tears down; concurrent runs start one executor; embedded/client tests unchanged.
 - [ ] Implement; keep the retry/terminal loop untouched.
@@ -138,7 +140,8 @@
 **Interfaces:** none public.
 
 - [ ] Separate gate `FOUNDRY_ISOLATED_INTEGRATION=1`, Docker probe, pre-built image, 10-minute timeout, stub provider as a container on the default network.
-- [ ] Assert: repo `.opencode` plugin marker absent; repo `AGENTS.md` marker absent from DB instruction blobs; `$HOME/.claude/CLAUDE.md` absent; guard `active`; denied `patch`/network tool; blocked path escape; shell workdir/env; workspace write persists; agent env/args contain no provider key; agent cannot reach a public URL while the proxy route works; teardown removes labelled containers/network.
+- [ ] Stub provider choreography (fixed tool-call script): (1) `write` a file in the workspace, (2) `patch` a file (must be denied), (3) `read` `/etc/passwd` (must be denied), (4) `webfetch` a URL (must be denied), (5) final text. Each denial is observed as a tool error, not a crash.
+- [ ] Assert: repo `.opencode` plugin marker absent; repo `AGENTS.md` marker absent by running a Node `node:sqlite` query inside the agent container against the DB (read `instruction_state`/`instruction_blob`, same method as the spike); a `$HOME/.claude/CLAUDE.md` marker is absent; guard `active`; readiness saw every configured agent and model; workspace write persists; agent env/args contain no provider key; agent cannot resolve or reach a public URL while the proxy route works; teardown removes labelled containers/network.
 - [ ] Commit `test(isolated): add gated container integration`.
 
 ---

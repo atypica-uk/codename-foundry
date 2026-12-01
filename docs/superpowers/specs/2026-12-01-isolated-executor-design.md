@@ -91,7 +91,6 @@ type RuntimeOptions =
       image?: string;                 // default: foundry/isolated:dev (built locally)
       containerCommand?: string;      // default: docker, then podman
       workspace?: string;             // default: process.cwd()
-      token?: string;                 // default: random per instance
       proxy?: {
         providerBaseURLs?: Record<string, string>;
         credentials?: Record<string, string>; // providerID -> API key
@@ -107,7 +106,25 @@ type RuntimeOptions =
 - `workspace` must be an absolute existing directory, not `/`, not `$HOME`, and
   not an ancestor of it; nullable escapes and symlinked roots are rejected.
 - Credentials are API keys only, from `proxy.credentials` or the provider's host
-  environment variable (for example `OPENROUTER_API_KEY`). Foundry does not read
+  environment variable. Two per-instance secrets are generated separately: a
+  **server password** for the host↔server Basic auth and a **proxy token** for
+  agent↔proxy calls. Neither is exposed in the other's environment.
+- **Provider registry** (used when `proxy.providerBaseURLs` has no override):
+
+  | providerID | upstream base URL | env var | auth | model paths |
+  |---|---|---|---|---|
+  | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `Authorization: Bearer` | `/chat/completions`, `/responses`, `/models` |
+  | `anthropic` | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` | `x-api-key` + `anthropic-version` | `/messages`, `/models` |
+  | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `Authorization: Bearer` | `/chat/completions`, `/models` |
+  | `google` | `https://generativelanguage.googleapis.com/v1beta` | `GOOGLE_GENERATIVE_AI_API_KEY` | query `key` | `/models/*:generateContent`, `/models` |
+  | `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` | `Authorization: Bearer` | `/chat/completions`, `/models` |
+
+  A provider outside the registry needs `proxy.providerBaseURLs` plus a key in
+  `proxy.credentials`. Ollama requires an explicit reachable URL.
+- The generated provider config uses the registry's placeholder field
+  `settings.apiKey` (a dummy value) and `settings.baseURL` pointing at the
+  proxy; the real key never enters the agent config.
+- Foundry does not read
   OpenCode's credential database; OAuth/external credentials fail with
   `MODEL_UNAVAILABLE`.
 - Runs: `input.directory` must resolve (realpath) inside the workspace; it is
@@ -120,18 +137,23 @@ type RuntimeOptions =
 
 Docker/podman arguments:
 
-- `--name foundry-<id>-agent|proxy`, `--label foundry.instance=<id>`;
-- agent: `--network <internal>`, `-p 127.0.0.1::4096`, workspace bind mount at
-  `/workspace`, read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs `/home/foundry`
-  and XDG dirs, `--user <host uid>:<host gid>`, `--cap-drop ALL`,
-  `--security-opt no-new-privileges`, no host environment;
+- `--name foundry-<id>-agent|proxy`, `--label foundry.instance=<id>`,
+  `--label foundry.owner=<pid>`;
+- agent: `--network <internal>`, `--add-host proxy:<proxy-ip>`,
+  `--dns 0.0.0.0` (block Docker's resolver), `-p 127.0.0.1::4096`, workspace
+  bind mount at `/workspace`, read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs
+  `/home/foundry` and XDG dirs, `--user <host uid>:<host gid>`,
+  `--cap-drop ALL`, `--security-opt no-new-privileges`, no host environment;
 - proxy: `--network <internal>` (alias `proxy`), then
   `network connect <default bridge>` for egress; credentials via a mode-0600
   env-file, never argv;
 - config file and curated config dir mounted read-only outside the workspace.
 
-Deterministic names and labels let a startup reaper remove containers/networks
-from crashed runs of the same user. `close()` is idempotent.
+The proxy is started first; its internal IP is inspected and passed to the agent
+as `proxy` in `/etc/hosts`, so the agent needs no resolver. Deterministic names
+and labels let a startup reaper remove containers/networks from crashed runs of
+the same user; it only removes resources whose `foundry.owner` PID is no longer
+alive (or older than 24 h as a fallback).
 
 ### 6.2 Server and generated config
 
@@ -145,7 +167,10 @@ from crashed runs of the same user. `close()` is idempotent.
   tools.
 - Models are not fetched from models.dev (`models.fetch:false`); every configured
   model must appear in `model.list` before a run.
-- Auth: HTTP Basic `opencode:<password>` on every client call.
+- Auth: the host sends HTTP Basic `opencode:<server password>`; the agent
+  container's config carries a dummy provider key and the **proxy token** (not
+  the server password). The proxy validates the proxy token; the host never
+  sends it to the server.
 - Readiness is fail-closed: poll until the guard plugin is `active`, every
   configured agent is listed, and `model.list` contains every configured model
   (10 s timeout → `RUNTIME_BOOT_FAILED`).
@@ -170,7 +195,9 @@ The guard plugin implements hooks and a generated manifest:
   `ask`; `shell.create.before` enforces workdir/env and injects:
   `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_SYSTEM=/dev/null`,
   `GIT_CONFIG_COUNT` with `safe.directory`, `core.hooksPath=/dev/null`,
-  `core.fsmonitor=false`, `credential.helper=`, `include.path` cleared.
+  `core.fsmonitor=false`, `credential.helper=`. Do not set `include.path` (an
+  empty value makes Git fail); repository includes are visible and documented.
+  A test runs an actual `git status` in the container, not just the env object.
 - Shell deny-list (best effort): obvious destructive and exfiltration patterns
   are rejected; everything else inside the container is allowed. The threat
   model says so plainly.
@@ -180,8 +207,8 @@ The guard plugin implements hooks and a generated manifest:
 
 ### 6.4 Proxy
 
-- Routes `/<providerID>/...`, restricted to model endpoints, no `..`/encoded
-  traversal, hop-by-hop headers stripped.
+- Routes `/<providerID>/...`, restricted per the registry's model paths, no
+  `..`/encoded traversal, hop-by-hop headers stripped.
 - Per-provider auth: bearer for OpenAI/OpenRouter/Mistral, `x-api-key` plus
   `anthropic-version` for Anthropic, query `key=` for Google; the run token is
   stripped before forwarding.
@@ -213,11 +240,15 @@ host tool execution.
 
 Residual, documented: the workspace (including `.env`, `.git/config`, hooks) is
 visible and writable to the agent; shell is arbitrary code inside the container;
-the agent can call the local server API and read its own token; the proxy's key
-can be used for any path under the configured provider base URL while the run
-lives; Docker/Podman daemon access is privileged; orphaned containers are
-possible after SIGKILL (reaper mitigates); no budgets/usage yet (H10); no
-per-turn capabilities yet (H7b).
+the agent can call the local server API and read its own token (proxy and server
+tokens are separate, so this does not yield provider credentials); Docker's
+resolver is disabled with `--dns 0.0.0.0` and `proxy` is injected via
+`/etc/hosts`, but any residual DNS path is a documented risk; the proxy's key
+can be used for any allowed model path under the configured provider base URL
+while the run lives; Docker/Podman daemon access is privileged; orphaned
+containers are possible after SIGKILL (reaper mitigates); no budgets/usage yet
+(H10); no per-turn capabilities yet (H7b). Caller-supplied `sessionID` is
+rejected in isolated mode, so foreign-session ambiguity cannot arise.
 
 ## 8. Testing
 
