@@ -57,13 +57,20 @@ first run.
    `session.execution.failed` (use `data.error`, a `SessionStructuredError` with
    `type`, `message`, optional `status`, `response.body`, `retryAfterMs`) or
    `session.execution.interrupted` (aborted).
-5. When `wait()` resolves, create **one** deadline for the rest of the loop —
-   never a fresh timer per read. If `execution.started` was seen, the deadline
-   is 5 s; otherwise (legacy host that never emits execution events) it is
-   250 ms, after which the run completes as before.
-6. On `iterator.done` or deadline:
+5. Keep **one** pending iterator read. Race it against a wait-resolved promise
+   from the start, so a `wait` that resolves while a read is outstanding still
+   wakes the loop. When `wait()` resolves (or rejects — treat both as resolved),
+   install a 250 ms deadline and keep racing the same pending read.
+6. Any `session.execution.*` event marks that the host reports executions. On
+   the 250 ms deadline:
+   - if such an event has been seen, replace the deadline with a 5 s one;
+   - otherwise, if an event was read within the last 250 ms, complete (an active
+     legacy stream that never emits execution events);
+   - otherwise replace the deadline with a 5 s one (a quiet stream may still
+     deliver a terminal event).
+7. On `iterator.done` or the 5 s deadline:
    - an aborted signal or an interrupted event → aborted;
-   - `execution.started` seen but no terminal event → fail closed with
+   - an execution event was seen but no terminal event → fail closed with
      `RUN_FAILED` ("runtime ended without a terminal execution event");
    - otherwise → completed (legacy host).
 
@@ -94,21 +101,25 @@ orchestration step wrapper propagate `kind` and `retryable`.
 
 `classifyRunError(value)` accepts Errors, structured event errors and unknown
 values, and reads `message`, `type`, `status`, `response.body`, `detail`,
-`reason` and the cause chain. A status is the numeric `status` field or the
-first 4xx/5xx code found in `detail`, `response.body` or `message`. Priority:
+`reason` and the cause chain. A status is the numeric `status` field; only when
+that is absent is the first 4xx/5xx code scanned from `detail`, `response.body`
+or `message`. Priority:
 
 1. `AbortError` → environment (never retried).
 2. Status 408/425/429 or 5xx → retryable.
-3. Structured `type`/`message`/body naming a model/provider plus "not found",
+3. Status 401/403 → environment (authentication is never retried or failed
+   over).
+4. Structured `type`/`message`/body naming a model/provider plus "not found",
    "unknown", "unavailable", "does not exist" or "no such" →
-   model_unavailable. This includes the real host's 400
-   `"Upstream request failed: Model is unavailable."` and 404 model errors.
-4. Any other 4xx status → environment.
-5. Reason `Transport`/`MalformedResponse` → retryable.
-6. Transient phrases (timeout, rate limit, fetch failed, socket hang up,
+   model_unavailable, matching in either word order. This includes the real
+   host's 400 `"Upstream request failed: Model is unavailable."` and 404 model
+   errors.
+5. Any other 4xx status → environment.
+6. Reason `Transport`/`MalformedResponse` → retryable.
+7. Transient phrases (timeout, rate limit, fetch failed, socket hang up,
    ECONNRESET/ECONNREFUSED/ETIMEDOUT/ENOTFOUND/ENETUNREACH/EAI_AGAIN, UND_ERR_*)
    → retryable.
-7. Otherwise environment.
+8. Otherwise environment.
 
 Explicit statuses are checked before phrase matching, and model phrases are
 checked before the generic 4xx rule, so an auth error that happens to say
@@ -202,8 +213,7 @@ Defaults: `attempts: 3` (including the first), `baseDelayMs: 250`,
   `sessions.remove`)
 - Modify: `src/runtime/events.ts` (`run.retrying`)
 - Modify: `src/config/config.ts` (retry, validateModels)
-- Modify: `src/orchestration/errors.ts` and `src/orchestration/run.ts`
-  (propagate kind/retryable)
+- Modify: `src/orchestration/run.ts` (propagate kind/retryable)
 - Modify: `src/index.ts` (export `FoundryErrorKind`, `RetryConfig`,
   `TierModels`, `resolveModels`, `classifyRunError`)
 - Tests: model, errors, resilience (new), runtime, foundry, events
@@ -217,7 +227,10 @@ Defaults: `attempts: 3` (including the first), `baseDelayMs: 250`,
 - Terminal detection: execution.failed → run.failed with the structured error's
   message/kind; execution.succeeded → completed; interrupted → aborted;
   subscribe happens before prompt; a failure emitted after `wait()` resolves is
-  still captured; a host with no execution events still completes via the grace.
+  still captured; a stream that goes silent after `wait` still completes; a late
+  `execution.started` followed by a terminal event after 250 ms is captured; a
+  5 s deadline with no terminal event fails closed; a host with no execution
+  events still completes, and an active legacy stream stays fast.
 - Classifier table: transport, malformed, 408/425/429/503, timeout phrase,
   model-not-found both word orders, the real 400 "Model is unavailable." error,
   404-model, 401/400, a `ClientError("UnexpectedStatus")` detail
@@ -246,6 +259,8 @@ Defaults: `attempts: 3` (including the first), `baseDelayMs: 250`,
 - **Partial-output rule** is deliberate: correct streaming beats recovery.
 - **Heuristic classification** can misfile an error; the conservative default is
   environment (fail fast), and explicit HTTP status wins over phrase matching.
+- **A host that reports only `session.step.failed` without an execution event**
+  can still mask a failure; this design does not treat step events as terminal.
 - **Cold-start model lists are empty**, so an empty list is treated as unknown.
   A partial list could still hide a typo until the refresh completes;
   `validateModels: false` is the escape hatch.

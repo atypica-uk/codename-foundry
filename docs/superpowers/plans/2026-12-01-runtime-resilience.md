@@ -126,7 +126,7 @@ Classifier reads `message`, `type`, `status`, `response?.body`, `detail`, `reaso
 
 Run: `mise run test && mise run typecheck`
 ```bash
-git add src/runtime/errors.ts src/runtime/resilience.ts src/orchestration/errors.ts src/orchestration/run.ts src/index.ts test/runtime test/orchestration
+git add src/runtime/errors.ts src/runtime/resilience.ts src/orchestration/run.ts src/index.ts test/runtime test/orchestration
 git commit -m "feat(runtime): classify failures and propagate their kind"
 ```
 
@@ -144,16 +144,20 @@ git commit -m "feat(runtime): classify failures and propagate their kind"
 
 - [ ] **Step 1: Add failing tests**
 
-Using `fakeHost`, add raw-event scripts:
+Using an extended `fakeHost` that can script event timing, record subscribe/prompt order, and expose a never-ending stream, add raw-event scripts:
 - `session.execution.failed` with `data: { sessionID, error: { type: "provider.no-route", message: "Model unavailable: nope/nope-404" } }` → `run()` rejects with `code: "MODEL_UNAVAILABLE"` and that message; no `run.completed`.
 - `session.execution.succeeded` → completed.
 - `session.execution.interrupted` with reason `"user"` → completed with status `"aborted"`.
 - failure event emitted after `wait` resolves (script pushes the event after a tick) → still rejects.
+- `wait` resolves and the stream then goes silent without ending → completes via the deadline, does not hang.
 - subscribe-before-prompt: fake host records call order; assert `subscribe` precedes `prompt`.
 - legacy host with no execution events: wait resolves and the raw stream ends → completed.
-- the existing never-ending-stream test still completes (single deadline, not one timer per read).
+- the existing never-ending-stream test still completes quickly (single deadline; active legacy stream completes at the first deadline).
 - a host that emits `execution.started` then ends without a terminal event → `run.failed` (fail closed), not completed.
+- `execution.started` arrives before `wait` and the terminal event 300 ms after `wait` → still captured (deadline extended).
+- `execution.started`, `wait` resolves, stream silent, no terminal → `run.failed` after the 5 s deadline (use fake timers so the test is fast).
 - an aborted signal with a stream that ends without a terminal event → status `"aborted"`.
+- the existing mid-run abort test still passes.
 - text deltas still stream before an execution failure.
 
 - [ ] **Step 2: Run and verify failure**
@@ -165,15 +169,16 @@ Expected: fail — the current loop breaks on `wait` and ignores execution event
 
 In `stream`:
 1. Subscribe before calling `prompt`; keep the iterator and close it on every exit.
-2. Await `prompt`, then start `sessions.wait()` as a hint with a `.catch(() => {})` so a late rejection is handled.
-3. Inspect raw events for the run's session before translating:
-   - `session.execution.started` → set `executionStarted`;
+2. Await `prompt`, then start `sessions.wait()` as a hint, converting rejection to resolution (`.then(() => {}, () => {})`) so a late rejection is handled and the loop always wakes.
+3. Keep one pending `iterator.next()` promise. Race it against a `waitResolved` promise from the start; when `waitResolved` wins, install a 250 ms deadline and keep racing the same pending read (never start a second concurrent read).
+4. Inspect raw events for the run's session before translating:
+   - any `session.execution.*` sets `executionSeen`;
    - `session.execution.succeeded` → success, break;
    - `session.execution.interrupted` → aborted, break;
    - `session.execution.failed` → `classifyRunError(raw.data.error)`, set failure, break.
-4. Before `waitDone`, await `iterator.next()` normally. When `waitDone` becomes true, create **one** deadline promise for the remainder of the loop (5 s if `executionStarted`, else 250 ms) and race every read against that same promise. Do not create a new timer per read.
-5. On `iterator.done` or deadline: if the signal is aborted or an interrupted event was seen → aborted; else if `executionStarted` and no terminal event → failure `RUN_FAILED` ("runtime ended without a terminal execution event"); else → completed (legacy host).
-6. Preserve current prompt/stream error handling; classify thrown errors with `classifyRunError`.
+5. On the 250 ms deadline: if `executionSeen`, replace with a 5 s deadline; else if an event was read within the last 250 ms, complete (active legacy stream); else replace with a 5 s deadline. Keep one deadline promise.
+6. On `iterator.done` or the 5 s deadline: if the signal is aborted or an interrupted event was seen → aborted; else if `executionSeen` and no terminal event → failure `RUN_FAILED` ("runtime ended without a terminal execution event"); else → completed (legacy host).
+7. Preserve current prompt/stream error handling; classify thrown errors with `classifyRunError`.
 
 - [ ] **Step 4: Run tests and commit**
 
@@ -274,7 +279,7 @@ git commit -m "feat(runtime): expose model listing and session removal on the ho
 - [ ] **Step 1: Add failing tests**
 
 - every tier is checked: configure a missing model in `fast` while `balanced` is default → fails and lists it;
-- explicit agent override is checked even when that agent is not the one running: run a valid agent first (caches the directory), then run a second catalog agent whose explicit model is missing → fails;
+- explicit agent override is checked even when that agent is not the one running: with a complete list, run a valid agent where a second catalog agent's explicit model is missing → fails before `run.started` and `details.missing` names the second agent's model (single run, no prior cache);
 - complete list → run completes; `models.list` called once across two runs in the same directory;
 - empty list `{ data: [] }` → run proceeds, not cached (second run calls list again);
 - `models.list` throws and aborts → run proceeds, not cached;
@@ -337,7 +342,7 @@ Expected: fail — no retry/fallback.
 - [ ] **Step 3: Implement**
 
 Add `retry?: Partial<RetryConfig>` to `FoundryConfig`; resolve once at creation. Split `stream` into `prepare(model)` and `runAttempt(sessionID)`, and run the outer model/attempt loop from spec §4.4:
-- prepare: create a session unless `input.sessionID`; switch agent/model; on failure remove a created session and apply the prepare rules (no caller-session fallback);
+- prepare: create a session unless `input.sessionID`; switch agent/model; classify any thrown prepare error with `classifyRunError`; on failure remove a created session and apply the prepare rules (no caller-session fallback);
 - emit `run.started` after the first successful preparation only;
 - run attempt; track `progress` (any `text.delta`/tool event) and `deltas`;
 - on failure: remove the created session best-effort; apply retry/fallback only when `!input.sessionID` and `!progress`; for a retryable retry, sleep first (abortable, timer cleared), then emit `run.retrying` with `attempt: attempt + 1` and the actual `delayMs`, and continue; for fallback, emit immediately with `attempt: 1`, `delayMs: 0`;
