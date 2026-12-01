@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { adaptClientToHost } from "../../src/runtime/runtime";
+import {
+  adaptClientToHost,
+  adaptEmbeddedToHost,
+  type EmbeddedLike,
+} from "../../src/runtime/runtime";
 
 function fakeClient() {
   const seen: Array<{ method: string; input: unknown }> = [];
+  const modelCalls: Array<{ input: unknown; requestOptions: unknown }> = [];
+  const removeCalls: Array<{ input: unknown; requestOptions: unknown }> = [];
   const client = {
     session: {
       create: async (input: unknown) => {
@@ -21,6 +27,15 @@ function fakeClient() {
       wait: async (input: unknown) => {
         seen.push({ method: "wait", input });
       },
+      remove: async (input: unknown, requestOptions?: unknown) => {
+        removeCalls.push({ input, requestOptions });
+      },
+    },
+    model: {
+      list: async (input: unknown, requestOptions?: unknown) => {
+        modelCalls.push({ input, requestOptions });
+        return { data: [{ providerID: "p", modelID: "m" }] };
+      },
     },
     event: {
       subscribe: () => ({
@@ -30,7 +45,37 @@ function fakeClient() {
       }),
     },
   };
-  return { client, seen };
+  return { client, seen, modelCalls, removeCalls };
+}
+
+function fakeEmbedded() {
+  const modelCalls: Array<{ input: unknown; requestOptions: unknown }> = [];
+  const removeCalls: unknown[] = [];
+  const embedded: EmbeddedLike = {
+    sessions: {
+      create: async () => ({ id: "ses_x" }),
+      prompt: async () => {},
+      switchAgent: async () => {},
+      switchModel: async () => {},
+      wait: async () => {},
+      remove: async (input) => {
+        removeCalls.push(input);
+      },
+    },
+    events: {
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {},
+      }),
+    },
+    model: {
+      list: async (input, requestOptions) => {
+        modelCalls.push({ input, requestOptions });
+        return { data: [{ providerID: "p", modelID: "m" }] };
+      },
+    },
+    close: async () => {},
+  };
+  return { embedded, modelCalls, removeCalls };
 }
 
 describe("adaptClientToHost", () => {
@@ -54,6 +99,27 @@ describe("adaptClientToHost", () => {
     ]);
   });
 
+  it("maps model listing and session removal", async () => {
+    const { client, modelCalls, removeCalls } = fakeClient();
+    const host = adaptClientToHost(client as never);
+    const controller = new AbortController();
+
+    await host.sessions.remove?.({ sessionID: "ses_x" });
+    const models = await host.models?.list({
+      location: { directory: "/tmp" },
+      signal: controller.signal,
+    });
+
+    expect(models).toEqual([{ providerID: "p", modelID: "m" }]);
+    expect(removeCalls).toEqual([{ input: { sessionID: "ses_x" }, requestOptions: undefined }]);
+    expect(modelCalls).toEqual([
+      {
+        input: { location: { directory: "/tmp" } },
+        requestOptions: { signal: controller.signal },
+      },
+    ]);
+  });
+
   it("maps client.event.subscribe onto Host.events.subscribe", async () => {
     const { client } = fakeClient();
     const host = adaptClientToHost(client as never);
@@ -68,5 +134,28 @@ describe("adaptClientToHost", () => {
     const { client } = fakeClient();
     const host = adaptClientToHost(client as never);
     await expect(host.close()).resolves.toBeUndefined();
+  });
+});
+
+describe("adaptEmbeddedToHost", () => {
+  it("maps model listing and passes session removal through", async () => {
+    const { embedded, modelCalls, removeCalls } = fakeEmbedded();
+    const host = adaptEmbeddedToHost(embedded);
+    const controller = new AbortController();
+
+    const models = await host.models?.list({
+      location: { directory: "/tmp" },
+      signal: controller.signal,
+    });
+    await host.sessions.remove?.({ sessionID: "ses_x" });
+
+    expect(models).toEqual([{ providerID: "p", modelID: "m" }]);
+    expect(modelCalls).toEqual([
+      {
+        input: { location: { directory: "/tmp" } },
+        requestOptions: { signal: controller.signal },
+      },
+    ]);
+    expect(removeCalls).toEqual([{ sessionID: "ses_x" }]);
   });
 });
