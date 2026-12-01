@@ -40,9 +40,10 @@ exist; `permissions` decides whether an action is allowed, denied or asked.
   rule so headless runs do not block on an unanswerable prompt.
 - There is no filesystem jail, command sanitizer, network policy or credential
   broker. A `shell` tool is a shell in the caller's environment.
-- **The target directory is passed to OpenCode, which loads project-scoped
-  configuration from it**: `opencode.json(c)`, `.opencode/opencode.json(c)`,
-  local plugins under `.opencode/plugin(s)`, and MCP server definitions. Foundry's
+- **The run directory and its ancestors are passed to OpenCode, which loads
+  project-scoped configuration from them**: `opencode.json(c)`,
+  `.opencode/opencode.json(c)`, local plugins under `.opencode/plugin(s)`, and
+  MCP server definitions. Foundry's
   `tools` and `permissions` do not constrain that loading; repository-controlled
   plugins and MCP commands run with the caller's privileges.
 - A prompt injection that convinces the agent to run a tool is not prevented by
@@ -90,24 +91,26 @@ review what the agent changed.
 
 ### T3. Repository-controlled configuration, plugins and MCP servers
 
-OpenCode loads project configuration from the run directory, including local
-plugins and MCP server definitions. Those execute with the caller's privileges
-and are **not** limited by Foundry's `tools` or `permissions`. A hostile
-repository can therefore execute code the moment a session is created, without
-any model or prompt injection involved.
+OpenCode loads project configuration from the run directory **and its
+ancestors**, including local plugins and MCP server definitions. Those execute
+with the caller's privileges and are **not** limited by Foundry's `tools` or
+`permissions`. A hostile repository can therefore execute code when the
+session's location is initialized or first used, without any model or prompt
+injection involved.
 
 **Today:** not prevented. A disposable checkout does not help: the malicious
 configuration is inside it. Inspect or remove `opencode.json(c)` and
-`.opencode/` before running against an untrusted repository, or wait for the
-isolated executor, which treats repository configuration as untrusted.
+`.opencode/` in the run directory **and every ancestor up to the checkout
+root** before running against an untrusted repository, or wait for the isolated
+executor, which treats repository configuration as untrusted.
 
 ### T4. Permission prompts are not answerable
 
 OpenCode defaults any action/resource not matched by an explicit rule to `ask`.
 Foundry exposes no permission-reply API and does not surface permission requests
-as events, so an `ask` cannot be answered in either mode. A partial
-`permissions` list therefore makes every unmatched action hang the run instead
-of denying it. Only an omitted/empty list (allow-all) or a complete rule set is
+as events, so an `ask` cannot be answered **through Foundry** in either mode. A
+partial `permissions` list therefore makes every unmatched action hang the run
+instead of denying it. Only an omitted/empty list (allow-all) or a complete rule set is
 safe for headless use.
 
 **Today:** fail-closed in the sense that the run blocks, but not usefully. Use
@@ -125,9 +128,10 @@ keys; keep unrelated secrets out of the agent's environment.
 ### T6. Data egress to model providers
 
 Prompts, attached files, tool output and workflow artifacts (plans, code,
-reviews) are sent to whichever provider the model policy selects. Provider
-retention, logging and jurisdiction apply. Foundry does not store this data
-itself.
+reviews) are sent to whichever provider the model policy selects — or the
+provider named by an agent's explicit `{ providerID, modelID }` override, which
+bypasses the policy. Provider retention, logging and jurisdiction apply.
+Foundry does not store this data itself.
 
 A tier can list several models. On `model_unavailable`, the runtime
 automatically falls back to the next candidate before any output, so a
@@ -136,8 +140,8 @@ without the caller intending it. Aggregator providers (for example OpenRouter)
 may route further upstream beyond the named provider.
 
 **Today:** unavoidable when using a hosted provider. Keep every candidate of a
-tier local if the content must not leave the machine, and choose providers and
-policies accordingly.
+tier local, and check explicit agent model overrides, if the content must not
+leave the machine; choose providers and policies accordingly.
 
 ### T7. Direct network egress through tools
 
@@ -198,16 +202,18 @@ sandbox, do not default to deny, and cannot be answered by Foundry.
 
 1. Work in a dedicated checkout or disposable environment, never a repository
    with unrelated secrets.
-2. Inspect or remove `opencode.json(c)` and `.opencode/` in untrusted
-   repositories before running; dedicated checkouts do not remove that risk.
+2. Inspect or remove `opencode.json(c)` and `.opencode/` in the run directory
+   and every ancestor up to the checkout root before running in an untrusted
+   repository; dedicated checkouts do not remove that risk.
 3. Give the process only the credentials the run needs, scoped as narrowly as
    possible.
 4. Use the smallest `tools` allowlist that can do the job; omit network tools
    unless needed.
 5. Use either no `permissions` (the documented allow-all default) or a complete
    rule set; partial rules make unmatched actions `ask` and hang.
-6. Keep every model in a tier local if content must not leave the machine; a
-   hosted fallback can receive it automatically.
+6. Keep every model in a tier local, and check explicit agent overrides, if
+   content must not leave the machine; a hosted fallback can receive it
+   automatically.
 7. Review the agent's changes and tool activity before trusting the result.
 8. Treat event streams and logs as sensitive.
 9. In `client` mode, configure tools/permissions on the remote server: local
@@ -235,4 +241,6 @@ security story for the implemented modes.
 ## 8. Reporting
 
 See [SECURITY.md](../../SECURITY.md). Use GitHub private security advisories;
-do not open a public issue for a suspected vulnerability.
+do not open a public issue for a suspected vulnerability. If the advisory form
+is unavailable, a public issue asking maintainers to enable private reporting,
+with no vulnerability details, is the only permitted public step.

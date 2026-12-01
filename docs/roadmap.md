@@ -24,7 +24,7 @@ Nothing queued — pick the next item from `Next`.
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
 | H7 | Isolated executor mode: credential-free container, tool-call guards, model proxy, per-turn capabilities | #28 (lessons 1 and 8) | — | L |
-| H4 | Safe defaults for isolated mode (deny or ask); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | H7 | S |
+| H4 | Safe defaults for isolated mode (deny, or ask only with a permission-answering path); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | H7 | S |
 | H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | — | L |
 | H9 | Repo-state artifacts: diff, commit or tree hash alongside text | #28 (lesson 5) | — | M |
 | H10 | Budgets on steps and workflows; per-run usage record | #28 (lessons 6 and 7) | H9 | M |

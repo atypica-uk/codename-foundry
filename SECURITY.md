@@ -47,8 +47,8 @@ otherwise.
 ## Out of scope
 
 - Vulnerabilities in OpenCode, model providers, models or third-party plugins;
-  report those upstream, unless Foundry's loading of them creates an
-  undisclosed exposure.
+  report those upstream. Flaws in how Foundry loads or constrains them remain
+  in scope.
 - Malicious or incorrect content produced by a model (prompt injection payloads
   themselves are not a vulnerability in Foundry).
 - Deliberate choices beyond the documented defaults: giving the agent unrelated
@@ -62,17 +62,17 @@ otherwise.
 The embedded runtime executes in the caller's process with the caller's
 filesystem, environment and credentials. Agents that omit `permissions` default
 to allow-all so headless runs do not block on prompts. OpenCode also loads
-project-scoped configuration, plugins and MCP servers from the run directory;
-Foundry's tool and permission settings do not constrain those, and they execute
-with the caller's privileges. Partial permission lists are unsafe in headless
+project-scoped configuration, plugins and MCP servers from the run directory
+**and its ancestors**; Foundry's tool and permission settings do not constrain
+those, and they execute with the caller's privileges. Partial permission lists are unsafe in headless
 runs: unmatched actions become `ask`, which Foundry cannot answer.
 
 There is no sandbox, filesystem jail, network isolation or credential broker;
 the planned isolated executor (roadmap H7) is not implemented.
 
 If you need isolation today, run Foundry inside a disposable environment you
-control, inspect the target repository's OpenCode configuration, and give the
-process only the credentials and files it needs.
+control, inspect the target repository's OpenCode configuration and every
+ancestor, and give the process only the credentials and files it needs.
 
 See the [threat model](docs/security/threat-model.md) for the full list of
 threats, non-protections and guidance.
