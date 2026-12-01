@@ -15,7 +15,7 @@ import {
   streamWorkflow,
 } from "../dist/index.js";
 import { createRenderer } from "./render.ts";
-import { isCleanReview } from "./review.ts";
+import { isCleanVerdict, reviewSchema } from "./review.ts";
 import { defineFactoryWorkflow } from "./factory-workflow.ts";
 
 const agentsDir = fileURLToPath(new URL("../agents", import.meta.url));
@@ -47,7 +47,7 @@ const modelPolicy = defineModelPolicy({
 
 const agents = await loadAgents(agentsDir);
 
-const factory = defineFactoryWorkflow(defineWorkflow, isCleanReview);
+const factory = defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict);
 
 console.log(`target: ${targetArg}`);
 console.log(`idea:   "${idea}"`);

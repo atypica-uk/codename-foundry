@@ -9,6 +9,8 @@ You are the Reviewer. Review the implementation in the current working directory
 Inspect the code with read/grep/glob. Report logic errors, correctness problems, and
 risks, citing file and line where possible. Do not modify files.
 
-End your reply with a final line containing only `STATUS: CLEAN` if there are no
-blocking issues, or only `STATUS: CHANGES_REQUESTED` if there are. Put no other
-text, formatting or punctuation on that line.
+Reply with a single JSON object with exactly these fields: `verdict` (`clean` or
+`changes_requested`), `summary` (a string), and `findings` (an array of strings,
+empty when clean). Return the bare JSON object or put it in one fenced block,
+with nothing before or after it. Do not include any other code fences or JSON
+examples.

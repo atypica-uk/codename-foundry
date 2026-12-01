@@ -21,17 +21,16 @@ runs normally.
 {
   id: "fix",
   agent: "engineer",
-  when: ({ artifacts }) => !isCleanReview(artifacts.review),
+  when: ({ artifacts }) => !isCleanVerdict(artifacts.review),
   consumes: ["code", "review"],
   produces: { name: "code" },
   prompt: ({ artifacts }) => `Address this review:\n\n${String(artifacts.review)}`,
 }
 ```
 
-The reference factory's `isCleanReview` checks only the reviewer's final
-`STATUS:` line (see [`examples/review.ts`](../../examples/review.ts)). Never gate
-on a substring of free text: a prompt echo or a mid-text mention must not count
-as a pass.
+The reference factory gates on the structured verdict from
+[`examples/review.ts`](../../examples/review.ts), and no gate should match
+substrings of free text.
 
 Conditions let one workflow branch without a separate orchestration primitive —
 the fix step above only runs when the review is blocking.

@@ -42,8 +42,8 @@ interface StepDescriptor {
 - `consumes` — artifact names this step reads. The prompt receives them under
   `ctx.artifacts`.
 - `produces` — the artifact this step writes. `schema`, when present, validates
-  the run output (a `ZodType`): if the output isn't valid JSON that satisfies the
-  schema, the step fails with `ARTIFACT_VALIDATION_FAILED`.
+  the run output (a `ZodType`) as structured JSON; see
+  [Structured artifacts](#structured-artifacts).
 - `prompt` — builds the prompt from `ctx.input` and `ctx.artifacts`.
 - `when` — an optional predicate; returning `false` skips the step. See
   [Control flow](control-flow.md).
@@ -62,6 +62,14 @@ review/fix loops work — a loop can keep updating `code` until it converges.
 Within a single scope no two sibling steps may produce the same name, so the
 overwrite is always intentional (a loop-body shadow or a sequential re-produce),
 never an accidental collision at the same level.
+
+## Structured artifacts
+
+When a step's `produces` declares a `schema`, the run output must be either raw
+JSON or exactly one fenced block spanning the whole output. Prose around the
+block, raw JSON followed by a fence, or multiple fences fail. Malformed output
+fails the step with `ARTIFACT_VALIDATION_FAILED`: schema failures name the
+failing field, while unparseable output reports that it is not valid JSON.
 
 ## Running a workflow
 

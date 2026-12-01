@@ -96,7 +96,7 @@ All failures across the foundation normalize to a single `FoundryError` with a
 | `UNKNOWN_AGENT` | A run or step referenced an agent id that isn't registered. |
 | `RUNTIME_BOOT_FAILED` | The OpenCode host failed to start (for example, the embedded SDK failed to initialise, or client mode could not reach its server). |
 | `RUN_FAILED` | A run failed during execution. |
-| `ARTIFACT_VALIDATION_FAILED` | A step's output did not satisfy its artifact schema. |
+| `ARTIFACT_VALIDATION_FAILED` | A step's output was not valid structured JSON or did not satisfy its artifact schema; the message names the failing field when schema validation fails. |
 
 Use `isFoundryError(value)` to narrow an unknown caught value. Workflow failures
 are surfaced as `WorkflowError`, a `FoundryError` subclass that adds the failing
