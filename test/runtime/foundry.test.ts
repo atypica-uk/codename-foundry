@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFoundry } from "../../src/runtime/foundry";
 import { defineAgent } from "../../src/descriptors/agent";
+import type { FoundryConfig } from "../../src/config/config";
 import type { FoundryEvent } from "../../src/runtime/events";
 
 const policy = {
@@ -14,6 +15,12 @@ const policy = {
 
 const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
 
+const defaultModels = [
+  { providerID: "ollama", modelID: "llama3.2" },
+  { providerID: "anthropic", modelID: "claude-sonnet-4" },
+  { providerID: "openrouter", modelID: "big" },
+];
+
 interface FakeStep {
   event: Record<string, unknown>;
   afterMs?: number;
@@ -26,6 +33,7 @@ interface FakeHostOptions {
   waitAfter?: number | "end" | "never";
   neverEnd?: boolean;
   calls?: string[];
+  models?: Array<{ providerID: string; modelID: string }> | Error;
 }
 
 function fakeHost(override: FakeHostOptions = {}) {
@@ -40,6 +48,7 @@ function fakeHost(override: FakeHostOptions = {}) {
       ]
     ).map((event) => ({ event }));
   const waitMode = override.waitAfter ?? "end";
+  const modelList = override.models ?? defaultModels;
 
   let resolveStreamEnded: () => void = () => {};
   const streamEnded = new Promise<void>((resolve) => {
@@ -68,6 +77,13 @@ function fakeHost(override: FakeHostOptions = {}) {
         await new Promise<void>((resolve) => setTimeout(resolve, waitMode));
       },
     },
+    models: {
+      list: async () => {
+        calls.push("models");
+        if (modelList instanceof Error) throw modelList;
+        return modelList;
+      },
+    },
     events: {
       subscribe: () => {
         calls.push("subscribe");
@@ -93,8 +109,8 @@ function fakeHost(override: FakeHostOptions = {}) {
   return { host, calls };
 }
 
-async function makeFoundry(host: unknown) {
-  return createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+async function makeFoundry(host: unknown, config: Partial<FoundryConfig> = {}) {
+  return createFoundry({ modelPolicy: policy, agents, ...config }, { __host: host } as never);
 }
 
 async function collect(iterable: AsyncIterable<FoundryEvent>): Promise<FoundryEvent[]> {
@@ -611,6 +627,158 @@ describe("createFoundry (embedded via injected host)", () => {
       await vi.advanceTimersByTimeAsync(250);
       await vi.advanceTimersByTimeAsync(5000);
       await running;
+    });
+  });
+
+  describe("model validation", () => {
+    const modelCalls = (calls: string[]) => calls.filter((call) => call === "models").length;
+
+    it("checks every tier and fails naming a missing model", async () => {
+      const { host } = fakeHost({
+        models: defaultModels.filter((model) => model.modelID !== "llama3.2"),
+      });
+      const foundry = await makeFoundry(host);
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+      expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+      const terminal = events[0];
+      if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+      expect(terminal.error.code).toBe("MODEL_UNAVAILABLE");
+      expect(terminal.error.kind).toBe("environment");
+      expect(terminal.error.message).toContain("ollama/llama3.2");
+      expect(terminal.error.details).toEqual({ missing: ["ollama/llama3.2"] });
+    });
+
+    it("checks an explicit agent override even when that agent is not the one running", async () => {
+      const catalog = [
+        defineAgent({ id: "architect", description: "d", system: "s" }),
+        defineAgent({
+          id: "reviewer",
+          description: "d",
+          system: "s",
+          model: { providerID: "openai", modelID: "gpt-404" },
+        }),
+      ];
+      const { host } = fakeHost({ models: defaultModels });
+      const foundry = await makeFoundry(host, { agents: catalog });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+      expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+      const terminal = events[0];
+      if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+      expect(terminal.error.code).toBe("MODEL_UNAVAILABLE");
+      expect(terminal.error.details).toEqual({ missing: ["openai/gpt-404"] });
+    });
+
+    it("completes when every configured model is listed and caches per directory", async () => {
+      const { host, calls } = fakeHost();
+      const foundry = await makeFoundry(host);
+
+      await foundry.run("architect", { prompt: "x", directory: "/tmp/foundry-cache" });
+      await foundry.run("architect", { prompt: "x", directory: "/tmp/foundry-cache" });
+
+      expect(modelCalls(calls)).toBe(1);
+    });
+
+    it("proceeds without caching when the list is empty", async () => {
+      const { host, calls } = fakeHost({ models: [] });
+      const foundry = await makeFoundry(host);
+
+      const first = await foundry.run("architect", { prompt: "x" });
+      const second = await foundry.run("architect", { prompt: "x" });
+
+      expect(first.status).toBe("completed");
+      expect(second.status).toBe("completed");
+      expect(modelCalls(calls)).toBe(2);
+    });
+
+    it.each([
+      ["throws", new Error("list failed")],
+      ["aborts", Object.assign(new Error("aborted"), { name: "AbortError" })],
+    ])("proceeds without caching when the list %s", async (_label, error) => {
+      const { host, calls } = fakeHost({ models: error });
+      const foundry = await makeFoundry(host);
+
+      const first = await foundry.run("architect", { prompt: "x" });
+      const second = await foundry.run("architect", { prompt: "x" });
+
+      expect(first.status).toBe("completed");
+      expect(second.status).toBe("completed");
+      expect(modelCalls(calls)).toBe(2);
+    });
+
+    it("does not call models.list when validation is disabled", async () => {
+      const { host, calls } = fakeHost();
+      const foundry = await makeFoundry(host, { validateModels: false });
+
+      await foundry.run("architect", { prompt: "x" });
+      expect(calls).not.toContain("models");
+    });
+
+    it("skips validation when the caller supplies a session", async () => {
+      const { host, calls } = fakeHost();
+      const foundry = await makeFoundry(host);
+
+      const result = await foundry.run("architect", {
+        prompt: "x",
+        sessionID: "ses_existing",
+      });
+
+      expect(result.sessionID).toBe("ses_existing");
+      expect(calls).not.toContain("models");
+    });
+
+    it("fails before run.started without prompting or creating a session", async () => {
+      const { host, calls } = fakeHost({
+        models: defaultModels.filter((model) => model.modelID !== "big"),
+      });
+      const foundry = await makeFoundry(host);
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+      expect(calls).not.toContain("create");
+      expect(calls).not.toContain("prompt");
+      expect(calls).not.toContain("subscribe");
+    });
+
+    it("lists every missing model without duplicates", async () => {
+      const missingPolicy = {
+        tiers: {
+          fast: [
+            { providerID: "ollama", modelID: "gone" },
+            { providerID: "ollama", modelID: "gone" },
+          ],
+          balanced: { providerID: "ollama", modelID: "gone" },
+          powerful: [{ providerID: "anthropic", modelID: "claude-sonnet-4" }],
+        },
+        defaultTier: "balanced" as const,
+      };
+      const catalog = [
+        defineAgent({ id: "architect", description: "d", system: "s" }),
+        defineAgent({
+          id: "reviewer",
+          description: "d",
+          system: "s",
+          model: { providerID: "openai", modelID: "nope" },
+        }),
+      ];
+      const { host } = fakeHost({
+        models: [{ providerID: "anthropic", modelID: "claude-sonnet-4" }],
+      });
+      const foundry = await createFoundry(
+        { modelPolicy: missingPolicy, agents: catalog },
+        { __host: host } as never,
+      );
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+      const terminal = events[0];
+      if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+      const details = terminal.error.details as { missing: string[] };
+      expect(details.missing).toHaveLength(2);
+      expect(new Set(details.missing)).toEqual(new Set(["ollama/gone", "openai/nope"]));
+      expect(terminal.error.message).toContain("ollama/gone");
+      expect(terminal.error.message).toContain("openai/nope");
     });
   });
 });

@@ -16,6 +16,8 @@ export interface FoundryConfig {
   agents?: AgentsConfig;
   tools?: ToolDescriptor[];
   runtime?: RuntimeOptions;
+  /** Check every configured model against the host before the first run in a directory. Defaults to `true`. */
+  validateModels?: boolean;
 }
 
 /** Returns a typed `FoundryConfig` unchanged. */

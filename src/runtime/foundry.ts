@@ -55,6 +55,19 @@ export async function createFoundry(
   const plan = buildBridgePlan(config, agents);
   validateToolReferences(plan);
 
+  const configuredModels = new Set<string>();
+  for (const tier of Object.values(plan.policy.tiers)) {
+    for (const model of Array.isArray(tier) ? tier : [tier]) {
+      configuredModels.add(`${model.providerID}/${model.modelID}`);
+    }
+  }
+  for (const agent of agents) {
+    if (agent.model && "providerID" in agent.model) {
+      configuredModels.add(`${agent.model.providerID}/${agent.model.modelID}`);
+    }
+  }
+
+  const validatedDirectories = new Set<string>();
   let host: Host | undefined = internals.__host;
   let closed = false;
 
@@ -63,6 +76,41 @@ export async function createFoundry(
       host = await createHost(config.runtime, createBridgePlugin(plan));
     }
     return host;
+  }
+
+  async function validateModels(
+    runtime: Host,
+    input: RunInput,
+    directory: string,
+  ): Promise<void> {
+    if (config.validateModels === false) return;
+    if (input.sessionID) return;
+    if (!runtime.models) return;
+    if (validatedDirectories.has(directory)) return;
+
+    let available: Array<{ providerID: string; modelID: string }>;
+    try {
+      available = await runtime.models.list({
+        location: { directory },
+        signal: input.signal,
+      });
+    } catch {
+      return;
+    }
+    if (available.length === 0) return;
+
+    const listed = new Set(available.map((model) => `${model.providerID}/${model.modelID}`));
+    const missing = [...configuredModels].filter((model) => !listed.has(model));
+    if (missing.length > 0) {
+      throw new FoundryError({
+        code: "MODEL_UNAVAILABLE",
+        kind: "environment",
+        message: `Unknown model(s): ${missing.join(", ")}`,
+        details: { missing },
+      });
+    }
+
+    validatedDirectories.add(directory);
   }
 
   function resolveDescriptor(ref: AgentDescriptor | string): AgentDescriptor {
@@ -84,18 +132,16 @@ export async function createFoundry(
     const descriptor = resolveDescriptor(ref);
     const runID = newID("run");
     const model = resolveModel(descriptor.model, plan.policy);
+    const directory = input.directory ?? process.cwd();
 
     let runtime: Host;
     let sessionID: string;
     try {
       runtime = await ensureHost();
+      await validateModels(runtime, input, directory);
       sessionID = input.sessionID
         ? input.sessionID
-        : (
-            await runtime.sessions.create({
-              location: { directory: input.directory ?? process.cwd() },
-            })
-          ).id;
+        : (await runtime.sessions.create({ location: { directory } })).id;
       await runtime.sessions.switchAgent({ sessionID, agent: descriptor.id });
       await runtime.sessions.switchModel({
         sessionID,

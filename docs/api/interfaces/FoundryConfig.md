@@ -51,3 +51,11 @@ The top-level configuration for `createFoundry`.
 ### tools?
 
 > `optional` **tools**: [`ToolDescriptor`](ToolDescriptor.md)[]
+
+***
+
+### validateModels?
+
+> `optional` **validateModels**: `boolean`
+
+Check every configured model against the host before the first run in a directory. Defaults to `true`.
