@@ -5,9 +5,27 @@ import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
 import { loadAgents } from "../loader/loadAgents";
 import { FoundryError, normalizeError } from "./errors";
-import { createEventTranslator, type FoundryEvent, type RunInput, type RunResult } from "./events";
+import {
+  createEventTranslator,
+  type FoundryEvent,
+  type RawEvent,
+  type RunInput,
+  type RunResult,
+} from "./events";
+import { classifyRunError } from "./resilience";
 import { createHost, type Host } from "./runtime";
 import { newID } from "./ids";
+
+const HINT_DEADLINE_MS = 250;
+const FINAL_DEADLINE_MS = 5000;
+
+type DeadlineStage = "hint" | "final";
+
+type StreamOutcome =
+  | { kind: "wait" }
+  | { kind: "deadline"; stage: DeadlineStage }
+  | { kind: "event"; result: IteratorResult<RawEvent> }
+  | { kind: "readError"; error: unknown };
 
 /** The runtime handle: run/stream agents over the configured catalog and model policy. */
 export interface Foundry {
@@ -96,38 +114,152 @@ export async function createFoundry(
     let failure: FoundryError | undefined;
     let aborted = false;
 
+    const controller = new AbortController();
+    const relayAbort = () => controller.abort();
+    if (input.signal) {
+      if (input.signal.aborted) controller.abort();
+      else input.signal.addEventListener("abort", relayAbort, { once: true });
+    }
+
+    let pendingRead: Promise<IteratorResult<RawEvent>> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    let deadline: Promise<StreamOutcome> | undefined;
+
+    const clearDeadline = () => {
+      if (deadlineTimer !== undefined) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = undefined;
+      }
+      deadline = undefined;
+    };
+
+    const installDeadline = (ms: number, stage: DeadlineStage) => {
+      clearDeadline();
+      deadline = new Promise<StreamOutcome>((resolve) => {
+        deadlineTimer = setTimeout(() => resolve({ kind: "deadline", stage }), ms);
+      });
+    };
+
     try {
+      const iterator = runtime.events.subscribe({ signal: controller.signal })[Symbol.asyncIterator]();
+
       await runtime.sessions.prompt({
         sessionID,
         text: input.prompt,
         files: input.files,
       });
 
-      const iterator = runtime.events.subscribe({ signal: input.signal })[Symbol.asyncIterator]();
-      const completion = runtime.sessions.wait({ sessionID }).then(() => "done" as const);
       const translate = createEventTranslator();
+      const waitResolved = runtime.sessions.wait({ sessionID }).then(
+        (): StreamOutcome => ({ kind: "wait" }),
+        (): StreamOutcome => ({ kind: "wait" }),
+      );
+
+      let waitSettled = false;
+      let executionSeen = false;
+      let interrupted = false;
+      let lastEventAt: number | undefined;
+      let outcome: "completed" | "aborted" | "failed" | undefined;
+
+      const startRead = (): Promise<StreamOutcome> => {
+        const read = iterator.next();
+        pendingRead = read;
+        return read.then(
+          (result): StreamOutcome => ({ kind: "event", result }),
+          (error): StreamOutcome => ({ kind: "readError", error }),
+        );
+      };
+
+      const decideEnd = (): "completed" | "aborted" | "failed" => {
+        if ((input.signal?.aborted ?? false) || interrupted) return "aborted";
+        if (executionSeen) {
+          failure = new FoundryError({
+            code: "RUN_FAILED",
+            message: "runtime ended without a terminal execution event",
+          });
+          return "failed";
+        }
+        return "completed";
+      };
+
+      let pending = startRead();
 
       for (;;) {
-        const next = await Promise.race([
-          iterator.next().then((result) => ({ kind: "event" as const, result })),
-          completion.then(() => ({ kind: "done" as const })),
-        ]);
-        if (next.kind === "done") {
-          await iterator.return?.(undefined);
+        const racers: Array<Promise<StreamOutcome>> = [pending];
+        if (!waitSettled) racers.push(waitResolved);
+        if (deadline) racers.push(deadline);
+
+        const winner = await Promise.race(racers);
+
+        if (winner.kind === "wait") {
+          waitSettled = true;
+          if (!deadline) installDeadline(HINT_DEADLINE_MS, "hint");
+          continue;
+        }
+
+        if (winner.kind === "deadline") {
+          if (winner.stage === "hint") {
+            if (executionSeen) {
+              installDeadline(FINAL_DEADLINE_MS, "final");
+            } else if (lastEventAt !== undefined && Date.now() - lastEventAt < HINT_DEADLINE_MS) {
+              outcome = "completed";
+              break;
+            } else {
+              installDeadline(FINAL_DEADLINE_MS, "final");
+            }
+            continue;
+          }
+          outcome = decideEnd();
           break;
         }
-        if (next.result.done) break;
-        const raw = next.result.value;
+
+        if (winner.kind === "readError") throw winner.error;
+
+        if (winner.result.done) {
+          outcome = decideEnd();
+          break;
+        }
+
+        pending = startRead();
+        const raw = winner.result.value;
         const eventSession = raw.data?.sessionID;
         if (typeof eventSession === "string" && eventSession !== sessionID) continue;
+
+        lastEventAt = Date.now();
+
+        if (raw.type.startsWith("session.execution.")) {
+          executionSeen = true;
+          if (raw.type === "session.execution.succeeded") {
+            outcome = "completed";
+            break;
+          }
+          if (raw.type === "session.execution.interrupted") {
+            interrupted = true;
+            outcome = "aborted";
+            break;
+          }
+          if (raw.type === "session.execution.failed") {
+            failure = classifyRunError(raw.data?.error);
+            outcome = "failed";
+            break;
+          }
+        }
+
         for (const event of translate(raw)) {
           if (event.type === "text.delta") deltas.push(event.text);
           yield event;
         }
       }
+
+      aborted = outcome === "aborted";
     } catch (error) {
       aborted = input.signal?.aborted ?? false;
-      if (!aborted) failure = normalizeError(error, "RUN_FAILED");
+      if (!aborted) failure = classifyRunError(error);
+    } finally {
+      pendingRead?.catch(() => {});
+      controller.abort();
+      clearDeadline();
+      input.signal?.removeEventListener("abort", relayAbort);
     }
 
     aborted = aborted || (input.signal?.aborted ?? false);
