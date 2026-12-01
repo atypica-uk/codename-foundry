@@ -13,7 +13,9 @@ export {
 export {
   defineModelPolicy,
   resolveModel,
+  resolveModels,
   type ModelPolicy,
+  type TierModels,
   type ModelRef,
   type ModelTier,
   type ConcreteModel,

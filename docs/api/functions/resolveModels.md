@@ -1,0 +1,43 @@
+[**@foundry/core**](../README.md)
+
+***
+
+[@foundry/core](../README.md) / resolveModels
+
+# Function: resolveModels()
+
+> **resolveModels**(`ref`, `policy`): `object`[]
+
+Resolves a `ModelRef` (or the policy default) to ordered concrete candidates.
+
+## Parameters
+
+### ref
+
+`undefined` | \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} | \{ `modelID`: `string`; `providerID`: `string`; \}
+
+### policy
+
+#### defaultTier
+
+`"fast"` \| `"balanced"` \| `"powerful"` = `modelTierSchema`
+
+#### tiers
+
+\{ `balanced`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; `fast`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; `powerful`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; \} = `...`
+
+#### tiers.balanced
+
+\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
+
+#### tiers.fast
+
+\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
+
+#### tiers.powerful
+
+\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
+
+## Returns
+
+`object`[]

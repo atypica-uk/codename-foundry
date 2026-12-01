@@ -8,7 +8,7 @@
 
 > **resolveModel**(`ref`, `policy`): `object`
 
-Resolves a `ModelRef` (or the policy default) to a concrete `{ providerID, modelID }`.
+Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerID, modelID }`.
 
 ## Parameters
 
@@ -24,43 +24,19 @@ Resolves a `ModelRef` (or the policy default) to a concrete `{ providerID, model
 
 #### tiers
 
-\{ `balanced`: \{ `modelID`: `string`; `providerID`: `string`; \}; `fast`: \{ `modelID`: `string`; `providerID`: `string`; \}; `powerful`: \{ `modelID`: `string`; `providerID`: `string`; \}; \} = `...`
+\{ `balanced`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; `fast`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; `powerful`: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[]; \} = `...`
 
 #### tiers.balanced
 
-\{ `modelID`: `string`; `providerID`: `string`; \} = `concreteModelSchema`
-
-#### tiers.balanced.modelID
-
-`string` = `...`
-
-#### tiers.balanced.providerID
-
-`string` = `...`
+\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 #### tiers.fast
 
-\{ `modelID`: `string`; `providerID`: `string`; \} = `concreteModelSchema`
-
-#### tiers.fast.modelID
-
-`string` = `...`
-
-#### tiers.fast.providerID
-
-`string` = `...`
+\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 #### tiers.powerful
 
-\{ `modelID`: `string`; `providerID`: `string`; \} = `concreteModelSchema`
-
-#### tiers.powerful.modelID
-
-`string` = `...`
-
-#### tiers.powerful.providerID
-
-`string` = `...`
+\{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 ## Returns
 
