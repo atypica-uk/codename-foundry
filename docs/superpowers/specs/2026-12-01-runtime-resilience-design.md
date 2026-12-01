@@ -48,23 +48,28 @@ first run.
 
 ### 4.1 Terminal detection
 
-Subscribe to events **before** prompting, then treat the first execution event
-for the run's session as terminal:
+1. Subscribe to events **before** prompting.
+2. Await `prompt` (admission). Only then start `sessions.wait()` as a hint, with a
+   rejection handler so a late rejection is not unhandled.
+3. Read events for the run's session. `session.execution.started` marks that the
+   host reports executions; it is not terminal.
+4. Terminal events are the first `session.execution.succeeded`,
+   `session.execution.failed` (use `data.error`, a `SessionStructuredError` with
+   `type`, `message`, optional `status`, `response.body`, `retryAfterMs`) or
+   `session.execution.interrupted` (aborted).
+5. When `wait()` resolves, create **one** deadline for the rest of the loop —
+   never a fresh timer per read. If `execution.started` was seen, the deadline
+   is 5 s; otherwise (legacy host that never emits execution events) it is
+   250 ms, after which the run completes as before.
+6. On `iterator.done` or deadline:
+   - an aborted signal or an interrupted event → aborted;
+   - `execution.started` seen but no terminal event → fail closed with
+     `RUN_FAILED` ("runtime ended without a terminal execution event");
+   - otherwise → completed (legacy host).
 
-- `session.execution.succeeded` → success;
-- `session.execution.failed` → failure, using `data.error` (a
-  `SessionStructuredError` with `type`, `message`, optional `status`,
-  `response.body`, `retryAfterMs`);
-- `session.execution.interrupted` → aborted.
-
-Text and tool events are translated and yielded as today. `sessions.wait()` is
-only a hint: when it resolves and no execution event has arrived, the loop keeps
-reading events for a short grace period (250 ms) and then concludes success, so
-hosts that never emit execution events keep their current behaviour. The grace
-is also what captures an execution event that races just behind `wait()`.
-
-A structured error becomes a `FoundryError` through the classifier (§4.3), so a
-provider failure never becomes an empty successful run.
+Text and tool events are translated and yielded as today. A structured error
+becomes a `FoundryError` through the classifier (§4.3), so a provider failure
+never becomes an empty successful run. The iterator is closed on every exit.
 
 ### 4.2 Ordered model lists
 
@@ -89,21 +94,25 @@ orchestration step wrapper propagate `kind` and `retryable`.
 
 `classifyRunError(value)` accepts Errors, structured event errors and unknown
 values, and reads `message`, `type`, `status`, `response.body`, `detail`,
-`reason` and the cause chain. Priority:
+`reason` and the cause chain. A status is the numeric `status` field or the
+first 4xx/5xx code found in `detail`, `response.body` or `message`. Priority:
 
 1. `AbortError` → environment (never retried).
-2. Explicit `status`: 408/425/429 and 5xx → retryable; other 4xx → environment,
-   except a 404 whose text names a model/provider → model_unavailable.
-3. Structured `type`/`message` naming a model/provider plus "not found",
-   "unknown", "unavailable", "does not exist" or "no such" → model_unavailable.
-4. Reason `Transport`/`MalformedResponse` → retryable.
-5. Transient phrases (timeout, rate limit, fetch failed, socket hang up,
+2. Status 408/425/429 or 5xx → retryable.
+3. Structured `type`/`message`/body naming a model/provider plus "not found",
+   "unknown", "unavailable", "does not exist" or "no such" →
+   model_unavailable. This includes the real host's 400
+   `"Upstream request failed: Model is unavailable."` and 404 model errors.
+4. Any other 4xx status → environment.
+5. Reason `Transport`/`MalformedResponse` → retryable.
+6. Transient phrases (timeout, rate limit, fetch failed, socket hang up,
    ECONNRESET/ECONNREFUSED/ETIMEDOUT/ENOTFOUND/ENETUNREACH/EAI_AGAIN, UND_ERR_*)
    → retryable.
-6. Otherwise environment.
+7. Otherwise environment.
 
-Explicit 4xx statuses are checked before phrase matching so an auth or bad
-request error that happens to say "timeout" is not retried.
+Explicit statuses are checked before phrase matching, and model phrases are
+checked before the generic 4xx rule, so an auth error that happens to say
+"timeout" is not retried while a 400 model-unavailable still falls back.
 
 ### 4.4 Retry and fallback
 
@@ -165,6 +174,10 @@ The check is skipped, without caching, when:
   asynchronous models.dev refresh completes, so an empty list means "unknown",
   not "everything is missing".
 
+The host list call receives the run's signal as its request signal; the
+adapters pass it as the SDK's second argument (`model.list(input, { signal })`),
+so an aborted run aborts the check too.
+
 ### 4.7 Configuration
 
 `FoundryConfig` gains:
@@ -206,8 +219,10 @@ Defaults: `attempts: 3` (including the first), `baseDelayMs: 250`,
   subscribe happens before prompt; a failure emitted after `wait()` resolves is
   still captured; a host with no execution events still completes via the grace.
 - Classifier table: transport, malformed, 408/425/429/503, timeout phrase,
-  model-not-found both word orders, 401/400, 4xx-with-timeout-text,
-  AbortError, unknown.
+  model-not-found both word orders, the real 400 "Model is unavailable." error,
+  404-model, 401/400, a `ClientError("UnexpectedStatus")` detail
+  "401 unauthorized: request timed out", 4xx-with-timeout-text, AbortError,
+  unknown.
 - Retry: transient no-output failure then success (2 sessions, retry event after
   the delay); failure after a text delta → no retry; caller session → one
   attempt, no retry/fallback/remove; exhausted → classified error with
@@ -235,7 +250,7 @@ Defaults: `attempts: 3` (including the first), `baseDelayMs: 250`,
   A partial list could still hide a typo until the refresh completes;
   `validateModels: false` is the escape hatch.
 - **First-run check is bounded by the caller's signal but has no internal
-  timeout.** A hung list call with no signal does not block a run because the
-  check is awaited; document that a signal should be passed for interactive use.
-  (If this proves painful, a timeout is a follow-up.)
+  timeout.** Without a signal, a hung list call blocks the first run until it
+  returns; the guide tells interactive callers to pass one. An internal timeout
+  is a follow-up if this proves painful.
 - **Leaked sessions** are best-effort cleanup, not correctness.

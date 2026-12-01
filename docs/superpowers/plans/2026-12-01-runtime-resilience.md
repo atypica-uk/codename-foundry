@@ -43,9 +43,9 @@
 **Files:**
 - Modify: `src/runtime/errors.ts`
 - Create: `src/runtime/resilience.ts`
-- Modify: `src/orchestration/errors.ts`, `src/orchestration/run.ts`
+- Modify: `src/orchestration/run.ts`
 - Modify: `src/index.ts`
-- Test: `test/runtime/errors.test.ts`, `test/runtime/resilience.test.ts` (new), `test/orchestration/errors.test.ts`, `test/orchestration/run.test.ts`
+- Test: `test/runtime/errors.test.ts`, `test/runtime/resilience.test.ts` (new), `test/orchestration/run.test.ts`
 
 **Interfaces:**
 - Produces: `FoundryErrorKind`, `FoundryError.kind`, code `MODEL_UNAVAILABLE`; `RetryConfig`, `DEFAULT_RETRY`, `resolveRetryConfig`, `retryDelayMs`, `classifyRunError`; public exports for all of these.
@@ -61,6 +61,10 @@
 | `Object.assign(new Error("boom"), { reason: "Transport" })` | retryable |
 | `Object.assign(new Error("bad"), { reason: "MalformedResponse" })` | retryable |
 | `{ type: "provider.invalid-request", message: "Upstream request failed", status: 400 }` | environment |
+| `{ type: "provider.invalid-request", message: "Upstream request failed: Model is unavailable.", status: 400 }` | model_unavailable |
+| `{ type: "provider.no-route", message: "Model unavailable: nope/nope-404" }` | model_unavailable |
+| `{ message: "model not found", status: 404 }` | model_unavailable |
+| `Object.assign(new Error("denied"), { reason: "UnexpectedStatus", detail: "401 unauthorized: request timed out" })` | environment |
 | `{ type: "provider.invalid-request", message: "Upstream request failed", status: 429 }` | retryable |
 | `{ type: "provider.error", message: "gateway", status: 503 }` | retryable |
 | `new Error("request timed out")` | retryable |
@@ -78,8 +82,11 @@ expect(resolveRetryConfig({ attempts: 2, baseDelayMs: 10 })).toEqual({ attempts:
 expect(() => resolveRetryConfig({ attempts: 0 })).toThrowError(/Invalid retry config/);
 expect(() => resolveRetryConfig({ baseDelayMs: -1 })).toThrowError(/Invalid retry config/);
 expect(retryDelayMs({ attempts: 3, baseDelayMs: 100, maxDelayMs: 250 }, 1)).toBe(100);
+expect(retryDelayMs({ attempts: 3, baseDelayMs: 100, maxDelayMs: 250 }, 2)).toBe(200);
 expect(retryDelayMs({ attempts: 3, baseDelayMs: 100, maxDelayMs: 250 }, 3)).toBe(250);
 ```
+
+`DEFAULT_RETRY` is frozen; `resolveRetryConfig` returns a fresh object.
 
 In `test/orchestration/run.test.ts`, add: a scripted run failure carrying `kind: "retryable"` surfaces a `WorkflowError` with `kind: "retryable"` and `retryable: true`.
 
@@ -109,9 +116,9 @@ export function retryDelayMs(config: RetryConfig, failedAttempt: number): number
 export function classifyRunError(value: unknown): FoundryError;
 ```
 Validation throws `FoundryError({ code: "INVALID_DESCRIPTOR", message: "Invalid retry config: ..." })`.
-Classifier reads `message`, `type`, `status`, `response?.body`, `detail`, `reason`, `name`, and the cause chain. Order exactly as spec §4.3, with `AbortError` first, then numeric status, then model phrases, then reason set, then transient phrases, else environment. Derive `code` from kind. Return a new `FoundryError` with the original message and `cause: value` unless the value already is one.
+Classifier reads `message`, `type`, `status`, `response?.body`, `detail`, `reason`, `name`, and the cause chain. Resolve a status from the numeric field or the first 4xx/5xx code in `detail`/body/message. Apply priority exactly as spec §4.3 (AbortError, 408/425/429/5xx, model phrase, other 4xx, reason, transient phrases, environment). Derive `code` from kind. Return a new `FoundryError` with the original message and `cause: value` unless the value already is one. Freeze `DEFAULT_RETRY`.
 
-`src/orchestration/errors.ts`: extend `WorkflowErrorOptions` with `kind?`/`retryable?` and pass them through. `src/orchestration/run.ts`: when wrapping a step's `run.failed`, copy `error.kind` and `error.retryable` into the `WorkflowError`.
+`src/orchestration/run.ts`: when wrapping a step's `run.failed`, copy `error.kind` and `error.retryable` into the `WorkflowError` (its options already extend `FoundryErrorOptions`, so no `errors.ts` change is needed).
 
 `src/index.ts`: export `FoundryErrorKind`, `RetryConfig`, `DEFAULT_RETRY`, `resolveRetryConfig`, `retryDelayMs`, `classifyRunError`.
 
@@ -143,7 +150,10 @@ Using `fakeHost`, add raw-event scripts:
 - `session.execution.interrupted` with reason `"user"` → completed with status `"aborted"`.
 - failure event emitted after `wait` resolves (script pushes the event after a tick) → still rejects.
 - subscribe-before-prompt: fake host records call order; assert `subscribe` precedes `prompt`.
-- legacy host with no execution events: wait resolves and the raw stream ends → completed (grace path).
+- legacy host with no execution events: wait resolves and the raw stream ends → completed.
+- the existing never-ending-stream test still completes (single deadline, not one timer per read).
+- a host that emits `execution.started` then ends without a terminal event → `run.failed` (fail closed), not completed.
+- an aborted signal with a stream that ends without a terminal event → status `"aborted"`.
 - text deltas still stream before an execution failure.
 
 - [ ] **Step 2: Run and verify failure**
@@ -154,14 +164,16 @@ Expected: fail — the current loop breaks on `wait` and ignores execution event
 - [ ] **Step 3: Implement**
 
 In `stream`:
-1. Subscribe before calling `prompt`; keep the iterator.
-2. Start the `wait` promise as a hint (`waitDone`).
-3. In the loop, inspect `raw.type` for the run's session before translating:
+1. Subscribe before calling `prompt`; keep the iterator and close it on every exit.
+2. Await `prompt`, then start `sessions.wait()` as a hint with a `.catch(() => {})` so a late rejection is handled.
+3. Inspect raw events for the run's session before translating:
+   - `session.execution.started` → set `executionStarted`;
    - `session.execution.succeeded` → success, break;
    - `session.execution.interrupted` → aborted, break;
    - `session.execution.failed` → `classifyRunError(raw.data.error)`, set failure, break.
-4. Before `waitDone`, await `iterator.next()` normally. After `waitDone`, race `iterator.next()` against a 250 ms timer; on timer, conclude success and break. On `iterator.done`, break and treat as success unless a failure was recorded.
-5. Preserve current prompt/stream error handling; classify thrown errors with `classifyRunError`.
+4. Before `waitDone`, await `iterator.next()` normally. When `waitDone` becomes true, create **one** deadline promise for the remainder of the loop (5 s if `executionStarted`, else 250 ms) and race every read against that same promise. Do not create a new timer per read.
+5. On `iterator.done` or deadline: if the signal is aborted or an interrupted event was seen → aborted; else if `executionStarted` and no terminal event → failure `RUN_FAILED` ("runtime ended without a terminal execution event"); else → completed (legacy host).
+6. Preserve current prompt/stream error handling; classify thrown errors with `classifyRunError`.
 
 - [ ] **Step 4: Run tests and commit**
 
@@ -228,7 +240,7 @@ git commit -m "feat(model): allow ordered fallback lists per tier"
 
 - [ ] **Step 1: Add failing tests**
 
-Add an embedded fake with `sessions.remove`, `model.list` returning `{ data: [{ providerID: "p", modelID: "m" }] }`; assert the adapted host maps the pair and passes `remove` through. Extend the client adapter fake with `model.list`/`session.remove` (without polluting any `seen` call-order array) and assert both are exposed and mapped.
+Add an embedded fake with `sessions.remove`, `model.list` returning `{ data: [{ providerID: "p", modelID: "m" }] }` and recording its second argument; assert the adapted host maps the pair, forwards the signal as `{ signal }`, and passes `remove` through. Extend the client adapter fake with `model.list`/`session.remove` (without polluting any `seen` call-order array) and assert both are exposed, mapped, and receive `{ signal }`.
 
 - [ ] **Step 2: Run and verify failure**
 
@@ -262,14 +274,14 @@ git commit -m "feat(runtime): expose model listing and session removal on the ho
 - [ ] **Step 1: Add failing tests**
 
 - every tier is checked: configure a missing model in `fast` while `balanced` is default → fails and lists it;
-- explicit agent override in the catalog is checked;
+- explicit agent override is checked even when that agent is not the one running: run a valid agent first (caches the directory), then run a second catalog agent whose explicit model is missing → fails;
 - complete list → run completes; `models.list` called once across two runs in the same directory;
 - empty list `{ data: [] }` → run proceeds, not cached (second run calls list again);
 - `models.list` throws and aborts → run proceeds, not cached;
 - `validateModels: false` → list not called;
 - caller `input.sessionID` → check skipped;
 - missing model → `run.failed` before `run.started`, `prompt` never called, no session created;
-- `details.missing` contains every missing model as `"provider/model"`.
+- `details.missing` contains every missing model as `"provider/model"`, without duplicates.
 
 - [ ] **Step 2: Run and verify failure**
 
@@ -305,11 +317,11 @@ git commit -m "feat(runtime): check configured models before the first run"
 
 - [ ] **Step 1: Add failing tests**
 
-With `retry: { attempts: 3, baseDelayMs: 0, maxDelayMs: 0 }`:
-- transient failure before output then success: 2 sessions, `run.retrying` emitted *after* the sleep with `attempt: 2`, `delayMs: 0`, completed result, exactly one `run.started` before it;
+With `retry: { attempts: 3, baseDelayMs: 20, maxDelayMs: 20 }` (nonzero so ordering and abort are observable):
+- transient failure before output then success: 2 sessions, `run.retrying` emitted *after* the sleep with `attempt: 2`, `delayMs: 20`, completed result, exactly one `run.started` before it;
 - failure after a text delta: one session, no retry event, failure;
 - caller `sessionID`: one attempt, no retry, no fallback, no remove, including a `switchModel` model-unavailable;
-- retries exhausted: `details.attempts` equals attempts, `details.models` lists only tried models;
+- retries exhausted: `details.attempts` is the per-model attempt count at failure and `details.models` lists only tried models;
 - fallback: tier `[a, b]`, `a` unavailable, `b` succeeds; event names `b`, `delayMs: 0`, `attempt: 1`; 2 sessions;
 - all unavailable → `MODEL_UNAVAILABLE`;
 - fallback after progress → no fallback;
@@ -345,7 +357,7 @@ git commit -m "feat(runtime): retry transient failures and fall back across mode
 ### Task 7: Docs, API reference and roadmap
 
 **Files:**
-- Modify: `docs/guide/runtime.md`, `docs/guide/agents.md`
+- Modify: `docs/guide/runtime.md`, `docs/guide/agents.md`, `docs/guide/getting-started.md`
 - Modify: `docs/roadmap.md`
 - Regenerate: `docs/api` via `mise run docs`
 
