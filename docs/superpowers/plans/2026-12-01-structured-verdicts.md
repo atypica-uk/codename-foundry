@@ -15,7 +15,7 @@
 - No comments in `src/` except JSDoc on exported symbols.
 - No new dependencies; Zod is already a dependency (`zod@4.6.7`).
 - Direct `JSON.parse` of the trimmed output is attempted first; the fenced form is accepted only when the *entire* trimmed output is one fenced block (opening fence first line, closing fence last).
-- Prose before or after a fence, raw JSON plus a fence, two fences, or a fence inside a string all fail as `Artifact "<name>" is not valid JSON`.
+- Prose before or after a fence, raw JSON plus a fence, or two fences all fail as `Artifact "<name>" is not valid JSON`.
 - Schema failure message: `Artifact "<name>" failed schema validation: <path>: <message>` using the first Zod issue.
 - Schema-less artifacts return the raw string unchanged.
 - A parse/validation failure must fail the step (`ARTIFACT_VALIDATION_FAILED`), never count as clean.
