@@ -19,7 +19,6 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H3 | Error classes, retry with backoff, ordered model fallback per tier, startup model check | #28 (lesson 2) | — | M |
 | H4 | Safe defaults outside `embedded` (deny or ask) with the trade-off documented loudly | #28 (Before going public) | — | S |
 | H5 | `SECURITY.md` plus a threat model per executor mode | #28 (Before going public) | H4 | S |
 
@@ -41,7 +40,7 @@ L ≈ needs its own spec first.
 | F3 | Agents-as-tools and dynamic delegation | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | F1 | L |
 | F4 | Human-in-the-loop checkpoints | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H7 | L |
 | F5 | Run persistence, resumability and a workflow registry | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | — | L |
-| F6 | Workflow-level retry and continue-on-error policies | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H3 | M |
+| F6 | Workflow-level retry and continue-on-error policies | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | M |
 | F7 | Declarative workflow authoring | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
 | F8 | Pluggable artifact stores | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H9 | M |
 | S1 | Evals | [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F1 | L |
@@ -67,6 +66,7 @@ L ≈ needs its own spec first.
 
 ## Done
 
+- H3: Error classes, retry, model fallback and startup model check.
 - H2: Structured, fail-closed review verdicts (#39).
 - H1: Fail-closed review gate on the final `STATUS:` line (#37; #28 lesson 3).
 - Docs: TypeDoc, guides, README, CONTRIBUTING (#32, #33, #34, #35).
