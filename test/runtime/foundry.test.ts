@@ -194,6 +194,10 @@ function deltaEvent(sessionID: string, text: string): Record<string, unknown> {
   return { type: "session.text.delta", data: { sessionID, delta: text } };
 }
 
+function toolEvent(sessionID: string, name = "read"): Record<string, unknown> {
+  return { type: "session.tool.input.started", data: { sessionID, id: "t1", name } };
+}
+
 function failureEvent(
   sessionID: string,
   error: Record<string, unknown>,
@@ -940,6 +944,92 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(failedTerminal(events).message).toBe("fetch failed");
     });
 
+    it("does not retry a retryable failure after a tool event", async () => {
+      const { host, created } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: {
+            script: [
+              { event: toolEvent("ses_1") },
+              { event: failureEvent("ses_1", transientError) },
+            ],
+          },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "unused") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1"]);
+      expect(retryEvents(events)).toHaveLength(0);
+      expect(events.map((event) => event.type)).toEqual([
+        "run.started",
+        "tool.started",
+        "run.failed",
+      ]);
+      const error = failedTerminal(events);
+      expect(error.code).toBe("RUN_FAILED");
+      expect(error.message).toBe("fetch failed");
+      expect(error.kind).toBe("retryable");
+      expect(error.details).toEqual({ attempts: 1, models: [first] });
+    });
+
+    it("does not fall back after a tool event", async () => {
+      const { host, created } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: {
+            script: [
+              { event: toolEvent("ses_1", "bash") },
+              { event: failureEvent("ses_1", unavailableError) },
+            ],
+          },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "unused") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1"]);
+      expect(retryEvents(events)).toHaveLength(0);
+      expect(events.map((event) => event.type)).toEqual([
+        "run.started",
+        "tool.started",
+        "run.failed",
+      ]);
+      const error = failedTerminal(events);
+      expect(error.code).toBe("MODEL_UNAVAILABLE");
+      expect(error.kind).toBe("model_unavailable");
+      expect(error.details).toEqual({ attempts: 1, models: [first] });
+    });
+
+    it("reports the exponential backoff before it clamps to the ceiling", async () => {
+      const { host, created } = fakeHost({
+        createIDs: ["ses_1", "ses_2", "ses_3"],
+        behaviors: {
+          ses_1: { script: [{ event: failureEvent("ses_1", transientError) }] },
+          ses_2: { script: [{ event: failureEvent("ses_2", transientError) }] },
+          ses_3: { script: [{ event: failureEvent("ses_3", transientError) }] },
+        },
+      });
+      const foundry = await makeFoundry(host, {
+        retry: { attempts: 3, baseDelayMs: 10, maxDelayMs: 40 },
+      });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1", "ses_2", "ses_3"]);
+      const retrying = retryEvents(events);
+      expect(retrying.map((event) => event.attempt)).toEqual([2, 3]);
+      expect(retrying.map((event) => event.delayMs)).toEqual([10, 20]);
+      const error = failedTerminal(events);
+      expect(error.kind).toBe("retryable");
+      expect(error.retryable).toBe(true);
+      expect(error.details).toEqual({ attempts: 3, models: [first] });
+    });
+
     it("does not retry or fall back for a caller-supplied session", async () => {
       const { host, created, removed, calls } = fakeHost({
         sessionID: "ses_existing",
@@ -1013,6 +1103,8 @@ describe("createFoundry (embedded via injected host)", () => {
       const error = failedTerminal(events);
       expect(error.code).toBe("RUN_FAILED");
       expect(error.message).toBe("fetch failed");
+      expect(error.kind).toBe("retryable");
+      expect(error.retryable).toBe(true);
       expect(error.details).toEqual({ attempts: 3, models: [first, second] });
     });
 
@@ -1066,7 +1158,13 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(event.attempt).toBe(1);
       expect(event.delayMs).toBe(0);
       expect(event.model).toEqual(second);
-      expect(events.at(-1)?.type).toBe("run.completed");
+      expect(events.map((event) => event.type)).toEqual([
+        "run.retrying",
+        "run.started",
+        "text.delta",
+        "run.completed",
+      ]);
+      expect(events.filter((event) => event.type === "run.started")).toHaveLength(1);
     });
 
     it("fails with MODEL_UNAVAILABLE when every model is unavailable", async () => {
@@ -1085,6 +1183,8 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(removed).toEqual(["ses_1", "ses_2"]);
       const error = failedTerminal(events);
       expect(error.code).toBe("MODEL_UNAVAILABLE");
+      expect(error.kind).toBe("model_unavailable");
+      expect(error.retryable).toBe(false);
       expect(error.details).toEqual({ attempts: 1, models: [first, second] });
     });
 
