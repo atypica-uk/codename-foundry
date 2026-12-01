@@ -89,6 +89,30 @@ describe("classifyRunError", () => {
       message: "unknown model: foo",
     },
     {
+      name: "unknown error from provider",
+      input: new Error("Unknown error from provider"),
+      kind: "environment",
+      message: "Unknown error from provider",
+    },
+    {
+      name: "provider unavailable with retry text",
+      input: new Error("provider unavailable, please retry later"),
+      kind: "retryable",
+      message: "provider unavailable, please retry later",
+    },
+    {
+      name: "provider authentication key not found",
+      input: new Error("Provider authentication failed: key not found"),
+      kind: "environment",
+      message: "Provider authentication failed: key not found",
+    },
+    {
+      name: "tool not found naming model",
+      input: new Error("tool not found: model"),
+      kind: "environment",
+      message: "tool not found: model",
+    },
+    {
       name: "401",
       input: { message: "denied", status: 401 },
       kind: "environment",
@@ -158,7 +182,11 @@ describe("classifyRunError", () => {
 
   it("matches missing-model phrases in either word order", () => {
     expect(classifyRunError(new Error("no such model: bar")).kind).toBe("model_unavailable");
-    expect(classifyRunError(new Error("unavailable provider")).kind).toBe("model_unavailable");
+    expect(classifyRunError(new Error("model unavailable")).kind).toBe("model_unavailable");
+    expect(classifyRunError(new Error("unknown model")).kind).toBe("model_unavailable");
+    expect(classifyRunError(new Error("no route available for model bar")).kind).toBe(
+      "model_unavailable",
+    );
   });
 });
 

@@ -393,6 +393,91 @@ describe("createFoundry (embedded via injected host)", () => {
         "run.failed",
       ]);
     });
+
+    it("starts reading before prompt so an early execution failure is not dropped", async () => {
+      const queue: Array<Record<string, unknown>> = [];
+      let active = false;
+      let dropped = 0;
+      let ended = false;
+      let notify: (() => void) | undefined;
+
+      const host = {
+        sessions: {
+          create: async () => ({ id: "ses_1" }),
+          prompt: async () => {
+            if (!active) dropped += 1;
+            else queue.push(failedEvent());
+            ended = true;
+            notify?.();
+          },
+          switchAgent: async () => {},
+          switchModel: async () => {},
+          wait: () => new Promise<never>(() => {}),
+        },
+        events: {
+          subscribe: () => ({
+            [Symbol.asyncIterator]() {
+              return this;
+            },
+            next(): Promise<IteratorResult<Record<string, unknown>>> {
+              active = true;
+              const queued = queue.shift();
+              if (queued) return Promise.resolve({ done: false, value: queued });
+              if (ended) return Promise.resolve({ done: true, value: undefined });
+              return new Promise((resolve) => {
+                notify = () => {
+                  const event = queue.shift();
+                  if (event) resolve({ done: false, value: event });
+                  else resolve({ done: true, value: undefined });
+                };
+              });
+            },
+          }),
+        },
+        async close() {},
+      };
+
+      const foundry = await makeFoundry(host);
+      await expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "MODEL_UNAVAILABLE",
+      });
+      expect(dropped).toBe(0);
+    });
+
+    it("fails with a fallback message when execution.failed has no error", async () => {
+      const { host } = fakeHost({
+        script: [
+          { event: { type: "session.execution.failed", data: { sessionID: "ses_1" } } },
+        ],
+      });
+      const foundry = await makeFoundry(host);
+
+      await expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "RUN_FAILED",
+        message: "Execution failed",
+      });
+    });
+
+    it("ignores an execution.failed event from another session", async () => {
+      const { host } = fakeHost({
+        script: [
+          {
+            event: {
+              type: "session.execution.failed",
+              data: {
+                sessionID: "other",
+                error: { message: "Model unavailable: nope/nope-404" },
+              },
+            },
+          },
+        ],
+        waitAfter: 0,
+      });
+      const foundry = await makeFoundry(host);
+
+      const result = await foundry.run("architect", { prompt: "x" });
+      expect(result.status).toBe("completed");
+    });
   });
 
   describe("execution deadlines", () => {
@@ -401,9 +486,34 @@ describe("createFoundry (embedded via injected host)", () => {
       const { host } = fakeHost({ raw: [], waitAfter: 0, neverEnd: true });
       const foundry = await makeFoundry(host);
 
-      const running = foundry.run("architect", { prompt: "x" });
+      let settled = false;
+      const running = foundry.run("architect", { prompt: "x" }).then((result) => {
+        settled = true;
+        return result;
+      });
       await vi.advanceTimersByTimeAsync(250);
+      expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(5000);
+
+      const result = await running;
+      expect(result.status).toBe("completed");
+    });
+
+    it("re-arms the final deadline while events keep arriving", async () => {
+      vi.useFakeTimers();
+      const { host } = fakeHost({
+        script: [
+          { event: startedEvent(), afterMs: 2500 },
+          { event: succeededEvent(), afterMs: 3500 },
+        ],
+        waitAfter: 0,
+        neverEnd: true,
+      });
+      const foundry = await makeFoundry(host);
+
+      const running = foundry.run("architect", { prompt: "x" });
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.advanceTimersByTimeAsync(3500);
 
       const result = await running;
       expect(result.status).toBe("completed");

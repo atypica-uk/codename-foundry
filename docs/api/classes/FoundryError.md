@@ -140,6 +140,12 @@ unstable
 
 ***
 
+### kind
+
+> `readonly` **kind**: [`FoundryErrorKind`](../type-aliases/FoundryErrorKind.md)
+
+***
+
 ### message
 
 > **message**: `string`

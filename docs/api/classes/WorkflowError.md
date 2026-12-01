@@ -144,6 +144,16 @@ unstable
 
 ***
 
+### kind
+
+> `readonly` **kind**: [`FoundryErrorKind`](../type-aliases/FoundryErrorKind.md)
+
+#### Inherited from
+
+[`FoundryError`](FoundryError.md).[`kind`](FoundryError.md#kind)
+
+***
+
 ### message
 
 > **message**: `string`
