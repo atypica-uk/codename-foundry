@@ -17,8 +17,9 @@
 - No comments in `src/` except JSDoc; no new npm runtime deps; container CLI is external; `isolated/` is its own package with its own tsconfig.
 - Isolated mode rejects custom tools, `patch`-only policies, OAuth/external credentials, host attachments/sessions, and run directories outside the fixed workspace.
 - API keys only, from `proxy.credentials` or provider env on the host; keys reach only the proxy, via a 0600 env-file, never argv or the agent env.
-- No caller-supplied network. Always create an internal network; proxy dual-attached for egress; agent port published on `127.0.0.1` only.
-- Agent container: read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs HOME/XDG, `--user <host uid>:<gid>`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `/workspace` bind mount, no host env.
+- No caller-supplied network. The agent runs with `--network none`; the proxy is on the default network for egress; all host↔server and agent↔proxy traffic uses Unix sockets in a 0700 IPC dir verified outside the workspace.
+- Agent container: read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs HOME/XDG, `--user <host uid>:<gid>`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `/workspace` bind mount, IPC dir bind, no host env, no published ports.
+- The IPC dir holds the server/proxy sockets and secret files; it must be outside the workspace and is deleted on close.
 - Generated config: `config.project:false`, curated empty `config.directory`, `config.claude:false`, `mcp:{}`, `models.fetch:false`, absolute `/opt/foundry/plugins/guard`, no per-agent tools, no top-level tools.
 - Readiness is fail-closed: guard `active`, all agents listed, all configured models in `model.list` (10 s → `RUNTIME_BOOT_FAILED`).
 - Guards never return `ask`; deny `patch`, `cd`, subagents, questions/forms, network/MCP/browser/PTY/machine tools; shell is deny-listed and documented as not a boundary.
@@ -51,7 +52,7 @@
 - `resolveIsolatedConfig(options, policy, agents): ResolvedIsolatedConfig` — rejects custom tools, `patch`-only tool sets, missing keys/routes, OAuth hints, bad workspace (`/`, `$HOME`, non-dir, symlink), unknown providers without an explicit route.
 - `mapWorkspacePath(workspace, directory): string` → `/workspace/<rel>`; realpath containment; outside → `INVALID_DESCRIPTOR`.
 - `AgentManifest` + `buildManifest(policy, agents)`.
-- `generateOpenCodeConfig(resolved, manifest): string` — exact spec §6.2 shape: `providers.<id>.settings.baseURL` and `settings.apiKey = resolved.proxyToken`, provider `models`, agents with `system`/`permissions`, `mcp:{}`, absolute guard plugin, no tools.
+- `generateOpenCodeConfig(resolved, manifest): string` — exact spec §6.2 shape: `providers.<id>.settings.baseURL = http://127.0.0.1:4097/<providerID>` and `settings.apiKey = resolved.proxyToken`, provider `models`, agents with `system`/`permissions`, `mcp:{}`, absolute guard plugin, no tools.
 - `Executor` interface `{ start(): Promise<{ baseURL; headers; waitReady(client: ReadinessClient): Promise<void> }>; close(): Promise<void> }`; `ReadinessClient { agent:{list}; plugin:{list}; model:{list} }`.
 
 - [ ] Tests: every reject path; defaults/overrides; registry entries and auth schemes; secrets differ; directory mapping; manifest shape; generated config has no real key, correct provider/agent/mcp/plugin shapes, and parses as JSON.
@@ -73,7 +74,7 @@
 - `waitReady(client)` polls 100 ms/10 s: guard `active`, agents present, models present.
 - `reapOrphans(runner, ownerPID, olderThanMs)` removes labelled resources only when the owner PID is dead.
 
-- [ ] Tests (recording fake): exact args for network/proxy/agent (internal network; proxy internal IP inspected and injected via `--add-host`; `--dns 0.0.0.0`; proxy env-file keys, agent env without; `-p 127.0.0.1::4096`; mount/flags/uid/tmpfs; no host env); port discovery parses `port <container> 4096`; readiness success/timeout/guard-failed; teardown on success, error, timeout, signal; idempotent close; reaper removes dead-owner resources only and never live-owner ones.
+- [ ] Tests (recording fake): exact args for proxy/agent (`--network none`; IPC dir bind; workspace bind; read-only rootfs/tmpfs/flags/uid; no published port, no add-host/dns; proxy env-file keys, agent env without); IPC dir outside the workspace (fail closed if not); readiness success/timeout/guard-failed; teardown on success, error, timeout, signal; idempotent close; reaper removes dead-owner resources only and never live-owner ones; proxy liveness (an exited proxy fails boot).
 - [ ] Implement; single-flight start; teardown in `finally`.
 - [ ] Commit `feat(runtime): add isolated container lifecycle and reaper`.
 
@@ -106,7 +107,8 @@
 
 **Interfaces:**
 - Server entry: `ServerProcess.start` (spike pattern), password/DB/`config.content`/`config.directory` from env/mounts, `models.fetch:false`, SIGTERM fiber interrupt.
-- Proxy: `FOUNDRY_ROLE=proxy`; token check; `/<provider>/...` model-path allowlist; no `..`; hop-by-hop strip; per-provider auth (bearer, `x-api-key`+`anthropic-version`, Google `key=`); stream passthrough.
+- Relay entry: two listeners in the agent container — Unix `/run/foundry/server.sock` ⇄ `127.0.0.1:4096`, and `127.0.0.1:4097` ⇄ Unix `/run/foundry/proxy.sock` — starting before the server; the proxy entrypoint listens on `/run/foundry/proxy.sock`.
+- Proxy: `FOUNDRY_ROLE=proxy`; token check; `/<provider>/...` model-path allowlist; no `..`; hop-by-hop strip; per-provider auth (bearer, `x-api-key`+`anthropic-version`, Google `key=`); stream passthrough; Unix socket only.
 - Dockerfile: `node:24-bookworm-slim`, git + node tooling, installs `@opencode/server@2.4.2`, `effect@4.1.0`, builds `isolated/` (guard policy + plugin) with the isolated tsc/tsup config, copies the built plugin to `/opt/foundry/plugins/guard`, non-root uid/gid build args, entrypoint role switch.
 
 - [ ] Tests: proxy rejects bad token/unknown provider/traversal, strips token, injects each registry auth scheme, enforces the registry model paths, streams; Dockerfile content pins versions, copies the built guard plugin to `/opt/foundry/plugins/guard`, uses non-root; `isolated-image` task exists.
@@ -122,8 +124,9 @@
 - Test: `test/runtime/foundry.test.ts`, `test/runtime/isolated/wiring.test.ts`
 
 **Interfaces:**
-- `ensureHost` isolated: single-flight `Executor.start()`, build client with Basic `serverPassword` headers, `waitReady(client)`, cache. `close()` calls executor.close() even when the adapted host's close is a no-op.
+- `ensureHost` isolated: single-flight `Executor.start()`, build a Unix-socket `fetch` over `<ipc>/server.sock` and pass it to the client with Basic `serverPassword` headers, `waitReady(client)`, cache. `close()` calls executor.close() even when the adapted host's close is a no-op.
 - `stream`: validate/map `input.directory` **before** `ensureHost`; reject host attachments and **all** caller-supplied `sessionID` in isolated mode; proceed unchanged otherwise.
+- The Executor resolves the isolated config exactly once; config generation and proxy env use the same resolved object (same tokens).
 
 - [ ] Tests (fake executor + fake readiness client): headers/baseURL; readiness retries→success and timeout→boot failure before `run.started`; mapping passed to `sessions.create` and `models.list`; outside-workspace fails before start; close tears down; concurrent runs start one executor; embedded/client tests unchanged.
 - [ ] Implement; keep the retry/terminal loop untouched.
@@ -141,7 +144,7 @@
 
 - [ ] Separate gate `FOUNDRY_ISOLATED_INTEGRATION=1`, Docker probe, pre-built image, 10-minute timeout, stub provider as a container on the default network.
 - [ ] Stub provider choreography (fixed tool-call script): (1) `write` a file in the workspace, (2) `patch` a file (must be denied), (3) `read` `/etc/passwd` (must be denied), (4) `webfetch` a URL (must be denied), (5) final text. Each denial is observed as a tool error, not a crash.
-- [ ] Assert: repo `.opencode` plugin marker absent; repo `AGENTS.md` marker absent by running a Node `node:sqlite` query inside the agent container against the DB (read `instruction_state`/`instruction_blob`, same method as the spike); a `$HOME/.claude/CLAUDE.md` marker is absent; guard `active`; readiness saw every configured agent and model; workspace write persists; agent env/args contain no provider key; agent cannot resolve or reach a public URL while the proxy route works; teardown removes labelled containers/network.
+- [ ] Assert: repo `.opencode` plugin marker absent; repo `AGENTS.md` marker absent by running a Node `node:sqlite` query inside the agent container against the DB (read `instruction_state`/`instruction_blob`, same method as the spike); a `$HOME/.claude/CLAUDE.md` marker is absent; guard `active`; readiness saw every configured agent and model; workspace write persists; agent env/args contain no provider key; the agent has no network interfaces beyond loopback, cannot resolve or reach a public URL or the host gateway, while the proxy route works; teardown removes labelled containers and the IPC dir.
 - [ ] Commit `test(isolated): add gated container integration`.
 
 ---

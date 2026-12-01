@@ -55,30 +55,36 @@ credentials, or reach the network except through the proxy.
 host process
 ├─ Foundry runtime
 │  ├─ container lifecycle + orphan reaper (docker/podman CLI)
-│  └─ OpenCode client ──127.0.0.1:<host port>──► agent container
+│  ├─ IPC dir (0700, outside the workspace): server.sock, proxy.sock
+│  └─ OpenCode client ──unix server.sock──► agent container
 │
 container runtime
-├─ internal network (<name>, no egress)
-│  ├─ agent container: @opencode/server + guard plugin
+├─ no network for the agent (--network none)
+├─ IPC dir bind-mounted at /run/foundry in both containers
+├─ agent container: @opencode/server + relays + guard plugin
+│  │    ├─ unix /run/foundry/server.sock ⇄ 127.0.0.1:4096 (host client)
+│  │    ├─ 127.0.0.1:4097 ⇄ unix /run/foundry/proxy.sock (model proxy)
 │  │    └─ /workspace (bind mount, read-write)
 │  └─ proxy container (same image, FOUNDRY_ROLE=proxy)
-│       └─ also attached to the default network (egress)
+│       ├─ listens on unix /run/foundry/proxy.sock
+│       └─ attached to the default network (egress only)
 ```
 
-- **Agent container**: public `@opencode/server` `ServerProcess.start` with
-  `config.project:false`, a curated empty `config.directory`,
-  `config.claude:false`, `mcp:{}`, `models.fetch:false`, generated providers and
-  agents, and the guard plugin at an absolute image path. Password-protected
-  HTTP on container port 4096, published to `127.0.0.1` on an ephemeral host
-  port.
-- **Proxy container**: same image in proxy role, on the internal network with an
-  alias `proxy`, plus an attachment to the default network for egress. It holds
-  provider keys; the agent container does not.
-- **Guard plugin**: a directory package inside the image, loaded by absolute
-  path. It enforces file-tool confinement, tool denial, shell workdir/env/git
-  configuration, and reports active readiness. It is not the boundary.
-- **Lifetime**: one agent container, proxy and internal network per `Foundry`
-  instance. The workspace is fixed at creation; runs use subdirectories.
+- **No TCP network on the agent.** The agent container runs with
+  `--network none`; there is no bridge gateway, no DNS, and no published port.
+  Host↔server and agent↔proxy traffic go through Unix sockets in a host IPC
+  directory (mode 0700) bind-mounted into both containers.
+- **Relays** in the agent entrypoint: a Unix listener that forwards to the
+  loopback server port, and a loopback TCP listener that forwards to the proxy
+  socket. They add no egress; the only reachable endpoint is the proxy socket.
+- **Host client** uses a Unix-socket `fetch` (node:http over the socket path)
+  with the existing `@opencode/client`; Basic auth still applies.
+- **Agent container**: public `@opencode/server` `ServerProcess.start`, curated
+  config, guard plugin at an absolute image path.
+- **Proxy container**: listens on the proxy socket, holds keys, and is the only
+  component with egress.
+- **Guard plugin** and **lifetime** as below; the IPC dir replaces temp files
+  and is deleted on close.
 
 ## 5. Configuration
 
@@ -139,21 +145,21 @@ Docker/podman arguments:
 
 - `--name foundry-<id>-agent|proxy`, `--label foundry.instance=<id>`,
   `--label foundry.owner=<pid>`;
-- agent: `--network <internal>`, `--add-host proxy:<proxy-ip>`,
-  `--dns 0.0.0.0` (block Docker's resolver), `-p 127.0.0.1::4096`, workspace
+- agent: `--network none`, IPC dir bind at `/run/foundry`, workspace
   bind mount at `/workspace`, read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs
   `/home/foundry` and XDG dirs, `--user <host uid>:<host gid>`,
   `--cap-drop ALL`, `--security-opt no-new-privileges`, no host environment;
-- proxy: `--network <internal>` (alias `proxy`), then
-  `network connect <default bridge>` for egress; credentials via a mode-0600
-  env-file, never argv;
+- proxy: default network (egress only), IPC dir bind at `/run/foundry`,
+  read-only rootfs with a writable tmpfs for its socket dir if needed;
+  credentials via a mode-0600 env-file, never argv;
 - config file and curated config dir mounted read-only outside the workspace.
 
-The proxy is started first; its internal IP is inspected and passed to the agent
-as `proxy` in `/etc/hosts`, so the agent needs no resolver. Deterministic names
-and labels let a startup reaper remove containers/networks from crashed runs of
-the same user; it only removes resources whose `foundry.owner` PID is no longer
-alive (or older than 24 h as a fallback).
+No container publishes a TCP port. The IPC directory is created on the host at
+mode 0700, verified **outside the workspace**, and deleted on close; if no
+suitable location exists, startup fails closed. Deterministic names and labels
+let a startup reaper remove containers/networks from crashed runs of the same
+user; it only removes resources whose `foundry.owner` PID is no longer alive
+(24 h fallback).
 
 ### 6.2 Server and generated config
 
@@ -165,6 +171,9 @@ alive (or older than 24 h as a fallback).
   `agents` (`system`, `description`, `mode`, `model`, `permissions`), `mcp: {}`,
   `plugins: ["/opt/foundry/plugins/guard"]`, no project plugins and no extra
   tools.
+- The generated provider config points `settings.baseURL` at
+  `http://127.0.0.1:4097/<providerID>` (the in-container relay) and
+  `settings.apiKey` at the proxy token.
 - Models are not fetched from models.dev (`models.fetch:false`); every configured
   model must appear in `model.list` before a run.
 - Auth: the host sends HTTP Basic `opencode:<server password>`; the agent
@@ -214,20 +223,25 @@ The guard plugin implements hooks and a generated manifest:
   stripped before forwarding.
 - Rejects unknown providers/paths and non-token callers; streams responses
   unchanged so Foundry's classifier and retries work.
-- Keys only in the proxy env-file; the proxy is the only egress path.
+- Listens on the IPC Unix socket `proxy.sock`, not TCP; the proxy container is
+  the only component with egress.
+- Keys only in the proxy env-file; the agent reaches the proxy solely through
+  the relay to that socket.
 
 ### 6.5 Lifecycle
 
 1. Validate config, directory and credentials; resolve image/command before
    starting anything.
-2. Single-flight start promise: create the internal network, start the proxy and
-   attach egress, start the agent, discover the host port (`port 4096`), poll
-   readiness.
+2. Create the IPC dir on the host (0700, verified outside the workspace) with
+   the secret/config files; single-flight start promise: start the proxy on the
+   default network, start the agent with `--network none`, then poll readiness
+   over the Unix socket.
 3. Cache the client host for the instance; map each run's directory to
    `/workspace/...`.
-4. On `close()`: interrupt/stop both containers, remove them and the network;
-   idempotent. A startup reaper removes labelled resources only when the
-   `foundry.owner` PID is no longer alive (24 h fallback).
+4. On `close()`: interrupt/stop both containers, remove them, delete the IPC
+   dir and the network if any; idempotent. A startup reaper removes labelled
+   containers/networks only when the `foundry.owner` PID is no longer alive
+   (24 h fallback).
 
 Failures map to `RUNTIME_BOOT_FAILED` (runtime/image/network/readiness),
 `INVALID_DESCRIPTOR` (custom tools, `patch`-only policies, bad workspace,
@@ -242,14 +256,14 @@ host tool execution.
 Residual, documented: the workspace (including `.env`, `.git/config`, hooks) is
 visible and writable to the agent; shell is arbitrary code inside the container;
 the agent can call the local server API and read its own token (proxy and server
-tokens are separate, so this does not yield provider credentials); Docker's
-resolver is disabled with `--dns 0.0.0.0` and `proxy` is injected via
-`/etc/hosts`, but any residual DNS path is a documented risk; the proxy's key
-can be used for any allowed model path under the configured provider base URL
-while the run lives; Docker/Podman daemon access is privileged; orphaned
-containers are possible after SIGKILL (reaper mitigates); no budgets/usage yet
-(H10); no per-turn capabilities yet (H7b). Caller-supplied `sessionID` is
-rejected in isolated mode, so foreign-session ambiguity cannot arise.
+tokens are separate, so this does not yield provider credentials); the IPC dir
+and sockets are accessible to the same host user and are deleted on close (a
+SIGKILL can leave them; mode 0700 limits exposure); the proxy's key can be used
+for any allowed model path under the configured provider base URL while the run
+lives; Docker/Podman daemon access is privileged; orphaned containers are
+possible after SIGKILL (reaper mitigates); no budgets/usage yet (H10); no
+per-turn capabilities yet (H7b). Caller-supplied `sessionID` is rejected in
+isolated mode, so foreign-session ambiguity cannot arise.
 
 ## 8. Testing
 
