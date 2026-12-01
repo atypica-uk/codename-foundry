@@ -23,6 +23,7 @@ type DeadlineStage = "hint" | "final";
 
 type StreamOutcome =
   | { kind: "wait" }
+  | { kind: "abort" }
   | { kind: "deadline"; stage: DeadlineStage }
   | { kind: "event"; result: IteratorResult<RawEvent> }
   | { kind: "readError"; error: unknown };
@@ -124,6 +125,7 @@ export async function createFoundry(
     let pendingRead: Promise<IteratorResult<RawEvent>> | undefined;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let deadline: Promise<StreamOutcome> | undefined;
+    let detachAbort: (() => void) | undefined;
 
     const clearDeadline = () => {
       if (deadlineTimer !== undefined) {
@@ -139,6 +141,19 @@ export async function createFoundry(
         deadlineTimer = setTimeout(() => resolve({ kind: "deadline", stage }), ms);
       });
     };
+
+    const callerSignal = input.signal;
+    const abortResolved = callerSignal
+      ? new Promise<StreamOutcome>((resolve) => {
+          if (callerSignal.aborted) {
+            resolve({ kind: "abort" });
+            return;
+          }
+          const onAbort = () => resolve({ kind: "abort" });
+          callerSignal.addEventListener("abort", onAbort, { once: true });
+          detachAbort = () => callerSignal.removeEventListener("abort", onAbort);
+        })
+      : undefined;
 
     try {
       const iterator = runtime.events.subscribe({ signal: controller.signal })[Symbol.asyncIterator]();
@@ -188,8 +203,14 @@ export async function createFoundry(
         const racers: Array<Promise<StreamOutcome>> = [pending];
         if (!waitSettled) racers.push(waitResolved);
         if (deadline) racers.push(deadline);
+        if (abortResolved) racers.push(abortResolved);
 
         const winner = await Promise.race(racers);
+
+        if (winner.kind === "abort") {
+          outcome = "aborted";
+          break;
+        }
 
         if (winner.kind === "wait") {
           waitSettled = true;
@@ -259,6 +280,7 @@ export async function createFoundry(
       pendingRead?.catch(() => {});
       controller.abort();
       clearDeadline();
+      detachAbort?.();
       input.signal?.removeEventListener("abort", relayAbort);
     }
 

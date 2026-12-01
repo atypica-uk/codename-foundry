@@ -409,25 +409,42 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(result.status).toBe("completed");
     });
 
-    it("captures a terminal event after the hint deadline is re-evaluated", async () => {
+    it("aborts a silent non-ending stream when wait never settles", async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const { host } = fakeHost({ raw: [], waitAfter: "never", neverEnd: true });
+      const foundry = await makeFoundry(host);
+
+      const running = foundry.run("architect", { prompt: "x", signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(10);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const result = await running;
+      expect(result.status).toBe("aborted");
+    });
+
+    it("prefers an execution terminal event over the legacy recency rule", async () => {
       vi.useFakeTimers();
       const { host } = fakeHost({
         script: [
           { event: startedEvent(), afterMs: 100 },
-          { event: succeededEvent(), afterMs: 200 },
+          { event: failedEvent(), afterMs: 200 },
         ],
         waitAfter: 0,
         neverEnd: true,
       });
       const foundry = await makeFoundry(host);
 
-      const running = foundry.run("architect", { prompt: "x" });
+      const running = expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "MODEL_UNAVAILABLE",
+        message: "Model unavailable: nope/nope-404",
+      });
       await vi.advanceTimersByTimeAsync(100);
       await vi.advanceTimersByTimeAsync(150);
       await vi.advanceTimersByTimeAsync(50);
 
-      const result = await running;
-      expect(result.status).toBe("completed");
+      await running;
     });
 
     it("captures an execution.failed event after the hint deadline without a started event", async () => {
