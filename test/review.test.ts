@@ -46,6 +46,20 @@ describe("isCleanReview", () => {
     expect(isCleanReview("STATUS: CLEAN\r\n")).toBe(true);
   });
 
+  it("accepts decoration combined with trailing punctuation", () => {
+    expect(isCleanReview("**STATUS: CLEAN**.")).toBe(true);
+    expect(isCleanReview("`STATUS: CLEAN`.")).toBe(true);
+    expect(isCleanReview('"STATUS: CLEAN".')).toBe(true);
+  });
+
+  it("rejects a final code fence even after a clean verdict line", () => {
+    expect(isCleanReview("STATUS: CLEAN\n```")).toBe(false);
+  });
+
+  it("accepts a whole-line quoted verdict (documented trade-off)", () => {
+    expect(isCleanReview("The instruction says:\n\"STATUS: CLEAN\"")).toBe(true);
+  });
+
   it("fails closed for whitespace-only reviews and non-string values", () => {
     expect(isCleanReview("   \n\n")).toBe(false);
     expect(isCleanReview({})).toBe(false);

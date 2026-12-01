@@ -68,4 +68,15 @@ describe("factory workflow review gate", () => {
     expect(result.loops?.review).toEqual({ iterations: 1, converged: true });
     expect(engineerCalls()).toBe(1);
   });
+
+  it("does not run fix for a clean final line whose body mentions CHANGES_REQUESTED", async () => {
+    const { foundry, engineerCalls } = scriptedFoundry([
+      "Earlier feedback: STATUS: CHANGES_REQUESTED would block.\nSTATUS: CLEAN",
+    ]);
+
+    const result = await runWorkflow(foundry, defineFactoryWorkflow(defineWorkflow, isCleanReview), { prompt: "go" });
+
+    expect(result.loops?.review).toEqual({ iterations: 1, converged: true });
+    expect(engineerCalls()).toBe(1);
+  });
 });

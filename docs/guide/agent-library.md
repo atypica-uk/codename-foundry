@@ -19,9 +19,9 @@ Reviewer is instructed to end its reply with a final line carrying only
 `STATUS: CLEAN` or `STATUS: CHANGES_REQUESTED` — a simple text gate the workflow
 reads to decide whether another fix iteration is needed. Only the final line
 counts, and the workflow fails closed: a marker quoted in prose or an echoed
-instruction is treated as blocking. Case, surrounding whitespace, one layer of
-markdown/quote decoration and a trailing full stop are tolerated; any other text
-on the line is not.
+instruction is treated as blocking. Case, surrounding whitespace, markdown/quote
+decoration and trailing sentence punctuation are tolerated; any other text on
+the line is not.
 
 ## Running the factory
 

@@ -29,8 +29,9 @@ runs normally.
 ```
 
 The reference factory's `isCleanReview` checks only the reviewer's final
-`STATUS:` line. Never gate on a substring of free text: a prompt echo or a
-mid-text mention must not count as a pass.
+`STATUS:` line (see [`examples/review.ts`](../../examples/review.ts)). Never gate
+on a substring of free text: a prompt echo or a mid-text mention must not count
+as a pass.
 
 Conditions let one workflow branch without a separate orchestration primitive —
 the fix step above only runs when the review is blocking.
