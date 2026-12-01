@@ -4,6 +4,12 @@ The runtime is the thin layer that connects your descriptors to
 [OpenCode](https://opencode.ai/docs/). `createFoundry` builds a `Foundry` handle
 from a `FoundryConfig` and boots an OpenCode host lazily on the first run.
 
+> **Security:** the embedded host runs with your process's filesystem,
+> environment and credentials, and agents default to allow-all permissions
+> when none are set. Foundry is not a sandbox. Read the
+> [threat model](../security/threat-model.md) before running it against a
+> repository you do not control.
+
 ## Connection modes
 
 `FoundryConfig.runtime` selects how the foundation talks to OpenCode:
@@ -27,7 +33,9 @@ const foundry = await createFoundry({ modelPolicy, agents: [agent] });
 optional peer dependency). Pass `{ mode: "client", baseURL, headers? }`; the
 foundation adapts the client's session/event surface onto the runtime. In client
 mode the bridge plugin is **not** installed locally — the remote server owns its
-own agents and tools, so the agent id you run must exist there. Embedded remains
+own agents and tools, so the agent id you run must exist there, and the local
+descriptor's `tools` and `permissions` are ignored. The local model policy is
+still used for `switchModel`. Embedded remains
 the default. Install `@opencode/client` to use this mode; if it is missing or the
 server cannot be reached, boot fails with a `FoundryError` code
 `RUNTIME_BOOT_FAILED`.

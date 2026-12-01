@@ -17,16 +17,14 @@ L ≈ needs its own spec first.
 
 ## Now
 
-| ID | Item | Closes / source | Depends on | Size |
-|----|------|-----------------|------------|------|
-| H4 | Safe defaults outside `embedded` (deny or ask) with the trade-off documented loudly | #28 (Before going public) | — | S |
-| H5 | `SECURITY.md` plus a threat model per executor mode | #28 (Before going public) | H4 | S |
+Nothing queued — pick the next item from `Next`.
 
 ## Next
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
 | H7 | Isolated executor mode: credential-free container, tool-call guards, model proxy, per-turn capabilities | #28 (lessons 1 and 8) | — | L |
+| H4 | Safe defaults for isolated mode (deny, or ask only with a permission-answering path); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | H7 | S |
 | H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | — | L |
 | H9 | Repo-state artifacts: diff, commit or tree hash alongside text | #28 (lesson 5) | — | M |
 | H10 | Budgets on steps and workflows; per-run usage record | #28 (lessons 6 and 7) | H9 | M |
@@ -53,8 +51,10 @@ L ≈ needs its own spec first.
 ## Before going public
 
 - [ ] npm scope and package name confirmed or renamed ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
+- [ ] GitHub private vulnerability reporting enabled
+- [ ] Threat model updated for every implemented executor mode (H7/H4)
 - [ ] Safe defaults shipped (H4)
-- [ ] `SECURITY.md` and threat model in place (H5)
+- [x] `SECURITY.md` and threat model in place (H5)
 - [ ] Personal environment details removed from examples and guides (#28)
 - [ ] All `Now` and `Next` hardening items closed
 
@@ -66,6 +66,7 @@ L ≈ needs its own spec first.
 
 ## Done
 
+- H5: `SECURITY.md` and per-mode threat model (current modes; update with H7).
 - H3: Error classes, retry, model fallback and startup model check (#41, #42, #43).
 - H2: Structured, fail-closed review verdicts (#39).
 - H1: Fail-closed review gate on the final `STATUS:` line (#37; #28 lesson 3).
