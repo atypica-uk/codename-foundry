@@ -17,6 +17,7 @@ function completed(output: string): FoundryEvent[] {
 function scriptedFoundry(reviews: string[]) {
   let engineerCalls = 0;
   let reviewCalls = 0;
+  const prompts: Record<string, string[]> = {};
   const agents = new Map(
     ["architect", "engineer", "reviewer"].map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
   );
@@ -25,8 +26,9 @@ function scriptedFoundry(reviews: string[]) {
     run: async () => {
       throw new Error("not used");
     },
-    stream: (agent) => {
+    stream: (agent, input) => {
       const id = String(agent);
+      (prompts[id] ??= []).push(input.prompt);
       let events: FoundryEvent[];
       if (id === "architect") {
         events = completed("plan");
@@ -43,7 +45,7 @@ function scriptedFoundry(reviews: string[]) {
     },
     close: async () => {},
   };
-  return { foundry, engineerCalls: () => engineerCalls };
+  return { foundry, engineerCalls: () => engineerCalls, prompts };
 }
 
 describe("factory workflow review gate", () => {
@@ -61,6 +63,21 @@ describe("factory workflow review gate", () => {
     expect(result.status).toBe("completed");
     expect(result.loops?.review).toEqual({ iterations: 3, converged: false });
     expect(engineerCalls()).toBe(4);
+  });
+
+  it("passes the structured verdict to the fix prompt", async () => {
+    const { foundry, prompts } = scriptedFoundry([
+      '{"verdict":"changes_requested","summary":"no","findings":["fix it"]}',
+    ]);
+
+    await runWorkflow(foundry, defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict), {
+      prompt: "go",
+    });
+
+    const engineerPrompts = prompts.engineer ?? [];
+    const lastPrompt = engineerPrompts[engineerPrompts.length - 1];
+    expect(lastPrompt).toContain('"verdict": "changes_requested"');
+    expect(lastPrompt).not.toContain("[object Object]");
   });
 
   it("stops after one review when the verdict is clean", async () => {

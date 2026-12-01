@@ -58,6 +58,11 @@ const foundry = await createFoundry({ modelPolicy, agents });
 try {
   for await (const event of streamWorkflow(foundry, factory, { prompt: idea, directory: targetArg })) {
     render(event);
+    if (event.type === "workflow.failed") {
+      process.exitCode = 1;
+    } else if (event.type === "loop.completed" && event.loopID === "review" && !event.converged) {
+      process.exitCode = 1;
+    }
   }
 } finally {
   await foundry.close();

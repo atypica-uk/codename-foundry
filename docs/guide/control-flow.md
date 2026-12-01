@@ -24,7 +24,7 @@ runs normally.
   when: ({ artifacts }) => !isCleanVerdict(artifacts.review),
   consumes: ["code", "review"],
   produces: { name: "code" },
-  prompt: ({ artifacts }) => `Address this review:\n\n${String(artifacts.review)}`,
+  prompt: ({ artifacts }) => `Address this review:\n\n${JSON.stringify(artifacts.review, null, 2)}`,
 }
 ```
 
