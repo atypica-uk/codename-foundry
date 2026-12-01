@@ -137,6 +137,14 @@ an empty list), the runtime defaults to a single allow-all rule
 (`{ action: "*", resource: "*", effect: "allow" }`) so headless runs don't block
 on an approval prompt. Supply explicit rules to narrow that:
 
+OpenCode treats any action/resource **not matched** by an explicit rule as
+`ask`. Foundry exposes no way to answer a permission request, so in a headless
+run an `ask` blocks indefinitely. Supply either no rules (allow-all) or a
+**complete** rule set; a partial list is a hang risk, not deny-by-default.
+
+In `client` mode the bridge is not installed, so the local agent's `tools` and
+`permissions` are ignored; configure them on the remote OpenCode server.
+
 ```ts
 const locked = defineAgent({
   id: "locked",

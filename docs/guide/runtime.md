@@ -33,7 +33,9 @@ const foundry = await createFoundry({ modelPolicy, agents: [agent] });
 optional peer dependency). Pass `{ mode: "client", baseURL, headers? }`; the
 foundation adapts the client's session/event surface onto the runtime. In client
 mode the bridge plugin is **not** installed locally — the remote server owns its
-own agents and tools, so the agent id you run must exist there. Embedded remains
+own agents and tools, so the agent id you run must exist there, and the local
+descriptor's `tools` and `permissions` are ignored. The local model policy is
+still used for `switchModel`. Embedded remains
 the default. Install `@opencode/client` to use this mode; if it is missing or the
 server cannot be reached, boot fails with a `FoundryError` code
 `RUNTIME_BOOT_FAILED`.

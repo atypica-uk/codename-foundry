@@ -58,8 +58,9 @@ await foundry.close();
 
 ## Security
 
-Foundry runs agents with tool access to the machine it is on; it is not a
-sandbox. Read [SECURITY.md](SECURITY.md) and the
+Foundry runs agents with tool access on the host it uses — your machine in
+embedded mode, the remote server's in client mode — and it is not a sandbox.
+Read [SECURITY.md](SECURITY.md) and the
 [threat model](docs/security/threat-model.md) before pointing it at a repository
 you do not control.
 
