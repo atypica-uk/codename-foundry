@@ -67,7 +67,7 @@ L ≈ needs its own spec first.
 
 ## Done
 
-- H2: Structured, fail-closed review verdicts.
+- H2: Structured, fail-closed review verdicts (#39).
 - H1: Fail-closed review gate on the final `STATUS:` line (#37; #28 lesson 3).
 - Docs: TypeDoc, guides, README, CONTRIBUTING (#32, #33, #34, #35).
 - Parallel groups (#29, #30).
