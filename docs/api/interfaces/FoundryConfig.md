@@ -42,6 +42,14 @@ The top-level configuration for `createFoundry`.
 
 ***
 
+### retry?
+
+> `optional` **retry**: `Partial`\<[`RetryConfig`](RetryConfig.md)\>
+
+Retry policy for transient run failures; resolved against the defaults at creation.
+
+***
+
 ### runtime?
 
 > `optional` **runtime**: [`RuntimeOptions`](../type-aliases/RuntimeOptions.md)

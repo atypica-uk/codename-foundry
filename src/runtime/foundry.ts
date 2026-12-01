@@ -1,6 +1,6 @@
 import type { FoundryConfig } from "../config/config";
 import type { AgentDescriptor } from "../descriptors/agent";
-import { resolveModel } from "../descriptors/model";
+import { resolveModels, type ConcreteModel } from "../descriptors/model";
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
 import { loadAgents } from "../loader/loadAgents";
@@ -12,7 +12,7 @@ import {
   type RunInput,
   type RunResult,
 } from "./events";
-import { classifyRunError } from "./resilience";
+import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
 import { createHost, type Host } from "./runtime";
 import { newID } from "./ids";
 
@@ -40,11 +40,68 @@ interface FoundryInternals {
   __host?: Host;
 }
 
+interface AttemptState {
+  status: "completed" | "aborted" | "failed";
+  progress: boolean;
+  output: string;
+  error?: FoundryError;
+}
+
+type PrepareResult =
+  | { ok: true; sessionID: string; created: boolean }
+  | { ok: false; error: FoundryError; createdSessionID?: string };
+
+function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      cleanup();
+      resolve(false);
+    };
+    timer = setTimeout(() => {
+      cleanup();
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function withAttemptDetails(
+  error: FoundryError,
+  attempts: number,
+  models: ConcreteModel[],
+): FoundryError {
+  return new FoundryError({
+    code: error.code,
+    message: error.message,
+    kind: error.kind,
+    retryable: error.retryable,
+    details: {
+      attempts,
+      models: models.map((model) => ({
+        providerID: model.providerID,
+        modelID: model.modelID,
+      })),
+    },
+    cause: error.cause,
+  });
+}
+
 /** Boots a `Foundry` from a config (host is started lazily on first run). */
 export async function createFoundry(
   config: FoundryConfig,
   internals: FoundryInternals = {},
 ): Promise<Foundry> {
+  const retry = resolveRetryConfig(config.retry);
+
   const agents = Array.isArray(config.agents)
     ? config.agents
     : typeof config.agents === "string"
@@ -125,38 +182,52 @@ export async function createFoundry(
     return descriptor;
   }
 
-  async function* stream(
-    ref: AgentDescriptor | string,
+  async function prepare(
+    runtime: Host,
+    descriptor: AgentDescriptor,
+    model: ConcreteModel,
     input: RunInput,
-  ): AsyncIterable<FoundryEvent> {
-    const descriptor = resolveDescriptor(ref);
-    const runID = newID("run");
-    const model = resolveModel(descriptor.model, plan.policy);
-    const directory = input.directory ?? process.cwd();
-
-    let runtime: Host;
-    let sessionID: string;
+    directory: string,
+  ): Promise<PrepareResult> {
+    let createdSessionID: string | undefined;
     try {
-      runtime = await ensureHost();
-      await validateModels(runtime, input, directory);
-      sessionID = input.sessionID
-        ? input.sessionID
-        : (await runtime.sessions.create({ location: { directory } })).id;
+      let sessionID: string;
+      if (input.sessionID) {
+        sessionID = input.sessionID;
+      } else {
+        sessionID = (await runtime.sessions.create({ location: { directory } })).id;
+        createdSessionID = sessionID;
+      }
       await runtime.sessions.switchAgent({ sessionID, agent: descriptor.id });
       await runtime.sessions.switchModel({
         sessionID,
         model: { providerID: model.providerID, id: model.modelID },
       });
+      return { ok: true, sessionID, created: createdSessionID !== undefined };
     } catch (error) {
-      yield {
-        type: "run.failed",
-        error: normalizeError(error, "RUN_FAILED", "Failed to prepare run"),
+      return {
+        ok: false,
+        error: classifyRunError(error),
+        createdSessionID,
       };
+    }
+  }
+
+  async function removeSession(runtime: Host, sessionID: string | undefined): Promise<void> {
+    if (sessionID === undefined || !runtime.sessions.remove) return;
+    try {
+      await runtime.sessions.remove({ sessionID });
+    } catch {
       return;
     }
+  }
 
-    yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
-
+  async function* runAttempt(
+    runtime: Host,
+    sessionID: string,
+    input: RunInput,
+    state: AttemptState,
+  ): AsyncGenerator<FoundryEvent> {
     const deltas: string[] = [];
     let failure: FoundryError | undefined;
     let aborted = false;
@@ -321,7 +392,12 @@ export async function createFoundry(
         }
 
         for (const event of translate(raw)) {
-          if (event.type === "text.delta") deltas.push(event.text);
+          if (event.type === "text.delta") {
+            deltas.push(event.text);
+            state.progress = true;
+          } else if (event.type.startsWith("tool.")) {
+            state.progress = true;
+          }
           yield event;
         }
       }
@@ -340,18 +416,146 @@ export async function createFoundry(
 
     aborted = aborted || (input.signal?.aborted ?? false);
 
+    state.output = deltas.join("");
     if (failure) {
-      yield { type: "run.failed", error: failure };
+      state.status = "failed";
+      state.error = failure;
+    } else {
+      state.status = aborted ? "aborted" : "completed";
+    }
+  }
+
+  async function* stream(
+    ref: AgentDescriptor | string,
+    input: RunInput,
+  ): AsyncIterable<FoundryEvent> {
+    const descriptor = resolveDescriptor(ref);
+    const runID = newID("run");
+    const models = resolveModels(descriptor.model, plan.policy);
+    const directory = input.directory ?? process.cwd();
+
+    let runtime: Host;
+    try {
+      runtime = await ensureHost();
+      await validateModels(runtime, input, directory);
+    } catch (error) {
+      yield {
+        type: "run.failed",
+        error: normalizeError(error, "RUN_FAILED", "Failed to prepare run"),
+      };
       return;
     }
 
-    const result: RunResult = {
-      runID,
-      sessionID,
-      output: deltas.join(""),
-      status: aborted ? "aborted" : "completed",
-    };
-    yield { type: "run.completed", result };
+    const tried: ConcreteModel[] = [];
+    let started = false;
+
+    for (let index = 0; index < models.length; index += 1) {
+      const model = models[index]!;
+      if (
+        !tried.some(
+          (entry) =>
+            entry.providerID === model.providerID && entry.modelID === model.modelID,
+        )
+      ) {
+        tried.push(model);
+      }
+
+      let attempts = 0;
+      for (;;) {
+        attempts += 1;
+        const prepared = await prepare(runtime, descriptor, model, input, directory);
+        if (!prepared.ok) {
+          await removeSession(runtime, prepared.createdSessionID);
+          if (!input.sessionID && prepared.error.kind === "model_unavailable") {
+            const next = models[index + 1];
+            if (next) {
+              yield {
+                type: "run.retrying",
+                runID,
+                attempt: 1,
+                model: next,
+                delayMs: 0,
+                error: prepared.error,
+              };
+              break;
+            }
+          }
+          yield {
+            type: "run.failed",
+            error: withAttemptDetails(prepared.error, attempts, tried),
+          };
+          return;
+        }
+
+        const sessionID = prepared.sessionID;
+        if (!started) {
+          started = true;
+          yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
+        }
+
+        const state: AttemptState = { status: "failed", progress: false, output: "" };
+        for await (const event of runAttempt(runtime, sessionID, input, state)) {
+          yield event;
+        }
+
+        if (state.status !== "failed") {
+          const result: RunResult = {
+            runID,
+            sessionID,
+            output: state.output,
+            status: state.status,
+          };
+          yield { type: "run.completed", result };
+          return;
+        }
+
+        await removeSession(runtime, prepared.created ? sessionID : undefined);
+        const error =
+          state.error ??
+          new FoundryError({ code: "RUN_FAILED", message: "Run failed" });
+
+        if (!input.sessionID && !state.progress) {
+          if (error.kind === "model_unavailable") {
+            const next = models[index + 1];
+            if (next) {
+              yield {
+                type: "run.retrying",
+                runID,
+                attempt: 1,
+                model: next,
+                delayMs: 0,
+                error,
+              };
+              break;
+            }
+          } else if (error.kind === "retryable" && attempts < retry.attempts) {
+            const delayMs = retryDelayMs(retry, attempts);
+            if (!(await sleep(delayMs, input.signal))) {
+              const result: RunResult = {
+                runID,
+                sessionID,
+                output: state.output,
+                status: "aborted",
+              };
+              yield { type: "run.completed", result };
+              return;
+            }
+            yield {
+              type: "run.retrying",
+              runID,
+              attempt: attempts + 1,
+              model,
+              delayMs,
+              error,
+            };
+            continue;
+          }
+        }
+
+        yield { type: "run.failed", error: withAttemptDetails(error, attempts, tried) };
+        return;
+      }
+    }
   }
 
   async function run(ref: AgentDescriptor | string, input: RunInput): Promise<RunResult> {

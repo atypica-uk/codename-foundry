@@ -26,6 +26,17 @@ interface FakeStep {
   afterMs?: number;
 }
 
+interface FakeBehavior {
+  script?: FakeStep[];
+  waitAfter?: number | "end" | "never";
+  neverEnd?: boolean;
+  switchAgentError?: unknown;
+  switchModelError?: unknown;
+  promptError?: unknown;
+  removeError?: unknown;
+  onPrompt?: () => void;
+}
+
 interface FakeHostOptions {
   sessionID?: string;
   raw?: Array<Record<string, unknown>>;
@@ -34,6 +45,8 @@ interface FakeHostOptions {
   neverEnd?: boolean;
   calls?: string[];
   models?: Array<{ providerID: string; modelID: string }> | Error;
+  createIDs?: string[];
+  behaviors?: Record<string, FakeBehavior>;
 }
 
 function fakeHost(override: FakeHostOptions = {}) {
@@ -49,32 +62,55 @@ function fakeHost(override: FakeHostOptions = {}) {
     ).map((event) => ({ event }));
   const waitMode = override.waitAfter ?? "end";
   const modelList = override.models ?? defaultModels;
+  const created: string[] = [];
+  const removed: string[] = [];
+  let currentSession = sessionID;
+  let streamEnded: Promise<void> = Promise.resolve();
 
-  let resolveStreamEnded: () => void = () => {};
-  const streamEnded = new Promise<void>((resolve) => {
-    resolveStreamEnded = resolve;
-  });
+  const behaviorOf = (id: string): FakeBehavior => override.behaviors?.[id] ?? {};
+  const scriptOf = (id: string): FakeStep[] => behaviorOf(id).script ?? script;
+  const waitModeOf = (id: string) => behaviorOf(id).waitAfter ?? waitMode;
+  const neverEndOf = (id: string) =>
+    behaviorOf(id).neverEnd ?? override.neverEnd ?? false;
 
   const host = {
     sessions: {
       create: async () => {
         calls.push("create");
-        return { id: sessionID };
+        const id = override.createIDs?.[created.length] ?? sessionID;
+        created.push(id);
+        return { id };
       },
       prompt: async () => {
         calls.push("prompt");
+        const behavior = behaviorOf(currentSession);
+        if (behavior.promptError !== undefined) throw behavior.promptError;
+        behavior.onPrompt?.();
       },
-      switchAgent: async () => {
+      switchAgent: async (input: { sessionID: string }) => {
         calls.push("switchAgent");
+        currentSession = input.sessionID;
+        const behavior = behaviorOf(currentSession);
+        if (behavior.switchAgentError !== undefined) throw behavior.switchAgentError;
       },
-      switchModel: async () => {
+      switchModel: async (input: { sessionID: string }) => {
         calls.push("switchModel");
+        currentSession = input.sessionID;
+        const behavior = behaviorOf(currentSession);
+        if (behavior.switchModelError !== undefined) throw behavior.switchModelError;
       },
       wait: async () => {
         calls.push("wait");
-        if (waitMode === "end") return streamEnded;
-        if (waitMode === "never") return new Promise<never>(() => {});
-        await new Promise<void>((resolve) => setTimeout(resolve, waitMode));
+        const mode = waitModeOf(currentSession);
+        if (mode === "end") return streamEnded;
+        if (mode === "never") return new Promise<never>(() => {});
+        await new Promise<void>((resolve) => setTimeout(resolve, mode));
+      },
+      remove: async (input: { sessionID: string }) => {
+        calls.push("remove");
+        removed.push(input.sessionID);
+        const behavior = behaviorOf(input.sessionID);
+        if (behavior.removeError !== undefined) throw behavior.removeError;
       },
     },
     models: {
@@ -87,18 +123,25 @@ function fakeHost(override: FakeHostOptions = {}) {
     events: {
       subscribe: () => {
         calls.push("subscribe");
+        const id = currentSession;
+        const steps = scriptOf(id);
+        const neverEnd = neverEndOf(id);
+        let resolveStreamEnded: () => void = () => {};
+        streamEnded = new Promise<void>((resolve) => {
+          resolveStreamEnded = resolve;
+        });
         return {
           async *[Symbol.asyncIterator]() {
-            for (const step of script) {
+            for (const step of steps) {
               if (step.afterMs !== undefined) {
                 await new Promise<void>((resolve) => setTimeout(resolve, step.afterMs));
               }
               yield step.event;
             }
-            if (override.neverEnd) {
+            resolveStreamEnded();
+            if (neverEnd) {
               await new Promise<void>(() => {});
             }
-            resolveStreamEnded();
           },
         };
       },
@@ -106,7 +149,7 @@ function fakeHost(override: FakeHostOptions = {}) {
     async close() {},
   };
 
-  return { host, calls };
+  return { host, calls, created, removed };
 }
 
 async function makeFoundry(host: unknown, config: Partial<FoundryConfig> = {}) {
@@ -139,6 +182,36 @@ function failedEvent(): Record<string, unknown> {
   return executionEvent("failed", {
     error: { type: "provider.no-route", message: "Model unavailable: nope/nope-404" },
   });
+}
+
+const transientError = { type: "provider.timeout", message: "fetch failed" };
+const unavailableError = {
+  type: "provider.no-route",
+  message: "Model unavailable: nope/nope-404",
+};
+
+function deltaEvent(sessionID: string, text: string): Record<string, unknown> {
+  return { type: "session.text.delta", data: { sessionID, delta: text } };
+}
+
+function failureEvent(
+  sessionID: string,
+  error: Record<string, unknown>,
+): Record<string, unknown> {
+  return { type: "session.execution.failed", data: { sessionID, error } };
+}
+
+function retryEvents(events: FoundryEvent[]) {
+  return events.filter(
+    (event): event is Extract<FoundryEvent, { type: "run.retrying" }> =>
+      event.type === "run.retrying",
+  );
+}
+
+function failedTerminal(events: FoundryEvent[]) {
+  const terminal = events.at(-1);
+  if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+  return terminal.error;
 }
 
 afterEach(() => {
@@ -779,6 +852,361 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(new Set(details.missing)).toEqual(new Set(["ollama/gone", "openai/nope"]));
       expect(terminal.error.message).toContain("ollama/gone");
       expect(terminal.error.message).toContain("openai/nope");
+    });
+  });
+
+  describe("retry and fallback", () => {
+    const retry = { attempts: 3, baseDelayMs: 20, maxDelayMs: 20 };
+    const fallbackPolicy = {
+      tiers: {
+        fast: { providerID: "ollama", modelID: "llama3.2" },
+        balanced: [
+          { providerID: "anthropic", modelID: "claude-sonnet-4" },
+          { providerID: "openrouter", modelID: "big" },
+        ],
+        powerful: { providerID: "openrouter", modelID: "big" },
+      },
+      defaultTier: "balanced" as const,
+    };
+    const first = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+    const second = { providerID: "openrouter", modelID: "big" };
+
+    it("retries a transient failure before output after the backoff delay", async () => {
+      const { host, created } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: { script: [{ event: failureEvent("ses_1", transientError) }] },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "recovered") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { retry });
+
+      let startedAt: number | undefined;
+      let retriedAt: number | undefined;
+      const events: FoundryEvent[] = [];
+      for await (const event of foundry.stream("architect", { prompt: "x" })) {
+        if (event.type === "run.started") startedAt = Date.now();
+        if (event.type === "run.retrying") retriedAt = Date.now();
+        events.push(event);
+      }
+
+      expect(created).toEqual(["ses_1", "ses_2"]);
+      expect(events.filter((event) => event.type === "run.started")).toHaveLength(1);
+      expect(events.findIndex((event) => event.type === "run.started")).toBeLessThan(
+        events.findIndex((event) => event.type === "run.retrying"),
+      );
+      expect(startedAt).toBeDefined();
+      expect(retriedAt).toBeDefined();
+      expect(retriedAt! - startedAt!).toBeGreaterThanOrEqual(15);
+
+      const retrying = retryEvents(events)[0];
+      expect(retrying?.type).toBe("run.retrying");
+      if (retrying?.type !== "run.retrying") throw new Error("expected run.retrying");
+      expect(retrying.attempt).toBe(2);
+      expect(retrying.delayMs).toBe(20);
+      expect(retrying.model).toEqual(first);
+
+      const terminal = events.at(-1);
+      expect(terminal?.type).toBe("run.completed");
+      if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+      expect(terminal.result.output).toBe("recovered");
+      expect(terminal.result.sessionID).toBe("ses_2");
+    });
+
+    it("does not retry after emitting text", async () => {
+      const { host, created } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: {
+            script: [
+              { event: deltaEvent("ses_1", "partial") },
+              { event: failureEvent("ses_1", transientError) },
+            ],
+          },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "unused") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1"]);
+      expect(retryEvents(events)).toHaveLength(0);
+      expect(events.map((event) => event.type)).toEqual([
+        "run.started",
+        "text.delta",
+        "run.failed",
+      ]);
+      expect(failedTerminal(events).message).toBe("fetch failed");
+    });
+
+    it("does not retry or fall back for a caller-supplied session", async () => {
+      const { host, created, removed, calls } = fakeHost({
+        sessionID: "ses_existing",
+        behaviors: {
+          ses_existing: { script: [{ event: failureEvent("ses_existing", transientError) }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(
+        foundry.stream("architect", { prompt: "x", sessionID: "ses_existing" }),
+      );
+
+      expect(created).toEqual([]);
+      expect(removed).toEqual([]);
+      expect(calls.filter((call) => call === "prompt")).toHaveLength(1);
+      expect(retryEvents(events)).toHaveLength(0);
+
+      const failed = events.at(-1);
+      expect(failed?.type).toBe("run.failed");
+      if (failed?.type !== "run.failed") throw new Error("expected run.failed");
+      expect(failed.error.code).toBe("RUN_FAILED");
+      expect(failed.error.details).toEqual({ attempts: 1, models: [first] });
+    });
+
+    it("does not fall back when a caller session cannot switch models", async () => {
+      const { host, created, removed, calls } = fakeHost({
+        sessionID: "ses_existing",
+        behaviors: {
+          ses_existing: {
+            switchModelError: { status: 404, message: "Model not found" },
+          },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(
+        foundry.stream("architect", { prompt: "x", sessionID: "ses_existing" }),
+      );
+
+      expect(created).toEqual([]);
+      expect(removed).toEqual([]);
+      expect(calls.filter((call) => call === "prompt")).toHaveLength(0);
+      expect(retryEvents(events)).toHaveLength(0);
+      expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+      expect(failedTerminal(events).code).toBe("MODEL_UNAVAILABLE");
+    });
+
+    it("reports the per-model attempt count and only tried models when exhausted", async () => {
+      const { host, created, removed } = fakeHost({
+        createIDs: ["ses_1", "ses_2", "ses_3", "ses_4"],
+        behaviors: {
+          ses_1: { script: [{ event: failureEvent("ses_1", unavailableError) }] },
+          ses_2: { script: [{ event: failureEvent("ses_2", transientError) }] },
+          ses_3: { script: [{ event: failureEvent("ses_3", transientError) }] },
+          ses_4: { script: [{ event: failureEvent("ses_4", transientError) }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toHaveLength(4);
+      expect(removed).toEqual(["ses_1", "ses_2", "ses_3", "ses_4"]);
+
+      const retrying = retryEvents(events);
+      expect(retrying.map((event) => event.attempt)).toEqual([1, 2, 3]);
+      expect(retrying.map((event) => event.delayMs)).toEqual([0, 20, 20]);
+      expect(retrying.map((event) => event.model)).toEqual([second, second, second]);
+
+      const error = failedTerminal(events);
+      expect(error.code).toBe("RUN_FAILED");
+      expect(error.message).toBe("fetch failed");
+      expect(error.details).toEqual({ attempts: 3, models: [first, second] });
+    });
+
+    it("falls back to the next model when one is unavailable", async () => {
+      const { host, created, removed } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: { script: [{ event: failureEvent("ses_1", unavailableError) }] },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "ok") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1", "ses_2"]);
+      expect(removed).toEqual(["ses_1"]);
+      const retrying = retryEvents(events);
+      expect(retrying).toHaveLength(1);
+      const event = retrying[0];
+      if (event?.type !== "run.retrying") throw new Error("expected run.retrying");
+      expect(event.attempt).toBe(1);
+      expect(event.delayMs).toBe(0);
+      expect(event.model).toEqual(second);
+
+      const terminal = events.at(-1);
+      expect(terminal?.type).toBe("run.completed");
+      if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+      expect(terminal.result.sessionID).toBe("ses_2");
+      expect(terminal.result.output).toBe("ok");
+    });
+
+    it("falls back when a created session cannot switch models", async () => {
+      const { host, created, removed } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: { switchModelError: { status: 404, message: "Model not found" } },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "ok") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1", "ses_2"]);
+      expect(removed).toEqual(["ses_1"]);
+      const retrying = retryEvents(events);
+      expect(retrying).toHaveLength(1);
+      const event = retrying[0];
+      if (event?.type !== "run.retrying") throw new Error("expected run.retrying");
+      expect(event.attempt).toBe(1);
+      expect(event.delayMs).toBe(0);
+      expect(event.model).toEqual(second);
+      expect(events.at(-1)?.type).toBe("run.completed");
+    });
+
+    it("fails with MODEL_UNAVAILABLE when every model is unavailable", async () => {
+      const { host, created, removed } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: { script: [{ event: failureEvent("ses_1", unavailableError) }] },
+          ses_2: { script: [{ event: failureEvent("ses_2", unavailableError) }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1", "ses_2"]);
+      expect(removed).toEqual(["ses_1", "ses_2"]);
+      const error = failedTerminal(events);
+      expect(error.code).toBe("MODEL_UNAVAILABLE");
+      expect(error.details).toEqual({ attempts: 1, models: [first, second] });
+    });
+
+    it("does not fall back after emitting text", async () => {
+      const { host, created } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: {
+            script: [
+              { event: deltaEvent("ses_1", "partial") },
+              { event: failureEvent("ses_1", unavailableError) },
+            ],
+          },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "unused") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1"]);
+      expect(retryEvents(events)).toHaveLength(0);
+      expect(failedTerminal(events).code).toBe("MODEL_UNAVAILABLE");
+    });
+
+    it("does not retry a non-retryable prepare failure and removes the session", async () => {
+      const { host, created, removed, calls } = fakeHost({
+        createIDs: ["ses_1"],
+        behaviors: {
+          ses_1: { switchModelError: { status: 401, message: "unauthorized" } },
+        },
+      });
+      const foundry = await makeFoundry(host, { retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1"]);
+      expect(removed).toEqual(["ses_1"]);
+      expect(calls.filter((call) => call === "prompt")).toHaveLength(0);
+      expect(retryEvents(events)).toHaveLength(0);
+      expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+      const error = failedTerminal(events);
+      expect(error.code).toBe("RUN_FAILED");
+      expect(error.kind).toBe("environment");
+      expect(error.details).toEqual({ attempts: 1, models: [first] });
+    });
+
+    it("aborts during backoff without announcing a retry", async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const { host, created } = fakeHost({
+        createIDs: ["ses_1"],
+        behaviors: {
+          ses_1: { script: [{ event: failureEvent("ses_1", transientError) }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { retry });
+
+      const events: FoundryEvent[] = [];
+      let settled = false;
+      const collecting = (async () => {
+        for await (const event of foundry.stream("architect", {
+          prompt: "x",
+          signal: controller.signal,
+        })) {
+          events.push(event);
+        }
+        settled = true;
+      })();
+
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(19);
+      expect(settled).toBe(false);
+      expect(retryEvents(events)).toHaveLength(0);
+
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      await collecting;
+
+      expect(created).toEqual(["ses_1"]);
+      expect(events.map((event) => event.type)).toEqual(["run.started", "run.completed"]);
+      const terminal = events.at(-1);
+      if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+      expect(terminal.result.status).toBe("aborted");
+    });
+
+    it("removes a failed attempt's session but not the successful one", async () => {
+      const { host, created, removed } = fakeHost({
+        createIDs: ["ses_1", "ses_2"],
+        behaviors: {
+          ses_1: { script: [{ event: failureEvent("ses_1", transientError) }] },
+          ses_2: { script: [{ event: deltaEvent("ses_2", "ok") }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1", "ses_2"]);
+      expect(removed).toEqual(["ses_1"]);
+      expect(events.at(-1)?.type).toBe("run.completed");
+    });
+
+    it("keeps the original error when removing a failed session throws", async () => {
+      const { host } = fakeHost({
+        createIDs: ["ses_1"],
+        behaviors: {
+          ses_1: {
+            script: [{ event: failureEvent("ses_1", transientError) }],
+            removeError: new Error("remove failed"),
+          },
+        },
+      });
+      const foundry = await makeFoundry(host, { retry: { attempts: 1 } });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      const failed = events.at(-1);
+      expect(failed?.type).toBe("run.failed");
+      if (failed?.type !== "run.failed") throw new Error("expected run.failed");
+      expect(failed.error.code).toBe("RUN_FAILED");
+      expect(failed.error.message).toBe("fetch failed");
     });
   });
 });
