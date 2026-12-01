@@ -99,12 +99,14 @@ whose `event` field is a `FoundryEvent`. See [Workflows](workflows.md).
 
 `run.started` is emitted once per run, after the first successful preparation;
 its `sessionID` is the first session. A retry or fallback can replace that
-session, so `run.completed` reports the session that actually finished
-(`result.sessionID`). A `run.retrying` event is emitted just before the next
-attempt — after the backoff sleep for a retry, or immediately with a `delayMs`
-of `0` for a fallback. It names the attempt about to start, the model it will
-use, the delay already waited, and the error that triggered it; it carries no
-session ID, because the session may have changed.
+session, so `run.completed` reports the session of the attempt the run ends on
+(`result.sessionID`), normally the final one. If an abort lands during backoff,
+that session is the just-failed attempt's, which has already been removed. A
+`run.retrying` event is emitted just before the next attempt — after the
+backoff sleep for a retry, or immediately with a `delayMs` of `0` for a
+fallback. It names the attempt about to start, the model it will use, the delay
+already waited, and the error that triggered it; it carries no session ID,
+because the session may have changed.
 
 ## How a run ends
 
@@ -115,12 +117,12 @@ event cannot slip through the gap between admission and streaming.
 
 After `prompt` resolves, the runtime starts `sessions.wait()` with a rejection
 handler (a late rejection is not unhandled) while keeping one pending event
-read. When `wait` resolves or rejects, a 250 ms legacy deadline starts. If any
-`session.execution.*` event has been seen, the host reports executions, and the
-deadline is replaced with a 5 s silence timeout. An active legacy stream that
-delivered an event within the last 250 ms completes at the deadline; a quiet
-stream gets the 5 s window instead. Once that window is in force, any further
-event for the run's session restarts it.
+read. When `wait` resolves or rejects, a 250 ms legacy deadline starts. When
+that deadline expires, a 5 s silence window replaces it if any
+`session.execution.*` event has been seen (the host reports executions). An
+active legacy stream that delivered an event within the last 250 ms completes
+at the deadline instead; a quiet legacy stream also gets the 5 s window. Once
+the window is in force, any further event for the run's session restarts it.
 
 The terminal events are the first `session.execution.succeeded` (completed),
 `session.execution.failed` (failed, using its `data.error` structured error),
@@ -173,8 +175,7 @@ prepare phase (create a session if the caller did not supply one, then switch
 agent and model) and a run phase (prompt and stream until a terminal event).
 
 - **Prepare failure.** Without a caller session, a `model_unavailable` error
-  moves to the next candidate; anything else fails the run. A session created by
-  a failed prepare is removed best-effort.
+  moves to the next candidate; anything else fails the run.
 - **Run failure before any `text.delta` or tool event.** A `model_unavailable`
   error moves to the next candidate and resets the attempt count. A `retryable`
   error with attempts remaining waits for the backoff and retries the same
@@ -182,6 +183,8 @@ agent and model) and a run phase (prompt and stream until a terminal event).
 - **Failure after progress.** Once text or tool activity has been emitted, the
   failure is final: there is no retry or fallback, which avoids duplicating
   output.
+- **Session cleanup.** Sessions the runtime created for failed prepare or run
+  attempts are removed best-effort; caller-supplied sessions are never removed.
 - **Exhaustion.** Running out of candidates or attempts fails the run.
 
 Passing `RunInput.sessionID` opts out of resilience: the run makes exactly one
@@ -272,9 +275,11 @@ All failures across the foundation normalize to a single `FoundryError` with a
 `retryable` is `true` exactly for kind `retryable` unless set explicitly, and
 setting `retryable: true` without a kind implies kind `retryable`. A classified
 run failure uses code `MODEL_UNAVAILABLE` when its kind is `model_unavailable`
-and `RUN_FAILED` otherwise; preflight failures use `MODEL_UNAVAILABLE` too.
-`WorkflowError` and the orchestration step wrapper preserve `kind` and
-`retryable`.
+and `RUN_FAILED` otherwise. Among preflight failures, only the first-run model
+check uses `MODEL_UNAVAILABLE`; boot, unknown-agent, and generic preparation
+failures keep `RUNTIME_BOOT_FAILED`, `UNKNOWN_AGENT`, and `RUN_FAILED`
+respectively. `WorkflowError` and the orchestration step wrapper preserve `kind`
+and `retryable`.
 
 `classifyRunError(value)` accepts `Error`s, structured event errors, and unknown
 values, reading `message`, `type`, `status`, `response.body`, `detail`,
@@ -286,13 +291,16 @@ values, reading `message`, `type`, `status`, `response.body`, `detail`,
    `response.body`, or `message` used.
 3. HTTP status 401 or 403 → `environment` (authentication is never retried or
    failed over).
-4. A `type`, `message`, or response body naming a model/provider together with
-   "not found", "unknown", "unavailable", "does not exist", or "no such" →
-   `model_unavailable`, in either word order. This covers the host's 400
-   `"Upstream request failed: Model is unavailable."` and 404 model errors.
+4. A `message`, `type`, `detail`, or response body where the word `model`
+   appears within 64 characters of "not found", "unknown", "unavailable",
+   "does not exist", or "no such"; or where "unknown", "no such", or "missing"
+   appears before `model`; or where "no route" appears before `model` →
+   `model_unavailable`. This covers the host's 400 `"Upstream request failed:
+   Model is unavailable."` and 404 model errors.
 5. Any other 4xx status → `environment`.
 6. Reason `Transport` or `MalformedResponse` → `retryable`.
-7. A transient phrase — timeout, rate limit, fetch failed, socket hang up,
+7. A transient phrase — timeout, timed out, rate limit, retry later, fetch
+   failed, socket hang up,
    `ECONNRESET`/`ECONNREFUSED`/`ETIMEDOUT`/`ENOTFOUND`/`ENETUNREACH`/`EAI_AGAIN`,
    `UND_ERR_*` → `retryable`.
 8. Otherwise → `environment`.
