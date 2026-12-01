@@ -41,6 +41,7 @@ A change is ready to merge when:
 - [ ] `mise run docs-check` passes (if the public API changed).
 - [ ] New or changed public API has JSDoc.
 - [ ] Affected `docs/guide/` pages are updated.
+- [ ] `docs/roadmap.md` updated if the work starts, finishes, or defers an item.
 
 ## Comment rule
 

@@ -1,7 +1,7 @@
 # Foundry Roadmap — Design
 
 **Date:** 2026-12-01
-**Status:** Proposed
+**Status:** Accepted
 **Deliverable:** `docs/roadmap.md` (tracked, hand-maintained)
 
 ---
