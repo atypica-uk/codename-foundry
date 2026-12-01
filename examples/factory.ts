@@ -15,6 +15,7 @@ import {
   streamWorkflow,
 } from "../dist/index.js";
 import { createRenderer } from "./render.ts";
+import { isCleanReview } from "./review.ts";
 
 const agentsDir = fileURLToPath(new URL("../agents", import.meta.url));
 
@@ -45,9 +46,6 @@ const modelPolicy = defineModelPolicy({
 
 const agents = await loadAgents(agentsDir);
 
-const hasBlocking = (review: unknown) =>
-  !String(review ?? "").toUpperCase().includes("STATUS: CLEAN");
-
 const factory = defineWorkflow({
   id: "factory",
   description: "Architect -> Engineer -> (Review -> Fix)*",
@@ -69,7 +67,7 @@ const factory = defineWorkflow({
       id: "review",
       type: "loop",
       maxIterations: 3,
-      until: ({ artifacts }) => !hasBlocking(artifacts.review),
+      until: ({ artifacts }) => isCleanReview(artifacts.review),
       steps: [
         {
           id: "review-code",
@@ -82,7 +80,7 @@ const factory = defineWorkflow({
         {
           id: "fix",
           agent: "engineer",
-          when: ({ artifacts }) => hasBlocking(artifacts.review),
+          when: ({ artifacts }) => !isCleanReview(artifacts.review),
           consumes: ["code", "review"],
           produces: { name: "code" },
           prompt: ({ artifacts }) =>

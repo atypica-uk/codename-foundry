@@ -11,6 +11,7 @@ import {
   runWorkflow,
 } from "../../src/index";
 import { integrationEnabled } from "./env";
+import { isCleanReview } from "../../examples/review";
 
 const agentsDir = fileURLToPath(new URL("../../agents", import.meta.url));
 const describeIntegration = integrationEnabled() ? describe : describe.skip;
@@ -38,8 +39,6 @@ describeIntegration("factory workflow (integration)", () => {
     "runs architect -> engineer -> (review -> fix)* and writes files",
     async () => {
       dir = await mkdtemp(join(tmpdir(), "foundry-factory-"));
-      const hasBlocking = (review: unknown) =>
-        !String(review ?? "").toUpperCase().includes("STATUS: CLEAN");
       const agents = await loadAgents(agentsDir);
       const factory = defineWorkflow({
         id: "factory",
@@ -61,7 +60,7 @@ describeIntegration("factory workflow (integration)", () => {
             id: "review",
             type: "loop",
             maxIterations: 3,
-            until: ({ artifacts }) => !hasBlocking(artifacts.review),
+            until: ({ artifacts }) => isCleanReview(artifacts.review),
             steps: [
               {
                 id: "review-code",
@@ -74,7 +73,7 @@ describeIntegration("factory workflow (integration)", () => {
               {
                 id: "fix",
                 agent: "engineer",
-                when: ({ artifacts }) => hasBlocking(artifacts.review),
+                when: ({ artifacts }) => !isCleanReview(artifacts.review),
                 consumes: ["code", "review"],
                 produces: { name: "code" },
                 prompt: ({ artifacts }) =>
