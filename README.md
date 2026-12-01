@@ -56,6 +56,13 @@ await foundry.close();
 - [Agent library](docs/guide/agent-library.md)
 - [API reference](docs/api/README.md)
 
+## Security
+
+Foundry runs agents with tool access to the machine it is on; it is not a
+sandbox. Read [SECURITY.md](SECURITY.md) and the
+[threat model](docs/security/threat-model.md) before pointing it at a repository
+you do not control.
+
 ## Development
 
 ```sh

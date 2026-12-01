@@ -4,6 +4,12 @@ The runtime is the thin layer that connects your descriptors to
 [OpenCode](https://opencode.ai/docs/). `createFoundry` builds a `Foundry` handle
 from a `FoundryConfig` and boots an OpenCode host lazily on the first run.
 
+> **Security:** the embedded host runs with your process's filesystem,
+> environment and credentials, and agents default to allow-all permissions
+> when none are set. Foundry is not a sandbox. Read the
+> [threat model](../security/threat-model.md) before running it against a
+> repository you do not control.
+
 ## Connection modes
 
 `FoundryConfig.runtime` selects how the foundation talks to OpenCode:
