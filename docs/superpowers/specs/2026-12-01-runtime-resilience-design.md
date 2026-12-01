@@ -51,8 +51,8 @@ first run.
 1. Subscribe to events **before** prompting.
 2. Await `prompt` (admission). Only then start `sessions.wait()` as a hint, with a
    rejection handler so a late rejection is not unhandled.
-3. Read events for the run's session. `session.execution.started` marks that the
-   host reports executions; it is not terminal.
+3. Read events for the run's session. Any `session.execution.*` event marks that
+   the host reports executions; `session.execution.started` is not terminal.
 4. Terminal events are the first `session.execution.succeeded`,
    `session.execution.failed` (use `data.error`, a `SessionStructuredError` with
    `type`, `message`, optional `status`, `response.body`, `retryAfterMs`) or
@@ -76,7 +76,10 @@ first run.
 
 Text and tool events are translated and yielded as today. A structured error
 becomes a `FoundryError` through the classifier (§4.3), so a provider failure
-never becomes an empty successful run. The iterator is closed on every exit.
+never becomes an empty successful run. On exit, abort the run's event
+subscription via its `AbortController`; if a read is still pending, abandon it
+with a rejection handler and do not await `iterator.return()` (that can wait on
+the pending read).
 
 ### 4.2 Ordered model lists
 
@@ -227,10 +230,12 @@ Defaults: `attempts: 3` (including the first), `baseDelayMs: 250`,
 - Terminal detection: execution.failed → run.failed with the structured error's
   message/kind; execution.succeeded → completed; interrupted → aborted;
   subscribe happens before prompt; a failure emitted after `wait()` resolves is
-  still captured; a stream that goes silent after `wait` still completes; a late
-  `execution.started` followed by a terminal event after 250 ms is captured; a
-  5 s deadline with no terminal event fails closed; a host with no execution
-  events still completes, and an active legacy stream stays fast.
+  still captured; a silent stream after `wait` completes via the 5 s deadline
+  (fake timers); `execution.started` arriving after `wait` and a terminal event
+  later are captured; a host that emits only a terminal event after 250 ms is
+  captured; a 5 s deadline with no terminal event fails closed; a host with no
+  execution events completes, and an active legacy stream completes at the
+  first deadline.
 - Classifier table: transport, malformed, 408/425/429/503, timeout phrase,
   model-not-found both word orders, the real 400 "Model is unavailable." error,
   404-model, 401/400, a `ClientError("UnexpectedStatus")` detail
@@ -261,6 +266,10 @@ Defaults: `attempts: 3` (including the first), `baseDelayMs: 250`,
   environment (fail fast), and explicit HTTP status wins over phrase matching.
 - **A host that reports only `session.step.failed` without an execution event**
   can still mask a failure; this design does not treat step events as terminal.
+- **A nonstandard host that streams text/tool events before any execution event
+  and then fails after the 250 ms legacy window** is reported completed. Real
+  OpenCode emits `execution.started` before text; custom hosts that do not
+  should emit an execution event before streaming.
 - **Cold-start model lists are empty**, so an empty list is treated as unknown.
   A partial list could still hide a typo until the refresh completes;
   `validateModels: false` is the escape hatch.

@@ -71,6 +71,8 @@
 | `new Error("model nope-404 not found for provider p")` | model_unavailable |
 | `new Error("unknown model: foo")` | model_unavailable |
 | `{ message: "denied", status: 401 }` | environment |
+| `{ message: "denied: model not found", status: 401 }` | environment |
+| `{ message: "bad request", status: 400, response: { body: "request id 503" } }` | environment |
 | `{ message: "invalid request: timeout", status: 400 }` | environment |
 | `Object.assign(new Error("aborted"), { name: "AbortError" })` | environment |
 | `"weird"` | environment |
@@ -87,6 +89,9 @@ expect(retryDelayMs({ attempts: 3, baseDelayMs: 100, maxDelayMs: 250 }, 3)).toBe
 ```
 
 `DEFAULT_RETRY` is frozen; `resolveRetryConfig` returns a fresh object.
+```ts
+export const DEFAULT_RETRY = Object.freeze({ attempts: 3, baseDelayMs: 250, maxDelayMs: 5000 });
+```
 
 In `test/orchestration/run.test.ts`, add: a scripted run failure carrying `kind: "retryable"` surfaces a `WorkflowError` with `kind: "retryable"` and `retryable: true`.
 
@@ -116,7 +121,16 @@ export function retryDelayMs(config: RetryConfig, failedAttempt: number): number
 export function classifyRunError(value: unknown): FoundryError;
 ```
 Validation throws `FoundryError({ code: "INVALID_DESCRIPTOR", message: "Invalid retry config: ..." })`.
-Classifier reads `message`, `type`, `status`, `response?.body`, `detail`, `reason`, `name`, and the cause chain. Resolve a status from the numeric field or the first 4xx/5xx code in `detail`/body/message. Apply priority exactly as spec §4.3 (AbortError, 408/425/429/5xx, model phrase, other 4xx, reason, transient phrases, environment). Derive `code` from kind. Return a new `FoundryError` with the original message and `cause: value` unless the value already is one. Freeze `DEFAULT_RETRY`.
+Classifier reads `message`, `type`, `status`, `response?.body`, `detail`, `reason`, `name`, and the cause chain. Resolve a status from the numeric field only; scan text for a 4xx/5xx only when the numeric field is absent. Apply this priority exactly:
+1. `AbortError` → environment.
+2. 408/425/429 or 5xx → retryable.
+3. 401/403 → environment.
+4. model/provider phrase (either word order) → model_unavailable.
+5. other 4xx → environment.
+6. `Transport`/`MalformedResponse` reason → retryable.
+7. transient phrase → retryable.
+8. else environment.
+Derive `code` from kind. Return a new `FoundryError` with the original message and `cause: value` unless the value already is one. `DEFAULT_RETRY` is frozen with `Object.freeze`; `resolveRetryConfig` returns a fresh object.
 
 `src/orchestration/run.ts`: when wrapping a step's `run.failed`, copy `error.kind` and `error.retryable` into the `WorkflowError` (its options already extend `FoundryErrorOptions`, so no `errors.ts` change is needed).
 
@@ -149,13 +163,15 @@ Using an extended `fakeHost` that can script event timing, record subscribe/prom
 - `session.execution.succeeded` → completed.
 - `session.execution.interrupted` with reason `"user"` → completed with status `"aborted"`.
 - failure event emitted after `wait` resolves (script pushes the event after a tick) → still rejects.
-- `wait` resolves and the stream then goes silent without ending → completes via the deadline, does not hang.
+- `wait` resolves and the stream then goes silent without ending → completes via the 5 s deadline (use fake timers; assert the run resolves).
+- `execution.started` arrives 100 ms after `wait`, terminal event at 300 ms → still captured (deadline re-evaluated; fake timers).
+- host emits only `execution.failed` (no `started`) 300 ms after `wait` → captured.
 - subscribe-before-prompt: fake host records call order; assert `subscribe` precedes `prompt`.
 - legacy host with no execution events: wait resolves and the raw stream ends → completed.
 - the existing never-ending-stream test still completes quickly (single deadline; active legacy stream completes at the first deadline).
 - a host that emits `execution.started` then ends without a terminal event → `run.failed` (fail closed), not completed.
 - `execution.started` arrives before `wait` and the terminal event 300 ms after `wait` → still captured (deadline extended).
-- `execution.started`, `wait` resolves, stream silent, no terminal → `run.failed` after the 5 s deadline (use fake timers so the test is fast).
+- `execution.started`, `wait` resolves, stream silent, no terminal → `run.failed` after the 5 s deadline (fake timers).
 - an aborted signal with a stream that ends without a terminal event → status `"aborted"`.
 - the existing mid-run abort test still passes.
 - text deltas still stream before an execution failure.
@@ -168,7 +184,7 @@ Expected: fail — the current loop breaks on `wait` and ignores execution event
 - [ ] **Step 3: Implement**
 
 In `stream`:
-1. Subscribe before calling `prompt`; keep the iterator and close it on every exit.
+1. Subscribe before calling `prompt` with a per-run `AbortController` (`events.subscribe({ signal })`); on exit abort it, abandon any pending read with a rejection handler, and do not await `iterator.return()`.
 2. Await `prompt`, then start `sessions.wait()` as a hint, converting rejection to resolution (`.then(() => {}, () => {})`) so a late rejection is handled and the loop always wakes.
 3. Keep one pending `iterator.next()` promise. Race it against a `waitResolved` promise from the start; when `waitResolved` wins, install a 250 ms deadline and keep racing the same pending read (never start a second concurrent read).
 4. Inspect raw events for the run's session before translating:
@@ -279,7 +295,7 @@ git commit -m "feat(runtime): expose model listing and session removal on the ho
 - [ ] **Step 1: Add failing tests**
 
 - every tier is checked: configure a missing model in `fast` while `balanced` is default → fails and lists it;
-- explicit agent override is checked even when that agent is not the one running: with a complete list, run a valid agent where a second catalog agent's explicit model is missing → fails before `run.started` and `details.missing` names the second agent's model (single run, no prior cache);
+- explicit agent override is checked even when that agent is not the one running: with a non-empty list that omits it, run the valid agent while a second catalog agent declares the missing model → fails before `run.started` and `details.missing` names that model (single run, no prior cache);
 - complete list → run completes; `models.list` called once across two runs in the same directory;
 - empty list `{ data: [] }` → run proceeds, not cached (second run calls list again);
 - `models.list` throws and aborts → run proceeds, not cached;
@@ -368,7 +384,7 @@ git commit -m "feat(runtime): retry transient failures and fall back across mode
 
 - [ ] **Step 1: Update the runtime guide**
 
-Cover: event-based terminal detection (execution events, the `wait` grace); ordered tier lists; the three kinds and classification priority; retry/fallback rules including pre-output-only, caller sessions, backoff and `retry` config; the `run.retrying` event added to the event union, and that `run.started.sessionID` is the first session while `run.completed` reports the final one; the first-run model check, cold/empty/aborted/failed lists skipping, `validateModels`, and `MODEL_UNAVAILABLE`; `FoundryError.kind`.
+`docs/guide/runtime.md`: cover: event-based terminal detection (execution events, the 5 s assumption, aborting the subscription); ordered tier lists; the three kinds and classification priority; retry/fallback rules including pre-output-only, caller sessions, backoff and `retry` config; the `run.retrying` event added to the event union, and that `run.started.sessionID` is the first session while `run.completed` reports the final one; the first-run model check, cold/empty/aborted/failed lists skipping, `validateModels`, signal advice, and `MODEL_UNAVAILABLE`; `FoundryError.kind`.
 
 - [ ] **Step 2: Update the agents guide**
 
