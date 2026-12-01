@@ -15,9 +15,13 @@ layers, not a separate package.
 | Reviewer | [`agents/reviewer.md`](../../agents/reviewer.md) | `read`, `grep`, `glob` | Reviews the implementation and reports issues. |
 
 Only the Engineer has write tools; the Architect and Reviewer are read-only. The
-Reviewer is instructed to end its reply with a `STATUS: CLEAN` or
-`STATUS: CHANGES_REQUESTED` marker — a simple text gate the workflow reads to
-decide whether another fix iteration is needed.
+Reviewer is instructed to end its reply with a final line carrying only
+`STATUS: CLEAN` or `STATUS: CHANGES_REQUESTED` — a simple text gate the workflow
+reads to decide whether another fix iteration is needed. Only the final line
+counts, and the workflow fails closed: a marker quoted in prose or an echoed
+instruction is treated as blocking. Case, surrounding whitespace, markdown/quote
+decoration and trailing sentence punctuation are tolerated; any other text on
+the line is not.
 
 ## Running the factory
 
@@ -54,10 +58,12 @@ The factory runs **Architect → Engineer → (Review → Fix)\***:
    - **Fix** runs only when the review is blocking (a `when` condition), reads
      `code` and `review`, and re-produces `code`.
 
-The loop's `until` predicate stops as soon as the Reviewer reports
-`STATUS: CLEAN`; otherwise it stops after the third iteration and the workflow
-continues. The result's `output` includes both `code` and `review`, and
-`WorkflowResult.loops.review` records the iterations and whether it converged.
+The loop's `until` predicate stops as soon as the Reviewer's final line is
+exactly `STATUS: CLEAN`; any other ending — including an echoed instruction or a
+missing marker — is treated as blocking. Otherwise it stops after the third
+iteration and the workflow continues. The result's `output` includes both `code`
+and `review`, and `WorkflowResult.loops.review` records the iterations and
+whether it converged.
 See [Control flow](control-flow.md) for the loop and condition mechanics.
 
 ## Configuration

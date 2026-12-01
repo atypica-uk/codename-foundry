@@ -15,6 +15,8 @@ import {
   streamWorkflow,
 } from "../dist/index.js";
 import { createRenderer } from "./render.ts";
+import { isCleanReview } from "./review.ts";
+import { defineFactoryWorkflow } from "./factory-workflow.ts";
 
 const agentsDir = fileURLToPath(new URL("../agents", import.meta.url));
 
@@ -45,54 +47,7 @@ const modelPolicy = defineModelPolicy({
 
 const agents = await loadAgents(agentsDir);
 
-const hasBlocking = (review: unknown) =>
-  !String(review ?? "").toUpperCase().includes("STATUS: CLEAN");
-
-const factory = defineWorkflow({
-  id: "factory",
-  description: "Architect -> Engineer -> (Review -> Fix)*",
-  steps: [
-    {
-      id: "architect",
-      agent: "architect",
-      produces: { name: "plan" },
-      prompt: ({ input }) => input.prompt,
-    },
-    {
-      id: "engineer",
-      agent: "engineer",
-      consumes: ["plan"],
-      produces: { name: "code" },
-      prompt: ({ artifacts }) => `Implement this plan:\n\n${String(artifacts.plan)}`,
-    },
-    {
-      id: "review",
-      type: "loop",
-      maxIterations: 3,
-      until: ({ artifacts }) => !hasBlocking(artifacts.review),
-      steps: [
-        {
-          id: "review-code",
-          agent: "reviewer",
-          consumes: ["code"],
-          produces: { name: "review" },
-          prompt: ({ artifacts }) =>
-            `Review the code:\n\n${String(artifacts.code)}\n\nEnd your reply with a line: STATUS: CLEAN or STATUS: CHANGES_REQUESTED.`,
-        },
-        {
-          id: "fix",
-          agent: "engineer",
-          when: ({ artifacts }) => hasBlocking(artifacts.review),
-          consumes: ["code", "review"],
-          produces: { name: "code" },
-          prompt: ({ artifacts }) =>
-            `Address this review and update the code:\n\n${String(artifacts.review)}`,
-        },
-      ],
-    },
-  ],
-  output: ["code", "review"],
-});
+const factory = defineFactoryWorkflow(defineWorkflow, isCleanReview);
 
 console.log(`target: ${targetArg}`);
 console.log(`idea:   "${idea}"`);
