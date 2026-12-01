@@ -25,8 +25,7 @@
 ## Review Focus
 
 - A quoted, schema-valid clean block inside prose must not become the verdict (prose before or after fails).
-- Raw JSON followed by a fenced clean block must fail.
-- Two fenced blocks, or a code fence inside a string value, must fail.
+- Prose before or after a fence, raw JSON plus a fence, or two fences must fail.
 - Fence label variants (```` ```json ````, plain ```` ``` ````), CRLF and surrounding whitespace.
 - Schema-less artifacts containing fences or JSON-looking text must pass through untouched.
 - `findings` must default to a fresh array through schema validation, not in the prompt.
@@ -88,12 +87,6 @@ it("rejects two fenced blocks", () => {
   expect(result.ok).toBe(false);
 });
 
-it("rejects a fenced string containing another code fence", () => {
-  const spec = { name: "plan", schema: z.object({ summary: z.string() }) };
-  const result = parseArtifact(spec, '```json\n{"summary":"run ```bash`"}\n```');
-  expect(result.ok).toBe(false);
-});
-
 it("reports the failing field on schema mismatch", () => {
   const spec = { name: "plan", schema: z.object({ title: z.string() }) };
   const result = parseArtifact(spec, '{"title":1}');
@@ -119,8 +112,8 @@ When `spec.schema` is set: `JSON.parse(output.trim())`; on failure test
 parse capture 1. No match, or a parse failure, is
 `Artifact "<name>" is not valid JSON`. Then `schema.safeParse`; on failure format
 `Artifact "<name>" failed schema validation: <issue.path.join(".")>: <issue.message>`
-using `result.error.issues[0]`. Keep the helper name-free and let `parseArtifact`
-format messages.
+using `result.error.issues[0]`, omitting the path segment when it is empty. Keep
+the helper name-free and let `parseArtifact` format messages.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -263,7 +256,9 @@ it("fails the run when the review is not a valid verdict", async () => {
 });
 ```
 
-- remove the old test whose body mentions `CHANGES_REQUESTED` only after its behaviour is covered above; its name is "does not run fix for a clean final line whose body mentions CHANGES_REQUESTED".
+- rewrite the first test ("keeps iterating when the echoed prompt mentions the clean marker") to use the blocking JSON payload so it still proves 4 engineer calls;
+- add a test that a clean verdict whose `summary` mentions `CHANGES_REQUESTED` still converges in 1 iteration with 1 engineer call;
+- delete the old test "does not run fix for a clean final line whose body mentions CHANGES_REQUESTED" (its behaviour is pinned by the new summary test).
 
 In `test/integration/factory.test.ts`:
 
@@ -275,6 +270,8 @@ In `test/integration/factory.test.ts`:
 const review = result.artifacts.review as { verdict?: string };
 expect(["clean", "changes_requested"]).toContain(review.verdict);
 ```
+
+This integration test is manual/gated (`FOUNDRY_INTEGRATION`), not run by `mise run test`; the real reviewer must emit the new JSON contract for it to pass.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -295,7 +292,7 @@ In `examples/factory-workflow.ts`:
 
 In `examples/factory.ts`, import `reviewSchema` and `isCleanVerdict` from `./review.ts` and call `defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict)`.
 
-Remove `isCleanReview` from `examples/review.ts` and delete its two tests in `test/review.test.ts` (the `describe("isCleanReview")` blocks).
+Remove `isCleanReview` from `examples/review.ts` and delete its two tests in `test/review.test.ts` (the `describe("isCleanReview")` blocks). Also drop `isCleanReview` from that file's import.
 
 - [ ] **Step 4: Update the reviewer agent**
 
@@ -303,10 +300,10 @@ In `agents/reviewer.md`, replace the final-line instruction: reply with a single
 
 - [ ] **Step 5: Update the docs**
 
-- `docs/guide/workflows.md`: a schema'd artifact must be raw JSON or exactly one fenced block spanning the whole output; prose around it, raw JSON plus a fence, or multiple fences fail; malformed output fails the step with `ARTIFACT_VALIDATION_FAILED` naming the failing field.
+- `docs/guide/workflows.md`: a schema'd artifact must be raw JSON or exactly one fenced block spanning the whole output; prose around it, raw JSON plus a fence, or multiple fences fail; malformed output fails the step with `ARTIFACT_VALIDATION_FAILED` — schema failures name the failing field, unparseable output reports that it is not valid JSON.
 - `docs/guide/agent-library.md`: replace the `STATUS:` gate description with the verdict object; the loop gates on `verdict`; a bad review fails the run; an exhausted loop still completes with `loops.review.converged: false`, so automation should check it.
-- `docs/guide/control-flow.md`: change the predicate to `!isCleanVerdict(artifacts.review)` and link `examples/review.ts`.
-- `docs/guide/runtime.md`: say `ARTIFACT_VALIDATION_FAILED` also covers invalid/unparseable structured output and names the failing field.
+- `docs/guide/control-flow.md`: replace the sample predicate with `!isCleanVerdict(artifacts.review)` and replace the paragraph below it (which names `isCleanReview` and the final `STATUS:` line) with one sentence: the factory gates on the structured verdict from `examples/review.ts`, and no gate should match substrings of free text.
+- `docs/guide/runtime.md`: say `ARTIFACT_VALIDATION_FAILED` also covers invalid/unparseable structured output and names the failing field when schema validation fails.
 
 - [ ] **Step 6: Update the roadmap**
 
@@ -337,4 +334,4 @@ git commit -m "feat: gate the factory on a structured review verdict"
 
 **Type consistency:** `reviewSchema: ZodType` in `defineFactoryWorkflow`; `isCleanVerdict(review: unknown): boolean` at both call sites; the integration test's cast matches `WorkflowResult.artifacts` being `Record<string, unknown>`.
 
-**Review Focus coverage:** quoted block → Task 3 regression test; raw JSON + fence, two fences, fence-in-string → Task 1 tests; fence variants/CRLF/whitespace → Task 1 tests; schema-less pass-through → Task 1 test; findings default → Task 2 test; fix-prompt serialization → Task 3 Step 3; malformed review rejects → Task 3 Step 1; loop exhaustion → Task 3 Step 5 docs.
+**Review Focus coverage:** quoted block → Task 3 regression test; raw JSON + fence and two fences → Task 1 tests; fence variants/CRLF/whitespace → Task 1 tests; schema-less pass-through → Task 1 test; findings default → Task 2 test; fix-prompt serialization → Task 3 Step 3; malformed review rejects → Task 3 Step 1; clean summary mentioning CHANGES_REQUESTED → Task 3 Step 1; loop exhaustion → Task 3 Step 5 docs.

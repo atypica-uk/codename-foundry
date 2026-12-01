@@ -36,8 +36,8 @@ the gate fails closed.
 - Retrying a step after a validation failure, or treating a bad review as
   `changes_requested` so the loop repairs. Issue #28 chose "fails the step".
 - JSON5, trailing commas, comments, or single-quoted keys.
-- Prose before or after a fenced block, code fences inside the verdict's
-  strings, or any fence dialect other than ```` ``` ```` / ```` ```json ````.
+- Prose before or after a fenced block, or fence dialects other than
+  ```` ``` ```` / ```` ```json ````.
 - Exporting the review schema from the package; it stays example-scoped.
 
 ## 4. Design
@@ -54,13 +54,13 @@ trimming surrounding whitespace:
    Accept ```` ``` ```` and ```` ```json ```` openers (case-insensitive).
 
 Anything else — prose before or after a fence, raw JSON plus a fence, two
-fences, a code fence inside a string, an unsupported dialect — fails with
+fences, an unsupported dialect — fails with
 `Artifact "<name>" is not valid JSON`.
 
 The chosen value is then validated by `schema.safeParse`. On failure the message
 is `Artifact "<name>" failed schema validation: <first issue path>: <message>`
-so a non-streaming caller can see which field broke the gate. The raw model
-output is not attached to the error.
+(the path is omitted for a root-level issue) so a non-streaming caller can see
+which field broke the gate. The raw model output is not attached to the error.
 
 This is deliberately stricter than "find the first JSON blob": a quoted example
 in the reviewer's prose must never be mistaken for the verdict, and a workflow
@@ -85,7 +85,8 @@ export function isCleanVerdict(review: unknown): boolean;
 
 `isCleanVerdict` validates with `reviewSchema.safeParse` and returns
 `verdict === "clean"`; anything else is blocking. `ReviewVerdict` is exported for
-consumers of the example and for the fix prompt.
+consumers of the example. Zod strips unknown keys, and `verdict` wins even if
+`findings` is non-empty.
 
 `examples/factory-workflow.ts`:
 
@@ -141,9 +142,8 @@ to check `converged`.
 
 Unit (`parseArtifact`): raw JSON; JSON fenced block with nothing outside it;
 plain fence; CRLF and surrounding whitespace; prose before or after a fence
-fails; raw JSON plus a fence fails; two fences fail; a fenced string containing
-a code fence fails; schema mismatch reports the failing path; schema-less
-pass-through unchanged.
+fails; raw JSON plus a fence fails; two fences fail; schema mismatch reports the
+failing path; schema-less pass-through unchanged.
 
 Unit (`reviewSchema`): valid clean/changes_requested verdicts; default
 `findings`; predicate is false for text, malformed objects and unknown verdicts.
@@ -158,6 +158,9 @@ followed by prose is not clean.
 - **No prose around the fence** removes the quoted-example ambiguity at the cost
   of rejecting chatty output. The prompt asks for bare JSON or one bare fence;
   anything else fails loudly rather than passing silently.
+- **Residual risk:** an output that is *only* a quoted verdict — bare or one bare
+  fence, with no surrounding prose — is indistinguishable from the real thing.
+  The prompt therefore carries no concrete JSON example to copy.
 - **Failing the step is deliberate**: a retry needs a budget and a policy
   (H3/H10), and silently treating a bad verdict as "changes_requested" would
   hide a broken reviewer prompt.
