@@ -30,6 +30,9 @@ export const READINESS_INTERVAL_MS = 100;
 /** The default readiness deadline. */
 export const READINESS_TIMEOUT_MS = 10_000;
 
+/** The default deadline for one container CLI invocation. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+
 const CONTAINER_UID_FALLBACK = 1000;
 const CONTAINER_GID_FALLBACK = 1000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
@@ -81,6 +84,7 @@ export interface ContainerSetOptions {
   gid?: number;
   signals?: SignalSource;
   readiness?: ReadinessOptions;
+  commandTimeoutMs?: number;
 }
 
 const SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
@@ -134,7 +138,10 @@ async function bestEffort(runner: ContainerRunner, args: readonly string[]): Pro
  *
  * Non-zero exits are returned as results; only process-level failures reject.
  */
-export function createContainerRunner(command: string): ContainerRunner {
+export function createContainerRunner(
+  command: string,
+  timeoutMs: number = DEFAULT_COMMAND_TIMEOUT_MS,
+): ContainerRunner {
   return (args, options = {}) =>
     new Promise<ContainerRunResult>((resolve, reject) => {
       execFile(
@@ -143,6 +150,8 @@ export function createContainerRunner(command: string): ContainerRunner {
         {
           encoding: "utf8",
           maxBuffer: MAX_OUTPUT_BYTES,
+          killSignal: "SIGKILL",
+          ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
           ...(options.env === undefined ? {} : { env: options.env }),
         },
         (error, stdout, stderr) => {
@@ -150,11 +159,60 @@ export function createContainerRunner(command: string): ContainerRunner {
             resolve({ stdout, stderr, code: 0 });
             return;
           }
+          if (error.killed) {
+            reject(new Error(`command timed out after ${timeoutMs}ms`));
+            return;
+          }
           const code = (error as NodeJS.ErrnoException).code;
           if (typeof code === "number") {
             resolve({ stdout, stderr, code });
             return;
           }
+          reject(error);
+        },
+      );
+    });
+}
+
+/**
+ * Bounds every runner invocation with a deadline.
+ *
+ * A timeout rejects the call so `mustRun` can map it to `RUNTIME_BOOT_FAILED`
+ * and startup/teardown can proceed instead of waiting forever.
+ */
+export function withCommandTimeout(
+  runner: ContainerRunner,
+  timeoutMs: number,
+): ContainerRunner {
+  if (timeoutMs <= 0) return runner;
+  return (args, options) =>
+    new Promise<ContainerRunResult>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(`command timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      let pending: Promise<ContainerRunResult>;
+      try {
+        pending = runner(args, options);
+      } catch (error) {
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+        return;
+      }
+      pending.then(
+        (result) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(result);
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           reject(error);
         },
       );
@@ -303,14 +361,14 @@ function agentRunArgs(
     "ALL",
     "--security-opt",
     "no-new-privileges",
-    "-v",
-    `${resolved.workspace}:${CONTAINER_WORKSPACE}:rw`,
-    "-v",
-    `${files.config}:/opt/foundry/config/opencode.json:ro`,
-    "-v",
-    `${files.curated}:/opt/foundry/config/curated:ro`,
-    "-v",
-    `${files.password}:/opt/foundry/secrets/server-password:ro`,
+    "--mount",
+    `type=bind,source=${resolved.workspace},destination=${CONTAINER_WORKSPACE}`,
+    "--mount",
+    `type=bind,source=${files.config},destination=/opt/foundry/config/opencode.json,readonly`,
+    "--mount",
+    `type=bind,source=${files.curated},destination=/opt/foundry/config/curated,readonly`,
+    "--mount",
+    `type=bind,source=${files.password},destination=/opt/foundry/secrets/server-password,readonly`,
     "-e",
     "FOUNDRY_ROLE=agent",
     "-e",
@@ -402,7 +460,8 @@ function unwrapList<T>(value: ReadinessList<T>): readonly T[] {
 function guardIsActive(plugins: readonly ReadinessPlugin[]): boolean {
   return plugins.some(
     (plugin) =>
-      (plugin.id === undefined || /guard/i.test(plugin.id)) &&
+      typeof plugin.id === "string" &&
+      /guard/i.test(plugin.id) &&
       plugin.state.status === "active",
   );
 }
@@ -421,22 +480,32 @@ function readinessFailure(
     client.model.list({ location: { directory: CONTAINER_WORKSPACE } }),
   ]).then(
     ([agents, plugins, models]) => {
-      const missing: string[] = [];
-      const agentIDs = new Set(unwrapList(agents).map((agent) => agent.id));
-      for (const id of Object.keys(manifest.agents)) {
-        if (!agentIDs.has(id)) missing.push(`agent ${id}`);
-      }
-      if (!guardIsActive(unwrapList(plugins))) missing.push("guard plugin is not active");
-      const listed = new Set(
-        unwrapList(models).map((model) => `${model.providerID}/${model.modelID}`),
-      );
-      for (const [providerID, modelIDs] of Object.entries(manifest.models)) {
-        for (const modelID of modelIDs) {
-          const key = `${providerID}/${modelID}`;
-          if (!listed.has(key)) missing.push(`model ${key}`);
+      try {
+        const missing: string[] = [];
+        const agentIDs = new Set(unwrapList(agents).map((agent) => agent.id));
+        for (const id of Object.keys(manifest.agents)) {
+          if (!agentIDs.has(id)) missing.push(`agent ${id}`);
         }
+        const pluginList = unwrapList(plugins);
+        for (const plugin of pluginList) {
+          if (!plugin.state || typeof plugin.state.status !== "string") {
+            throw new TypeError("plugin entry is missing state");
+          }
+        }
+        if (!guardIsActive(pluginList)) missing.push("guard plugin is not active");
+        const listed = new Set(
+          unwrapList(models).map((model) => `${model.providerID}/${model.modelID}`),
+        );
+        for (const [providerID, modelIDs] of Object.entries(manifest.models)) {
+          for (const modelID of modelIDs) {
+            const key = `${providerID}/${modelID}`;
+            if (!listed.has(key)) missing.push(`model ${key}`);
+          }
+        }
+        return missing.length === 0 ? undefined : missing.join(", ");
+      } catch (error) {
+        return `readiness request failed: ${unwrapError(error)}`;
       }
-      return missing.length === 0 ? undefined : missing.join(", ");
     },
     (error: unknown) => `readiness request failed: ${unwrapError(error)}`,
   );
@@ -445,6 +514,8 @@ function readinessFailure(
 const defaultSleep = (milliseconds: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+const READINESS_TIMEOUT_MESSAGE = "readiness request timed out";
+
 function probeWithDeadline(
   client: ReadinessClient,
   manifest: AgentManifest,
@@ -452,11 +523,11 @@ function probeWithDeadline(
   now: () => number,
 ): Promise<string | undefined> {
   const remaining = deadline - now();
-  if (remaining <= 0) return Promise.resolve("readiness request timed out");
+  if (remaining <= 0) return Promise.resolve(READINESS_TIMEOUT_MESSAGE);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve("readiness request timed out"), remaining);
+    timer = setTimeout(() => resolve(READINESS_TIMEOUT_MESSAGE), remaining);
   });
   return Promise.race([readinessFailure(client, manifest), timedOut]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
@@ -480,17 +551,23 @@ export async function waitForReadiness(
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;
   const deadline = now() + timeoutMs;
-  let failure = "readiness probe has not run";
+  let lastFailure: string | undefined;
+  let timedOut = false;
 
   for (;;) {
-    failure = (await probeWithDeadline(client, manifest, deadline, now)) ?? "";
+    const failure = (await probeWithDeadline(client, manifest, deadline, now)) ?? "";
     if (failure === "") return;
+    if (failure === READINESS_TIMEOUT_MESSAGE) timedOut = true;
+    else lastFailure = failure;
     const remaining = deadline - now();
     if (remaining <= 0) break;
     await sleep(Math.min(intervalMs, remaining));
   }
 
-  throw bootFailed(`Isolated agent did not become ready: ${failure}`);
+  const detail =
+    lastFailure ?? (timedOut ? READINESS_TIMEOUT_MESSAGE : "readiness probe has not run");
+  const suffix = timedOut && lastFailure ? `; ${READINESS_TIMEOUT_MESSAGE}` : "";
+  throw bootFailed(`Isolated agent did not become ready: ${detail}${suffix}`);
 }
 
 /**
@@ -505,7 +582,11 @@ export async function startContainerSet(
   configContent: string,
   options: ContainerSetOptions = {},
 ): Promise<IsolatedContainer> {
-  const runner = options.runner ?? createContainerRunner(resolved.command);
+  const commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+  const runner = withCommandTimeout(
+    options.runner ?? createContainerRunner(resolved.command, commandTimeoutMs),
+    commandTimeoutMs,
+  );
   const ownerPID = options.ownerPID ?? process.pid;
   const identity = hostIdentity();
   const uid = options.uid ?? identity.uid;
@@ -663,7 +744,17 @@ export function createExecutor(
       return {
         baseURL: current.baseURL,
         headers: current.headers,
-        waitReady: (client) => current.waitReady(client),
+        waitReady: async (client) => {
+          try {
+            await current.waitReady(client);
+          } catch (error) {
+            if (container === current) {
+              container = undefined;
+              starting = undefined;
+            }
+            throw error;
+          }
+        },
       };
     },
     close() {

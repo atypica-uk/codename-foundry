@@ -1,6 +1,8 @@
 import {
+  DEFAULT_COMMAND_TIMEOUT_MS,
   FOUNDRY_INSTANCE_LABEL,
   FOUNDRY_OWNER_LABEL,
+  withCommandTimeout,
   type ContainerRunner,
 } from "./container";
 
@@ -11,6 +13,7 @@ const NETWORK_FORMAT = `{{.ID}}\t{{.Name}}\t{{.Label "${FOUNDRY_INSTANCE_LABEL}"
 export interface ReaperOptions {
   now?: () => number;
   isProcessAlive?: (pid: number) => boolean;
+  commandTimeoutMs?: number;
 }
 
 /** The resources removed by one reap pass. */
@@ -166,10 +169,12 @@ export async function reapOrphans(
   const resolvedOptions: Required<ReaperOptions> = {
     now: options.now ?? Date.now,
     isProcessAlive: options.isProcessAlive ?? processAlive,
+    commandTimeoutMs: options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
   };
+  const call = withCommandTimeout(runner, resolvedOptions.commandTimeoutMs);
 
   const containers = parseContainers(
-    await listLines(runner, [
+    await listLines(call, [
       "ps",
       "-a",
       "--filter",
@@ -179,7 +184,7 @@ export async function reapOrphans(
     ]),
   );
   const networks = parseNetworks(
-    await listLines(runner, [
+    await listLines(call, [
       "network",
       "ls",
       "--filter",
@@ -188,20 +193,20 @@ export async function reapOrphans(
       NETWORK_FORMAT,
     ]),
   );
-  await fillNetworkAge(runner, networks);
+  await fillNetworkAge(call, networks);
 
   const result: ReapResult = { containers: [], networks: [] };
 
   for (const container of containers) {
     if (!shouldReap(container, ownerPID, olderThanMs, resolvedOptions)) continue;
-    if (await remove(runner, ["rm", "-f", container.name])) {
+    if (await remove(call, ["rm", "-f", container.name])) {
       result.containers.push(container.name);
     }
   }
 
   for (const network of networks) {
     if (!shouldReap(network, ownerPID, olderThanMs, resolvedOptions)) continue;
-    if (await remove(runner, ["network", "rm", network.name])) {
+    if (await remove(call, ["network", "rm", network.name])) {
       result.networks.push(network.name);
     }
   }

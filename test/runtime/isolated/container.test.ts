@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   existsSync,
   mkdtempSync,
@@ -31,8 +31,8 @@ import type {
 import { FoundryError } from "../../../src/runtime/errors";
 
 const OWNER_PID = 4242;
-const UID = 1000;
-const GID = 1000;
+const UID = 1234;
+const GID = 5678;
 const READY_AGENT = "architect";
 const READY_MODEL = { providerID: "openai", modelID: "gpt-4o-mini" };
 
@@ -144,10 +144,13 @@ function valueAfter(args: readonly string[], flag: string): string {
 }
 
 function mountSource(args: readonly string[], destination: string): string {
-  const suffix = `:${destination}:ro`;
-  const mount = valuesAfter(args, "-v").find((value) => value.endsWith(suffix));
+  const mount = valuesAfter(args, "--mount").find((value) =>
+    value.split(",").includes(`destination=${destination}`),
+  );
   if (!mount) throw new Error(`missing mount ${destination}`);
-  return mount.slice(0, -suffix.length);
+  const source = mount.split(",").find((part) => part.startsWith("source="));
+  if (!source) throw new Error(`missing mount source ${destination}`);
+  return source.slice("source=".length);
 }
 
 const inertSignals: SignalSource = {
@@ -205,7 +208,7 @@ function makeClient(
     plugin: {
       list:
         overrides.plugins ??
-        (async () => [{ id: "foundry-guard", state: { status: "active" } }]),
+        (async () => [{ id: "foundry.guard", state: { status: "active" } }]),
     },
     model: {
       list: overrides.models ?? (async () => [READY_MODEL]),
@@ -325,14 +328,14 @@ describe("startContainerSet", () => {
       "ALL",
       "--security-opt",
       "no-new-privileges",
-      "-v",
-      `${resolved.workspace}:/workspace:rw`,
-      "-v",
-      `${configFile}:/opt/foundry/config/opencode.json:ro`,
-      "-v",
-      `${curatedDir}:/opt/foundry/config/curated:ro`,
-      "-v",
-      `${passwordFile}:/opt/foundry/secrets/server-password:ro`,
+      "--mount",
+      `type=bind,source=${resolved.workspace},destination=/workspace`,
+      "--mount",
+      `type=bind,source=${configFile},destination=/opt/foundry/config/opencode.json,readonly`,
+      "--mount",
+      `type=bind,source=${curatedDir},destination=/opt/foundry/config/curated,readonly`,
+      "--mount",
+      `type=bind,source=${passwordFile},destination=/opt/foundry/secrets/server-password,readonly`,
       "-e",
       "FOUNDRY_ROLE=agent",
       "-e",
@@ -523,6 +526,72 @@ describe("startContainerSet", () => {
     expect(runner.count((args) => args[0] === "network" && args[1] === "rm")).toBe(1);
   });
 
+  it("tears down when the proxy cannot be attached to the default bridge", async () => {
+    const runner = new RecordingRunner((args) =>
+      args[0] === "network" && args[1] === "connect"
+        ? ok({ code: 1, stderr: "connect boom" })
+        : undefined,
+    );
+    const resolved = makeResolved();
+
+    await expect(
+      startContainerSet(resolved, makeManifest(), "{}", options(runner.run)),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+
+    expect(runner.count((args) => args[0] === "run")).toBe(1);
+    expect(runner.count((args) => args[0] === "rm")).toBe(2);
+    expect(runner.count((args) => args[0] === "network" && args[1] === "rm")).toBe(1);
+  });
+
+  it("tears down when the agent fails to start", async () => {
+    const runner = new RecordingRunner((args) =>
+      args[0] === "run" && args.includes("foundry-abc123-agent")
+        ? ok({ code: 1, stderr: "agent boom" })
+        : undefined,
+    );
+    const resolved = makeResolved();
+
+    await expect(
+      startContainerSet(resolved, makeManifest(), "{}", options(runner.run)),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+
+    expect(runner.count((args) => args[0] === "run")).toBe(2);
+    expect(runner.count((args) => args[0] === "rm")).toBe(2);
+    expect(runner.count((args) => args[0] === "network" && args[1] === "rm")).toBe(1);
+  });
+
+  it("times out a wedged CLI call with RUNTIME_BOOT_FAILED", async () => {
+    const runner: ContainerRunner = () => new Promise(() => undefined);
+    const started = Date.now();
+
+    await expect(
+      startContainerSet(
+        makeResolved(),
+        makeManifest(),
+        "{}",
+        options(runner, { commandTimeoutMs: 20 }),
+      ),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("timed out after 20ms"),
+    });
+
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("wraps runner rejections as RUNTIME_BOOT_FAILED", async () => {
+    const runner: ContainerRunner = async () => {
+      throw new Error("spawn failed");
+    };
+
+    await expect(
+      startContainerSet(makeResolved(), makeManifest(), "{}", options(runner)),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("spawn failed"),
+    });
+  });
+
   it("fails boot when the proxy IP cannot be inspected", async () => {
     const runner = new RecordingRunner((args) =>
       args[0] === "inspect" ? ok({ stdout: "" }) : undefined,
@@ -675,7 +744,7 @@ describe("waitForReadiness", () => {
     let probes = 0;
     const client = makeClient({
       agents: async () => ({ data: [{ id: READY_AGENT }] }),
-      plugins: async () => ({ data: [{ id: "foundry-guard", state: { status: "active" } }] }),
+      plugins: async () => ({ data: [{ id: "foundry.guard", state: { status: "active" } }] }),
       models: async () => {
         probes += 1;
         return { data: probes >= 3 ? [READY_MODEL] : [] };
@@ -716,6 +785,85 @@ describe("waitForReadiness", () => {
     await container.close();
   });
 
+  it("reports malformed agent and model payloads as RUNTIME_BOOT_FAILED", async () => {
+    const runner = new RecordingRunner();
+    const clock = { value: 0 };
+    const agentsContainer = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, { readiness: fastReadiness(clock) }),
+    );
+    const agentsClient = makeClient({
+      agents: (async () => ({ data: null })) as unknown as ReadinessClient["agent"]["list"],
+    });
+
+    await expect(agentsContainer.waitReady(agentsClient)).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("readiness request failed:"),
+    });
+
+    const modelsClock = { value: 0 };
+    const modelsContainer = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, { readiness: fastReadiness(modelsClock) }),
+    );
+    const modelsClient = makeClient({
+      models: (async () => ({ data: null })) as unknown as ReadinessClient["model"]["list"],
+    });
+
+    await expect(modelsContainer.waitReady(modelsClient)).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("readiness request failed:"),
+    });
+  });
+
+  it("reports a guard plugin without state as RUNTIME_BOOT_FAILED", async () => {
+    const runner = new RecordingRunner();
+    const clock = { value: 0 };
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, { readiness: fastReadiness(clock) }),
+    );
+    const client = makeClient({
+      plugins: (async () =>
+        [{ id: "foundry.guard" }]) as unknown as ReadinessClient["plugin"]["list"],
+    });
+
+    await expect(container.waitReady(client)).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("readiness request failed:"),
+    });
+  });
+
+  it("keeps the last real failure when later requests time out", async () => {
+    const runner = new RecordingRunner();
+    const clock = { value: 0 };
+    let probes = 0;
+    const client = makeClient({
+      models: () => {
+        probes += 1;
+        if (probes === 1) return Promise.resolve([]);
+        return new Promise<never>(() => undefined);
+      },
+    });
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, { readiness: fastReadiness(clock) }),
+    );
+
+    await expect(container.waitReady(client)).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringMatching(/model openai\/gpt-4o-mini.*readiness request timed out/),
+    });
+  });
+
   it("times out when a readiness request never resolves and tears down", async () => {
     const runner = new RecordingRunner();
     const clock = { value: 0 };
@@ -741,7 +889,7 @@ describe("waitForReadiness", () => {
     const clock = { value: 0 };
     const resolved = makeResolved();
     const client = makeClient({
-      plugins: async () => [{ id: "foundry-guard", state: { status: "failed" } }],
+      plugins: async () => [{ id: "foundry.guard", state: { status: "failed" } }],
     });
     const container = await startContainerSet(
       resolved,
@@ -802,12 +950,29 @@ describe("waitForReadiness", () => {
     ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
   });
 
+  it("never treats an id-less active plugin as guard readiness", async () => {
+    const runner = new RecordingRunner();
+    const clock = { value: 0 };
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, { readiness: fastReadiness(clock) }),
+    );
+
+    await expect(
+      container.waitReady(
+        makeClient({ plugins: async () => [{ state: { status: "active" } }] }),
+      ),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+  });
+
   it("never treats a non-guard active plugin as guard readiness", async () => {
     const runner = new RecordingRunner();
     const clock = { value: 0 };
     const plugins: ReadinessPlugin[] = [
       { id: "unrelated", state: { status: "active" } },
-      { id: "foundry-guard", state: { status: "failed" } },
+      { id: "foundry.guard", state: { status: "failed" } },
     ];
     const container = await startContainerSet(
       makeResolved(),
@@ -852,6 +1017,78 @@ describe("createExecutor", () => {
     await executor.close();
     await executor.close();
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
+  });
+
+  it("single-flights a failed start and allows a retry", async () => {
+    let portCalls = 0;
+    const runner = new RecordingRunner((args) => {
+      if (args[0] === "port") {
+        portCalls += 1;
+        return portCalls === 1 ? ok({ code: 1, stderr: "not ready" }) : undefined;
+      }
+      return undefined;
+    });
+    const executor = createExecutor(makeResolved(), makeManifest(), "{}", options(runner.run));
+
+    const [first, second] = await Promise.allSettled([executor.start(), executor.start()]);
+    expect(first.status).toBe("rejected");
+    expect(second.status).toBe("rejected");
+    expect(runner.count((args) => args[0] === "network" && args[1] === "create")).toBe(1);
+
+    const retried = await executor.start();
+    expect(retried.baseURL).toBe("http://127.0.0.1:49153");
+    expect(runner.count((args) => args[0] === "network" && args[1] === "create")).toBe(2);
+
+    await executor.close();
+  });
+
+  it("allows a fresh start after waitReady fails", async () => {
+    const runner = new RecordingRunner();
+    const executor = createExecutor(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, { readiness: fastReadiness({ value: 0 }) }),
+    );
+
+    const first = await executor.start();
+    await expect(
+      first.waitReady(makeClient({ models: async () => [] })),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+
+    const second = await executor.start();
+    expect(second.baseURL).toBe("http://127.0.0.1:49153");
+    expect(runner.count((args) => args[0] === "network" && args[1] === "create")).toBe(2);
+
+    await executor.close();
+  });
+
+  it("closes a container set that is still starting", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let imageStarted = false;
+    const runner = new RecordingRunner(async (args) => {
+      if (args[0] === "image" && args[1] === "inspect") {
+        imageStarted = true;
+        await gate;
+      }
+      return undefined;
+    });
+    const executor = createExecutor(makeResolved(), makeManifest(), "{}", options(runner.run));
+
+    const startPromise = executor.start();
+    expect(imageStarted).toBe(true);
+    const closePromise = executor.close();
+    release();
+
+    const [started] = await Promise.all([startPromise, closePromise]);
+    expect(started.baseURL).toBe("http://127.0.0.1:49153");
+    expect(runner.count((args) => args[0] === "rm")).toBe(2);
+    expect(runner.count((args) => args[0] === "network" && args[1] === "rm")).toBe(1);
+
+    await executor.close();
   });
 
   it("returns a waitReady bound to /workspace", async () => {
