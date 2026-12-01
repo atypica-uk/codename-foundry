@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-01-isolated-executor-design.md`
 
-**Delivery:** 1–2 (config + lifecycle), 3 (guards/config), 4 (image/proxy), 5 (wiring), 6 (gated integration), 7 (docs) as six small PRs.
+**Delivery:** 1–2 (config + lifecycle), 3 (guard plugin), 4 (image/proxy), 5 (wiring), 6 (gated integration), 7 (docs) as six small PRs.
 
 ## Global Constraints
 
@@ -51,7 +51,7 @@
 - `resolveIsolatedConfig(options, policy, agents): ResolvedIsolatedConfig` — rejects custom tools, `patch`-only tool sets, missing keys/routes, OAuth hints, bad workspace (`/`, `$HOME`, non-dir, symlink), unknown providers without an explicit route.
 - `mapWorkspacePath(workspace, directory): string` → `/workspace/<rel>`; realpath containment; outside → `INVALID_DESCRIPTOR`.
 - `AgentManifest` + `buildManifest(policy, agents)`.
-- `generateOpenCodeConfig(resolved, manifest): string` — exact spec §6.2 shape: `providers.<id>.settings.baseURL`/`apiKey` dummy, provider `models`, agents with `system`/`permissions`, `mcp:{}`, absolute guard plugin, no tools.
+- `generateOpenCodeConfig(resolved, manifest): string` — exact spec §6.2 shape: `providers.<id>.settings.baseURL` and `settings.apiKey = resolved.proxyToken`, provider `models`, agents with `system`/`permissions`, `mcp:{}`, absolute guard plugin, no tools.
 - `Executor` interface `{ start(): Promise<{ baseURL; headers; waitReady(client: ReadinessClient): Promise<void> }>; close(): Promise<void> }`; `ReadinessClient { agent:{list}; plugin:{list}; model:{list} }`.
 
 - [ ] Tests: every reject path; defaults/overrides; registry entries and auth schemes; secrets differ; directory mapping; manifest shape; generated config has no real key, correct provider/agent/mcp/plugin shapes, and parses as JSON.
@@ -82,7 +82,7 @@
 ### Task 3: Guard plugin and isolated package build
 
 **Files:**
-- Create: `isolated/tsconfig.json`, `isolated/src/guard/policy.ts`, `isolated/src/guard/index.ts`, `isolated/src/plugins/guard/package.json` (entry points to built `../guard/index.js`)
+- Create: `isolated/tsconfig.json`, `isolated/src/guard/policy.ts`, `isolated/src/guard/index.ts`, `isolated/src/plugins/guard/package.json` (`"exports": { ".": "./index.js" }`), `isolated/src/plugins/guard/index.js` (shim re-exporting the built `../../guard/index.js`)
 - Add `mise` task `typecheck-isolated`, `build-isolated`
 - Test: `test/isolated/guardPolicy.test.ts`, `guardPlugin.test.ts`, `test/isolated/typecheck.test.ts`
 
@@ -162,7 +162,7 @@
 
 ## Self-Review
 
-**Spec coverage:** config/workspace/manifest/seam → Task 1; lifecycle/reaper/readiness → Task 2; config/guards/typecheck → Task 3; image/proxy → Task 4; wiring/close → Task 5; security assertions → Task 6; docs/threat model/roadmap → Task 7.
+**Spec coverage:** config/workspace/manifest/generated-config/seam → Task 1; lifecycle/reaper/readiness → Task 2; guard plugin/typecheck → Task 3; image/proxy → Task 4; wiring/close → Task 5; security assertions → Task 6; docs/threat model/roadmap → Task 7.
 
 **Placeholder scan:** No TBD/TODO; image tag is fixed (`foundry/isolated:dev`) and built by a named task.
 

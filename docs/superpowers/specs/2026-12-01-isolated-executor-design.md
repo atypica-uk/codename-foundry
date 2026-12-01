@@ -121,9 +121,9 @@ type RuntimeOptions =
 
   A provider outside the registry needs `proxy.providerBaseURLs` plus a key in
   `proxy.credentials`. Ollama requires an explicit reachable URL.
-- The generated provider config uses the registry's placeholder field
-  `settings.apiKey` (a dummy value) and `settings.baseURL` pointing at the
-  proxy; the real key never enters the agent config.
+- The generated provider config uses `settings.apiKey = <proxy token>` and
+  `settings.baseURL` pointing at the proxy; the real provider key never enters
+  the agent config, and the server password is not present in it either.
 - Foundry does not read
   OpenCode's credential database; OAuth/external credentials fail with
   `MODEL_UNAVAILABLE`.
@@ -168,9 +168,9 @@ alive (or older than 24 h as a fallback).
 - Models are not fetched from models.dev (`models.fetch:false`); every configured
   model must appear in `model.list` before a run.
 - Auth: the host sends HTTP Basic `opencode:<server password>`; the agent
-  container's config carries a dummy provider key and the **proxy token** (not
-  the server password). The proxy validates the proxy token; the host never
-  sends it to the server.
+  container's config uses the **proxy token** as `settings.apiKey` (not the
+  server password). The proxy validates the proxy token; the host never sends it
+  to the server.
 - Readiness is fail-closed: poll until the guard plugin is `active`, every
   configured agent is listed, and `model.list` contains every configured model
   (10 s timeout → `RUNTIME_BOOT_FAILED`).
@@ -226,7 +226,8 @@ The guard plugin implements hooks and a generated manifest:
 3. Cache the client host for the instance; map each run's directory to
    `/workspace/...`.
 4. On `close()`: interrupt/stop both containers, remove them and the network;
-   idempotent. A startup reaper removes labelled orphans older than a threshold.
+   idempotent. A startup reaper removes labelled resources only when the
+   `foundry.owner` PID is no longer alive (24 h fallback).
 
 Failures map to `RUNTIME_BOOT_FAILED` (runtime/image/network/readiness),
 `INVALID_DESCRIPTOR` (custom tools, `patch`-only policies, bad workspace,
