@@ -19,8 +19,7 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H1 | Factory clean check matches only the final `STATUS:` line | #28 (lesson 3, quick fix); [examples/factory.ts:48](../examples/factory.ts#L48) | — | S |
-| H2 | Structured, fail-closed verdict artifact (Zod) plus fenced-JSON extraction; migrate factory/reviewer off text matching | #28 (lesson 3); [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions); [orchestration design §8](superpowers/specs/2026-11-29-foundry-orchestration-design.md#8-open-questions--known-limitations); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | H1 | M |
+| H2 | Structured, fail-closed verdict artifact (Zod) plus fenced-JSON extraction; migrate factory/reviewer off text matching | #28 (lesson 3); [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions); [orchestration design §8](superpowers/specs/2026-11-29-foundry-orchestration-design.md#8-open-questions--known-limitations); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 | H3 | Error classes, retry with backoff, ordered model fallback per tier, startup model check | #28 (lesson 2) | — | M |
 | H4 | Safe defaults outside `embedded` (deny or ask) with the trade-off documented loudly | #28 (Before going public) | — | S |
 | H5 | `SECURITY.md` plus a threat model per executor mode | #28 (Before going public) | H4 | S |
@@ -69,6 +68,7 @@ L ≈ needs its own spec first.
 
 ## Done
 
+- Fail-closed review gate on the final `STATUS:` line (#37).
 - Docs: TypeDoc, guides, README, CONTRIBUTING (#32, #33, #34, #35).
 - Parallel groups (#29, #30).
 - Progress output (#23, #24).
