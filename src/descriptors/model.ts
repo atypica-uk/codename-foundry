@@ -19,15 +19,22 @@ const concreteModelSchema = z.strictObject({
 /** A resolved concrete model (`{ providerID, modelID }`). */
 export type ConcreteModel = z.infer<typeof concreteModelSchema>;
 
+export const tierModelsSchema = z.union([
+  concreteModelSchema,
+  z.array(concreteModelSchema).min(1),
+]);
+/** One concrete model or an ordered, non-empty fallback list. */
+export type TierModels = z.infer<typeof tierModelsSchema>;
+
 export const modelPolicySchema = z.strictObject({
   tiers: z.strictObject({
-    fast: concreteModelSchema,
-    balanced: concreteModelSchema,
-    powerful: concreteModelSchema,
+    fast: tierModelsSchema,
+    balanced: tierModelsSchema,
+    powerful: tierModelsSchema,
   }),
   defaultTier: modelTierSchema,
 });
-/** Maps capability tiers to concrete models and sets the default tier. */
+/** Maps capability tiers to concrete models or ordered fallback lists and sets the default tier. */
 export type ModelPolicy = z.infer<typeof modelPolicySchema>;
 
 /** Validates and returns a `ModelPolicy`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input. */
@@ -39,12 +46,22 @@ export function defineModelPolicy(input: unknown): ModelPolicy {
   return result.data;
 }
 
-/** Resolves a `ModelRef` (or the policy default) to a concrete `{ providerID, modelID }`. */
+/** Resolves a `ModelRef` (or the policy default) to ordered concrete candidates. */
+export function resolveModels(
+  ref: ModelRef | undefined,
+  policy: ModelPolicy,
+): ConcreteModel[] {
+  const selected = !ref ? policy.tiers[policy.defaultTier] : "tier" in ref ? policy.tiers[ref.tier] : ref;
+  return (Array.isArray(selected) ? selected : [selected]).map((m) => ({
+    providerID: m.providerID,
+    modelID: m.modelID,
+  }));
+}
+
+/** Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerID, modelID }`. */
 export function resolveModel(
   ref: ModelRef | undefined,
   policy: ModelPolicy,
 ): ConcreteModel {
-  if (!ref) return { ...policy.tiers[policy.defaultTier] };
-  if ("tier" in ref) return { ...policy.tiers[ref.tier] };
-  return { providerID: ref.providerID, modelID: ref.modelID };
+  return resolveModels(ref, policy)[0]!;
 }

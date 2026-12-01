@@ -62,24 +62,36 @@ An agent's `model` is a `ModelRef`, which is either:
 - `{ providerID, modelID }` — an explicit provider/model pair that bypasses the
   policy.
 
-When `model` is omitted, the policy's `defaultTier` applies. `resolveModel(ref,
-policy)` exposes this resolution directly if you need the concrete pair:
+When `model` is omitted, the policy's `defaultTier` applies. A tier holds one
+model or an ordered, non-empty list of fallbacks. `resolveModels(ref, policy)`
+returns the whole ordered list, while `resolveModel(ref, policy)` keeps its
+signature and returns the first entry:
 
 ```ts
-import { defineModelPolicy, resolveModel } from "@foundry/core";
+import { defineModelPolicy, resolveModel, resolveModels } from "@foundry/core";
 
 const modelPolicy = defineModelPolicy({
   tiers: {
     fast: { providerID: "ollama", modelID: "llama3.2" },
-    balanced: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+    balanced: [
+      { providerID: "anthropic", modelID: "claude-sonnet-4" },
+      { providerID: "openrouter", modelID: "some/model" },
+    ],
     powerful: { providerID: "openrouter", modelID: "some/model" },
   },
   defaultTier: "balanced",
 });
 
-resolveModel({ tier: "powerful" }, modelPolicy); // { providerID: "openrouter", modelID: "some/model" }
-resolveModel(undefined, modelPolicy);             // { providerID: "anthropic", modelID: "claude-sonnet-4" }
+resolveModels({ tier: "balanced" }, modelPolicy); // both balanced models, in order
+resolveModel({ tier: "balanced" }, modelPolicy);  // { providerID: "anthropic", modelID: "claude-sonnet-4" }
+resolveModel(undefined, modelPolicy);             // the default tier's first model
 ```
+
+An agent that targets a tier inherits the tier's order: a run tries the listed
+models in sequence when one is unavailable. Explicit `{ providerID, modelID }`
+overrides bypass the policy, but the first-run model check still validates them
+against the host's model list. See [Runtime: retries and
+fallback](runtime.md#retries-and-fallback).
 
 Tiers let the same agent definition target different providers across
 environments by swapping the policy, rather than editing every agent.

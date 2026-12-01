@@ -30,36 +30,12 @@ Validates and returns a `ModelPolicy`; throws `FoundryError("INVALID_DESCRIPTOR"
 
 #### tiers.balanced
 
-> **balanced**: `object` = `concreteModelSchema`
-
-#### tiers.balanced.modelID
-
-> **modelID**: `string`
-
-#### tiers.balanced.providerID
-
-> **providerID**: `string`
+> **balanced**: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 #### tiers.fast
 
-> **fast**: `object` = `concreteModelSchema`
-
-#### tiers.fast.modelID
-
-> **modelID**: `string`
-
-#### tiers.fast.providerID
-
-> **providerID**: `string`
+> **fast**: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 #### tiers.powerful
 
-> **powerful**: `object` = `concreteModelSchema`
-
-#### tiers.powerful.modelID
-
-> **modelID**: `string`
-
-#### tiers.powerful.providerID
-
-> **providerID**: `string`
+> **powerful**: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`

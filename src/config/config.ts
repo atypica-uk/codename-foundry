@@ -1,6 +1,7 @@
 import type { AgentDescriptor } from "../descriptors/agent";
 import type { ModelPolicy } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
+import type { RetryConfig } from "../runtime/resilience";
 
 /** How the foundation connects to OpenCode: an embedded in-process host, or a client to an external server. */
 export type RuntimeOptions =
@@ -16,6 +17,10 @@ export interface FoundryConfig {
   agents?: AgentsConfig;
   tools?: ToolDescriptor[];
   runtime?: RuntimeOptions;
+  /** Check every configured model against the host before the first run in a directory. Defaults to `true`. */
+  validateModels?: boolean;
+  /** Retry policy for transient run failures; resolved against the defaults at creation. */
+  retry?: Partial<RetryConfig>;
 }
 
 /** Returns a typed `FoundryConfig` unchanged. */

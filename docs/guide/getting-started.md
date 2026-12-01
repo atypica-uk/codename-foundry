@@ -21,7 +21,8 @@ pnpm add @foundry/core @opencode/sdk
 An agent is a declarative descriptor: an identity, a system prompt, a model
 reference, and the tools it may use. A `ModelPolicy` maps the three capability
 tiers (`fast`, `balanced`, `powerful`) to concrete provider/models so agents can
-refer to a tier instead of a hard-coded model.
+refer to a tier instead of a hard-coded model. Each tier accepts a single model
+or an ordered list of fallbacks.
 
 ```ts
 import { createFoundry, defineAgent, defineModelPolicy } from "@foundry/core";

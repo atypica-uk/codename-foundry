@@ -48,6 +48,7 @@
 - [RunStatus](type-aliases/RunStatus.md)
 - [RuntimeOptions](type-aliases/RuntimeOptions.md)
 - [StepPromptContext](type-aliases/StepPromptContext.md)
+- [TierModels](type-aliases/TierModels.md)
 - [WorkflowEvent](type-aliases/WorkflowEvent.md)
 - [WorkflowNode](type-aliases/WorkflowNode.md)
 
@@ -68,6 +69,7 @@
 - [isFoundryError](functions/isFoundryError.md)
 - [loadAgents](functions/loadAgents.md)
 - [resolveModel](functions/resolveModel.md)
+- [resolveModels](functions/resolveModels.md)
 - [resolveRetryConfig](functions/resolveRetryConfig.md)
 - [retryDelayMs](functions/retryDelayMs.md)
 - [runWorkflow](functions/runWorkflow.md)

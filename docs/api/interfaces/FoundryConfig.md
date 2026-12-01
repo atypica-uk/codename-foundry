@@ -30,39 +30,23 @@ The top-level configuration for `createFoundry`.
 
 ##### tiers.balanced
 
-> **balanced**: `object` = `concreteModelSchema`
-
-##### tiers.balanced.modelID
-
-> **modelID**: `string`
-
-##### tiers.balanced.providerID
-
-> **providerID**: `string`
+> **balanced**: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 ##### tiers.fast
 
-> **fast**: `object` = `concreteModelSchema`
-
-##### tiers.fast.modelID
-
-> **modelID**: `string`
-
-##### tiers.fast.providerID
-
-> **providerID**: `string`
+> **fast**: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
 
 ##### tiers.powerful
 
-> **powerful**: `object` = `concreteModelSchema`
+> **powerful**: \{ `modelID`: `string`; `providerID`: `string`; \} \| `object`[] = `tierModelsSchema`
 
-##### tiers.powerful.modelID
+***
 
-> **modelID**: `string`
+### retry?
 
-##### tiers.powerful.providerID
+> `optional` **retry**: `Partial`\<[`RetryConfig`](RetryConfig.md)\>
 
-> **providerID**: `string`
+Retry policy for transient run failures; resolved against the defaults at creation.
 
 ***
 
@@ -75,3 +59,11 @@ The top-level configuration for `createFoundry`.
 ### tools?
 
 > `optional` **tools**: [`ToolDescriptor`](ToolDescriptor.md)[]
+
+***
+
+### validateModels?
+
+> `optional` **validateModels**: `boolean`
+
+Check every configured model against the host before the first run in a directory. Defaults to `true`.

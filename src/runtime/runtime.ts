@@ -3,6 +3,7 @@ import type { Attachment, RawEvent } from "./events";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
 import type { OpenCodeClient } from "@opencode/client";
+import type { OpenCode } from "@opencode/sdk";
 
 export interface HostSession {
   id: string;
@@ -18,6 +19,13 @@ export interface Host {
       model: { providerID: string; id: string };
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
+    remove?(input: { sessionID: string }): Promise<unknown>;
+  };
+  models?: {
+    list(input: {
+      location: { directory: string };
+      signal?: AbortSignal;
+    }): Promise<Array<{ providerID: string; modelID: string }>>;
   };
   events: {
     subscribe(input?: { signal?: AbortSignal }): AsyncIterable<RawEvent>;
@@ -35,14 +43,49 @@ interface ClientLike {
       model: { providerID: string; id: string };
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
+    remove(input: { sessionID: string }): Promise<unknown>;
+  };
+  model: {
+    list(
+      input: { location: { directory: string } },
+      requestOptions?: { signal?: AbortSignal },
+    ): Promise<{ data: Array<{ providerID: string; modelID: string }> }>;
   };
   event: {
     subscribe(input?: { signal?: AbortSignal }): AsyncIterable<RawEvent>;
   };
 }
 
+/** The embedded OpenCode surface consumed by `adaptEmbeddedToHost`. */
+export interface EmbeddedLike {
+  sessions: {
+    create(input: { location: { directory: string } }): Promise<HostSession>;
+    prompt(input: { sessionID: string; text: string; files?: Attachment[] }): Promise<unknown>;
+    switchAgent(input: { sessionID: string; agent: string }): Promise<unknown>;
+    switchModel(input: {
+      sessionID: string;
+      model: { providerID: string; id: string };
+    }): Promise<unknown>;
+    wait(input: { sessionID: string }): Promise<unknown>;
+    remove?(input: { sessionID: string }): Promise<unknown>;
+  };
+  events: {
+    subscribe(input?: { signal?: AbortSignal }): AsyncIterable<RawEvent>;
+  };
+  model: {
+    list(
+      input: { location: { directory: string } },
+      requestOptions?: { signal?: AbortSignal },
+    ): Promise<{ data: Array<{ providerID: string; modelID: string }> }>;
+  };
+  close(): Promise<void>;
+}
+
 const _clientLikeCompatibility: OpenCodeClient extends ClientLike ? true : never = true;
 void _clientLikeCompatibility;
+
+const _embeddedLikeCompatibility: OpenCode.Interface extends EmbeddedLike ? true : never = true;
+void _embeddedLikeCompatibility;
 
 export function adaptClientToHost(client: ClientLike): Host {
   return {
@@ -52,11 +95,55 @@ export function adaptClientToHost(client: ClientLike): Host {
       switchAgent: (input) => client.session.switchAgent(input),
       switchModel: (input) => client.session.switchModel(input),
       wait: (input) => client.session.wait(input),
+      remove: (input) => client.session.remove(input),
+    },
+    models: {
+      list: async (input) => {
+        const result = input.signal
+          ? await client.model.list({ location: input.location }, { signal: input.signal })
+          : await client.model.list({ location: input.location });
+        return result.data.map((model) => ({
+          providerID: model.providerID,
+          modelID: model.modelID,
+        }));
+      },
     },
     events: {
       subscribe: (input) => client.event.subscribe(input),
     },
     close: async () => {},
+  };
+}
+
+/** Adapts the embedded OpenCode interface to the internal `Host`. */
+export function adaptEmbeddedToHost(embedded: EmbeddedLike): Host {
+  return {
+    sessions: {
+      create: (input) => embedded.sessions.create(input),
+      prompt: (input) => embedded.sessions.prompt(input),
+      switchAgent: (input) => embedded.sessions.switchAgent(input),
+      switchModel: (input) => embedded.sessions.switchModel(input),
+      wait: (input) => embedded.sessions.wait(input),
+      ...(embedded.sessions.remove
+        ? { remove: (input: { sessionID: string }) => embedded.sessions.remove!(input) }
+        : {}),
+    },
+    models: {
+      list: async (input) => {
+        const result = await embedded.model.list(
+          { location: input.location },
+          input.signal ? { signal: input.signal } : undefined,
+        );
+        return result.data.map((model) => ({
+          providerID: model.providerID,
+          modelID: model.modelID,
+        }));
+      },
+    },
+    events: {
+      subscribe: (input) => embedded.events.subscribe(input),
+    },
+    close: () => embedded.close(),
   };
 }
 
@@ -69,7 +156,7 @@ export async function createHost(
     if (mode === "embedded") {
       const { OpenCode } = await import("@opencode/sdk");
       const host = await OpenCode.create({ plugins: [plugin as never] });
-      return host as unknown as Host;
+      return adaptEmbeddedToHost(host);
     }
     const clientOptions = options && options.mode === "client" ? options : undefined;
     const clientModule = (await import("@opencode/client")) as unknown as {

@@ -1,3 +1,4 @@
+import type { ConcreteModel } from "../descriptors/model";
 import type { Json } from "../types";
 import { FoundryError } from "./errors";
 
@@ -41,6 +42,15 @@ export type ToolResultLike = { content: string; isError?: boolean };
 /** The canonical stream of run events (text deltas, tool activity, terminal result). */
 export type FoundryEvent =
   | { type: "run.started"; runID: string; agentID: string; sessionID: string }
+  /** A transient failure is being retried, or an unavailable model is being replaced. */
+  | {
+      type: "run.retrying";
+      runID: string;
+      attempt: number;
+      model: ConcreteModel;
+      delayMs: number;
+      error: FoundryError;
+    }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }
   | { type: "tool.completed"; tool: string; result: ToolResultLike }
