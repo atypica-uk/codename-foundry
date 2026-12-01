@@ -16,6 +16,45 @@ describe("FoundryError", () => {
     expect(err.name).toBe("FoundryError");
   });
 
+  it("defaults kind to environment", () => {
+    const err = new FoundryError({ code: "RUN_FAILED", message: "boom" });
+    expect(err.kind).toBe("environment");
+  });
+
+  it("derives retryable from a retryable kind", () => {
+    const err = new FoundryError({ code: "RUN_FAILED", message: "boom", kind: "retryable" });
+    expect(err.kind).toBe("retryable");
+    expect(err.retryable).toBe(true);
+  });
+
+  it("implies a retryable kind when retryable is true", () => {
+    const err = new FoundryError({ code: "RUN_FAILED", message: "boom", retryable: true });
+    expect(err.kind).toBe("retryable");
+    expect(err.retryable).toBe(true);
+  });
+
+  it("keeps an explicit retryable false with a retryable kind", () => {
+    const err = new FoundryError({
+      code: "RUN_FAILED",
+      message: "boom",
+      kind: "retryable",
+      retryable: false,
+    });
+    expect(err.kind).toBe("retryable");
+    expect(err.retryable).toBe(false);
+  });
+
+  it("keeps a non-retryable kind with retryable false", () => {
+    const err = new FoundryError({
+      code: "MODEL_UNAVAILABLE",
+      message: "no model",
+      kind: "model_unavailable",
+      retryable: false,
+    });
+    expect(err.kind).toBe("model_unavailable");
+    expect(err.retryable).toBe(false);
+  });
+
   it("isFoundryError narrows correctly", () => {
     expect(isFoundryError(new FoundryError({ code: "RUN_FAILED", message: "x" }))).toBe(true);
     expect(isFoundryError(new Error("x"))).toBe(false);

@@ -225,6 +225,23 @@ describe("streamWorkflow failures and abort", () => {
     expect(failed?.type === "step.failed" && failed.error.message).toBe("agent blew up");
   });
 
+  it("propagates the failure kind and retryable flag to the WorkflowError", async () => {
+    const failure = {
+      type: "run.failed",
+      error: new FoundryError({ code: "RUN_FAILED", message: "transient", kind: "retryable" }),
+    } as const;
+    const { foundry } = fakeFoundry({ "agent-a": [failure as never] });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" }],
+    });
+
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
+      kind: "retryable",
+      retryable: true,
+    });
+  });
+
   it("fails with ARTIFACT_VALIDATION_FAILED when structured output is invalid", async () => {
     const { foundry } = fakeFoundry({ "agent-a": completed("not json") });
     const workflow = defineWorkflow({

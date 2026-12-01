@@ -34,8 +34,16 @@ export {
   FoundryError,
   isFoundryError,
   type FoundryErrorCode,
+  type FoundryErrorKind,
   type FoundryErrorOptions,
 } from "./runtime/errors";
+export {
+  DEFAULT_RETRY,
+  classifyRunError,
+  resolveRetryConfig,
+  retryDelayMs,
+  type RetryConfig,
+} from "./runtime/resilience";
 export type {
   FoundryEvent,
   RunInput,
