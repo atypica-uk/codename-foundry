@@ -139,6 +139,8 @@ async function* executeStep(
         code: event.error.code,
         message: event.error.message,
         details: event.error.details,
+        kind: event.error.kind,
+        retryable: event.error.retryable,
         cause: event.error,
         stepID: step.id,
       });

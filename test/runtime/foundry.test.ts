@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFoundry } from "../../src/runtime/foundry";
 import { defineAgent } from "../../src/descriptors/agent";
 import type { FoundryEvent } from "../../src/runtime/events";
@@ -12,57 +12,133 @@ const policy = {
   defaultTier: "balanced" as const,
 };
 
-function fakeHost(override: {
+const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
+
+interface FakeStep {
+  event: Record<string, unknown>;
+  afterMs?: number;
+}
+
+interface FakeHostOptions {
   sessionID?: string;
   raw?: Array<Record<string, unknown>>;
-} = {}) {
+  script?: FakeStep[];
+  waitAfter?: number | "end" | "never";
+  neverEnd?: boolean;
+  calls?: string[];
+}
+
+function fakeHost(override: FakeHostOptions = {}) {
   const sessionID = override.sessionID ?? "ses_1";
-  const raw = override.raw ?? [
-    { type: "session.text.delta", data: { sessionID: "ses_1", delta: "hi" } },
-    { type: "session.text.delta", data: { sessionID: "ses_1", delta: " there" } },
-  ];
-  let closed = false;
+  const calls = override.calls ?? [];
+  const script: FakeStep[] =
+    override.script ??
+    (
+      override.raw ?? [
+        { type: "session.text.delta", data: { sessionID, delta: "hi" } },
+        { type: "session.text.delta", data: { sessionID, delta: " there" } },
+      ]
+    ).map((event) => ({ event }));
+  const waitMode = override.waitAfter ?? "end";
+
   let resolveStreamEnded: () => void = () => {};
   const streamEnded = new Promise<void>((resolve) => {
     resolveStreamEnded = resolve;
   });
+
   const host = {
     sessions: {
-      create: async () => ({ id: sessionID }),
-      prompt: async () => {},
-      switchAgent: async () => {},
-      switchModel: async () => {},
+      create: async () => {
+        calls.push("create");
+        return { id: sessionID };
+      },
+      prompt: async () => {
+        calls.push("prompt");
+      },
+      switchAgent: async () => {
+        calls.push("switchAgent");
+      },
+      switchModel: async () => {
+        calls.push("switchModel");
+      },
       wait: async () => {
-        await streamEnded;
+        calls.push("wait");
+        if (waitMode === "end") return streamEnded;
+        if (waitMode === "never") return new Promise<never>(() => {});
+        await new Promise<void>((resolve) => setTimeout(resolve, waitMode));
       },
     },
     events: {
-      subscribe: () => ({
-        async *[Symbol.asyncIterator]() {
-          for (const event of raw) yield event;
-          resolveStreamEnded();
-        },
-      }),
+      subscribe: () => {
+        calls.push("subscribe");
+        return {
+          async *[Symbol.asyncIterator]() {
+            for (const step of script) {
+              if (step.afterMs !== undefined) {
+                await new Promise<void>((resolve) => setTimeout(resolve, step.afterMs));
+              }
+              yield step.event;
+            }
+            if (override.neverEnd) {
+              await new Promise<void>(() => {});
+            }
+            resolveStreamEnded();
+          },
+        };
+      },
     },
-    async close() {
-      closed = true;
-    },
+    async close() {},
   };
-  return { host, isClosed: () => closed };
+
+  return { host, calls };
 }
+
+async function makeFoundry(host: unknown) {
+  return createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+}
+
+async function collect(iterable: AsyncIterable<FoundryEvent>): Promise<FoundryEvent[]> {
+  const events: FoundryEvent[] = [];
+  for await (const event of iterable) events.push(event);
+  return events;
+}
+
+function executionEvent(type: string, data: Record<string, unknown>): Record<string, unknown> {
+  return { type: `session.execution.${type}`, data: { sessionID: "ses_1", ...data } };
+}
+
+function startedEvent(): Record<string, unknown> {
+  return executionEvent("started", {});
+}
+
+function succeededEvent(): Record<string, unknown> {
+  return executionEvent("succeeded", {});
+}
+
+function interruptedEvent(reason: string): Record<string, unknown> {
+  return executionEvent("interrupted", { reason });
+}
+
+function failedEvent(): Record<string, unknown> {
+  return executionEvent("failed", {
+    error: { type: "provider.no-route", message: "Model unavailable: nope/nope-404" },
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("createFoundry (embedded via injected host)", () => {
   it("builds an agent catalog keyed by id", async () => {
-    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
     const { host } = fakeHost();
-    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+    const foundry = await makeFoundry(host);
     expect([...foundry.agents.keys()]).toEqual(["architect"]);
   });
 
   it("streams text deltas then a completed result", async () => {
-    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
     const { host } = fakeHost();
-    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+    const foundry = await makeFoundry(host);
 
     const events: FoundryEvent[] = [];
     for await (const event of foundry.stream("architect", { prompt: "design" })) {
@@ -76,9 +152,8 @@ describe("createFoundry (embedded via injected host)", () => {
   });
 
   it("run() resolves to the final result with joined output", async () => {
-    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
     const { host } = fakeHost();
-    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+    const foundry = await makeFoundry(host);
 
     const result = await foundry.run("architect", { prompt: "design" });
     expect(result.status).toBe("completed");
@@ -88,12 +163,11 @@ describe("createFoundry (embedded via injected host)", () => {
 
   it("throws UNKNOWN_AGENT for an unknown id", async () => {
     const { host } = fakeHost();
-    const foundry = await createFoundry({ modelPolicy: policy }, { __host: host } as never);
+    const foundry = await makeFoundry(host);
     await expect(foundry.run("nope", { prompt: "x" })).rejects.toThrowError(/nope/);
   });
 
   it("ignores events from other sessions", async () => {
-    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
     const { host } = fakeHost({
       sessionID: "ses_1",
       raw: [
@@ -101,14 +175,13 @@ describe("createFoundry (embedded via injected host)", () => {
         { type: "session.text.delta", data: { sessionID: "ses_1", delta: "yes" } },
       ],
     });
-    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+    const foundry = await makeFoundry(host);
 
     const result = await foundry.run("architect", { prompt: "x" });
     expect(result.output).toBe("yes");
   });
 
   it("completes when session.wait resolves even if the event stream never ends", async () => {
-    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
     let yielded = 0;
     const host = {
       sessions: {
@@ -133,7 +206,7 @@ describe("createFoundry (embedded via injected host)", () => {
       },
       async close() {},
     };
-    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+    const foundry = await makeFoundry(host);
 
     const result = await foundry.run("architect", { prompt: "loop" });
     expect(result.status).toBe("completed");
@@ -141,7 +214,6 @@ describe("createFoundry (embedded via injected host)", () => {
   });
 
   it("reports aborted status when the signal aborts mid-run", async () => {
-    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
     const controller = new AbortController();
     const host = {
       sessions: {
@@ -163,14 +235,13 @@ describe("createFoundry (embedded via injected host)", () => {
       },
       async close() {},
     };
-    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+    const foundry = await makeFoundry(host);
 
     const result = await foundry.run("architect", { prompt: "x", signal: controller.signal });
     expect(result.status).toBe("aborted");
   });
 
   it("forwards input files to the prompt", async () => {
-    const agents = [defineAgent({ id: "architect", description: "d", system: "s" })];
     let seenFiles: unknown;
     const host = {
       sessions: {
@@ -191,9 +262,245 @@ describe("createFoundry (embedded via injected host)", () => {
       },
       async close() {},
     };
-    const foundry = await createFoundry({ modelPolicy: policy, agents }, { __host: host } as never);
+    const foundry = await makeFoundry(host);
 
     await foundry.run("architect", { prompt: "x", files: [{ uri: "file:///a.md" }] });
     expect(seenFiles).toEqual([{ uri: "file:///a.md" }]);
+  });
+
+  describe("execution events", () => {
+    it("fails with a classified error from an execution.failed event", async () => {
+      const { host } = fakeHost({ script: [{ event: failedEvent() }] });
+      const foundry = await makeFoundry(host);
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+      expect(events.some((event) => event.type === "run.completed")).toBe(false);
+      const terminal = events.at(-1);
+      expect(terminal?.type).toBe("run.failed");
+      if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+      expect(terminal.error.code).toBe("MODEL_UNAVAILABLE");
+      expect(terminal.error.message).toBe("Model unavailable: nope/nope-404");
+    });
+
+    it("run() rejects with the classified execution failure", async () => {
+      const { host } = fakeHost({ script: [{ event: failedEvent() }] });
+      const foundry = await makeFoundry(host);
+
+      await expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "MODEL_UNAVAILABLE",
+        message: "Model unavailable: nope/nope-404",
+      });
+    });
+
+    it("completes on session.execution.succeeded", async () => {
+      const { host } = fakeHost({
+        script: [{ event: succeededEvent() }],
+        waitAfter: 0,
+        neverEnd: true,
+      });
+      const foundry = await makeFoundry(host);
+
+      const result = await foundry.run("architect", { prompt: "x" });
+      expect(result.status).toBe("completed");
+    });
+
+    it("reports aborted status for session.execution.interrupted", async () => {
+      const { host } = fakeHost({
+        script: [{ event: interruptedEvent("user") }],
+        waitAfter: 0,
+        neverEnd: true,
+      });
+      const foundry = await makeFoundry(host);
+
+      const result = await foundry.run("architect", { prompt: "x" });
+      expect(result.status).toBe("aborted");
+    });
+
+    it("captures a failure event that arrives after wait resolves", async () => {
+      const { host } = fakeHost({
+        script: [{ event: failedEvent(), afterMs: 20 }],
+        waitAfter: 0,
+        neverEnd: true,
+      });
+      const foundry = await makeFoundry(host);
+
+      await expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "MODEL_UNAVAILABLE",
+        message: "Model unavailable: nope/nope-404",
+      });
+    });
+
+    it("subscribes before prompting", async () => {
+      const calls: string[] = [];
+      const { host } = fakeHost({ calls });
+      const foundry = await makeFoundry(host);
+
+      await foundry.run("architect", { prompt: "x" });
+      expect(calls).toContain("subscribe");
+      expect(calls.indexOf("subscribe")).toBeLessThan(calls.indexOf("prompt"));
+    });
+
+    it("completes a legacy host with no execution events", async () => {
+      const { host } = fakeHost({
+        raw: [{ type: "session.text.delta", data: { sessionID: "ses_1", delta: "ok" } }],
+        waitAfter: 0,
+      });
+      const foundry = await makeFoundry(host);
+
+      const result = await foundry.run("architect", { prompt: "x" });
+      expect(result.status).toBe("completed");
+      expect(result.output).toBe("ok");
+    });
+
+    it("fails closed when execution starts and the stream ends without a terminal event", async () => {
+      const { host } = fakeHost({ script: [{ event: startedEvent() }] });
+      const foundry = await makeFoundry(host);
+
+      await expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "RUN_FAILED",
+        message: "runtime ended without a terminal execution event",
+      });
+    });
+
+    it("reports aborted when the signal is aborted and the stream ends without a terminal event", async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const { host } = fakeHost({ raw: [], waitAfter: "never" });
+      const foundry = await makeFoundry(host);
+
+      const result = await foundry.run("architect", {
+        prompt: "x",
+        signal: controller.signal,
+      });
+      expect(result.status).toBe("aborted");
+    });
+
+    it("streams text deltas before an execution failure", async () => {
+      const { host } = fakeHost({
+        script: [
+          {
+            event: { type: "session.text.delta", data: { sessionID: "ses_1", delta: "partial" } },
+          },
+          { event: failedEvent() },
+        ],
+      });
+      const foundry = await makeFoundry(host);
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+      expect(events.map((event) => event.type)).toEqual([
+        "run.started",
+        "text.delta",
+        "run.failed",
+      ]);
+    });
+  });
+
+  describe("execution deadlines", () => {
+    it("completes via the final deadline when the stream goes silent after wait", async () => {
+      vi.useFakeTimers();
+      const { host } = fakeHost({ raw: [], waitAfter: 0, neverEnd: true });
+      const foundry = await makeFoundry(host);
+
+      const running = foundry.run("architect", { prompt: "x" });
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(5000);
+
+      const result = await running;
+      expect(result.status).toBe("completed");
+    });
+
+    it("aborts a silent non-ending stream when wait never settles", async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const { host } = fakeHost({ raw: [], waitAfter: "never", neverEnd: true });
+      const foundry = await makeFoundry(host);
+
+      const running = foundry.run("architect", { prompt: "x", signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(10);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const result = await running;
+      expect(result.status).toBe("aborted");
+    });
+
+    it("prefers an execution terminal event over the legacy recency rule", async () => {
+      vi.useFakeTimers();
+      const { host } = fakeHost({
+        script: [
+          { event: startedEvent(), afterMs: 100 },
+          { event: failedEvent(), afterMs: 200 },
+        ],
+        waitAfter: 0,
+        neverEnd: true,
+      });
+      const foundry = await makeFoundry(host);
+
+      const running = expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "MODEL_UNAVAILABLE",
+        message: "Model unavailable: nope/nope-404",
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(50);
+
+      await running;
+    });
+
+    it("captures an execution.failed event after the hint deadline without a started event", async () => {
+      vi.useFakeTimers();
+      const { host } = fakeHost({
+        script: [{ event: failedEvent(), afterMs: 300 }],
+        waitAfter: 0,
+        neverEnd: true,
+      });
+      const foundry = await makeFoundry(host);
+
+      const running = expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "MODEL_UNAVAILABLE",
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(50);
+      await running;
+    });
+
+    it("captures a terminal event after wait when execution.started arrived before wait", async () => {
+      vi.useFakeTimers();
+      const { host } = fakeHost({
+        script: [
+          { event: startedEvent(), afterMs: 0 },
+          { event: succeededEvent(), afterMs: 400 },
+        ],
+        waitAfter: 100,
+        neverEnd: true,
+      });
+      const foundry = await makeFoundry(host);
+
+      const running = foundry.run("architect", { prompt: "x" });
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(50);
+
+      const result = await running;
+      expect(result.status).toBe("completed");
+    });
+
+    it("fails after the final deadline when execution started and no terminal event arrives", async () => {
+      vi.useFakeTimers();
+      const { host } = fakeHost({
+        script: [{ event: startedEvent(), afterMs: 0 }],
+        waitAfter: 0,
+        neverEnd: true,
+      });
+      const foundry = await makeFoundry(host);
+
+      const running = expect(foundry.run("architect", { prompt: "x" })).rejects.toMatchObject({
+        code: "RUN_FAILED",
+        message: "runtime ended without a terminal execution event",
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(5000);
+      await running;
+    });
   });
 });

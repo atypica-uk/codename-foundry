@@ -7,13 +7,18 @@ export type FoundryErrorCode =
   | "UNKNOWN_AGENT"
   | "RUNTIME_BOOT_FAILED"
   | "RUN_FAILED"
+  | "MODEL_UNAVAILABLE"
   | "ARTIFACT_VALIDATION_FAILED";
+
+/** The failure disposition used to decide whether a run may be retried or failed over. */
+export type FoundryErrorKind = "environment" | "retryable" | "model_unavailable";
 
 /** Options for constructing a `FoundryError`. */
 export interface FoundryErrorOptions {
   code: FoundryErrorCode;
   message: string;
   details?: Json;
+  kind?: FoundryErrorKind;
   retryable?: boolean;
   cause?: unknown;
 }
@@ -22,6 +27,7 @@ export interface FoundryErrorOptions {
 export class FoundryError extends Error {
   readonly code: FoundryErrorCode;
   readonly details?: Json;
+  readonly kind: FoundryErrorKind;
   readonly retryable: boolean;
 
   constructor(options: FoundryErrorOptions) {
@@ -29,7 +35,8 @@ export class FoundryError extends Error {
     this.name = "FoundryError";
     this.code = options.code;
     this.details = options.details;
-    this.retryable = options.retryable ?? false;
+    this.kind = options.kind ?? (options.retryable ? "retryable" : "environment");
+    this.retryable = options.retryable ?? this.kind === "retryable";
     if (options.cause !== undefined) this.cause = options.cause;
   }
 }
