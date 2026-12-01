@@ -4,7 +4,6 @@ import {
   resolveModel,
   resolveModels,
   type ModelPolicy,
-  type TierModels,
 } from "../../src/descriptors/model";
 import { FoundryError } from "../../src/runtime/errors";
 
@@ -17,7 +16,7 @@ const policy: ModelPolicy = {
   defaultTier: "balanced",
 };
 
-const ordered: TierModels = [
+const ordered = [
   { providerID: "ollama", modelID: "llama3.2" },
   { providerID: "anthropic", modelID: "claude-haiku-4" },
 ];
@@ -61,6 +60,13 @@ describe("resolveModels", () => {
     expect(resolveModel({ tier: "fast" }, listPolicy)).toEqual(ordered[0]);
   });
 
+  it("returns the default tier list in order when ref is undefined", () => {
+    expect(resolveModels(undefined, listPolicy)).toEqual([
+      { providerID: "ollama", modelID: "llama3.2" },
+      { providerID: "anthropic", modelID: "claude-haiku-4" },
+    ]);
+  });
+
   it("resolves an explicit ref to a single candidate", () => {
     expect(resolveModels({ providerID: "openai", modelID: "gpt-4o" }, policy)).toEqual([
       { providerID: "openai", modelID: "gpt-4o" },
@@ -70,7 +76,11 @@ describe("resolveModels", () => {
   it("returns copies so callers cannot mutate the policy", () => {
     const models = resolveModels({ tier: "fast" }, listPolicy);
     models[0]!.modelID = "mutated";
-    expect(listPolicy.tiers.fast).toEqual(ordered);
+    expect(listPolicy.tiers.fast).toEqual([
+      { providerID: "ollama", modelID: "llama3.2" },
+      { providerID: "anthropic", modelID: "claude-haiku-4" },
+    ]);
+    expect(ordered[0]!.modelID).toBe("llama3.2");
   });
 });
 
@@ -98,6 +108,19 @@ describe("defineModelPolicy", () => {
       expect(error).toBeInstanceOf(FoundryError);
       expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
     }
+  });
+
+  it("rejects an invalid model entry within a tier list", () => {
+    expect(() =>
+      defineModelPolicy({
+        tiers: {
+          fast: [{ providerID: "p", modelID: "" }],
+          balanced: { providerID: "a", modelID: "b" },
+          powerful: { providerID: "c", modelID: "d" },
+        },
+        defaultTier: "fast",
+      }),
+    ).toThrow(/Invalid model policy/);
   });
 
   it("throws INVALID_DESCRIPTOR when a tier is missing", () => {
