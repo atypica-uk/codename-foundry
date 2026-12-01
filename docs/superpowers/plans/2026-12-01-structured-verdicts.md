@@ -2,76 +2,103 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the factory's text review gate with a Zod-validated verdict artifact, and allow JSON artifacts to be recovered from a fenced block.
+**Goal:** Replace the factory's text review gate with a Zod-validated verdict artifact, and allow an artifact to be the whole output or one bare fenced block.
 
-**Architecture:** `parseArtifact` gains a fenced-JSON fallback only when a schema is present. The example factory's `review` artifact becomes `{ verdict, summary, findings }`; the loop gates on `verdict` and the fix prompt serializes the object. A bad review fails the step, which fails the run.
+**Architecture:** `parseArtifact` accepts raw JSON or exactly one fenced block that spans the whole output, only when a schema is present. The example factory's `review` artifact becomes `{ verdict, summary, findings }`; the loop gates on `verdict` and the fix prompt serializes the object. A bad review fails the step, which rejects the run.
 
-**Tech Stack:** TypeScript, Zod (existing dependency), Vitest, mise.
+**Tech Stack:** TypeScript, Zod 4 (existing dependency), Vitest, mise.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-structured-verdicts-design.md`
 
 ## Global Constraints
 
 - No comments in `src/` except JSDoc on exported symbols.
-- No new dependencies; Zod is already a dependency.
-- Direct `JSON.parse` of the whole output is attempted first; fenced extraction is a fallback only when `schema` is set.
-- Exactly one parseable fenced block is accepted; zero fails as "not valid JSON"; two or more fail as "multiple JSON blocks".
+- No new dependencies; Zod is already a dependency (`zod@4.6.7`).
+- Direct `JSON.parse` of the trimmed output is attempted first; the fenced form is accepted only when the *entire* trimmed output is one fenced block (opening fence first line, closing fence last).
+- Prose before or after a fence, raw JSON plus a fence, two fences, or a fence inside a string all fail as `Artifact "<name>" is not valid JSON`.
+- Schema failure message: `Artifact "<name>" failed schema validation: <path>: <message>` using the first Zod issue.
 - Schema-less artifacts return the raw string unchanged.
 - A parse/validation failure must fail the step (`ARTIFACT_VALIDATION_FAILED`), never count as clean.
-- The review object is `{ verdict: "clean" | "changes_requested", summary: string, findings: string[] }` with `findings` defaulting to `[]`.
-- Run tasks with `mise`; every task ends with a commit.
+- The review object is `{ verdict: "clean" | "changes_requested", summary: string, findings: string[] }` with `findings` defaulting to a fresh `[]`.
+- Run tasks with `mise`; every task ends with a green commit.
 
 ## Review Focus
 
-- Raw JSON followed by prose but no fence: must fail explicitly (not partially parse).
-- Two fenced blocks that both parse: must fail as ambiguous; one parseable among several non-JSON fences: must succeed.
-- Fence label variants (```` ```json ````, plain ```` ``` ````), CRLF, and indented fences.
+- A quoted, schema-valid clean block inside prose must not become the verdict (prose before or after fails).
+- Raw JSON followed by a fenced clean block must fail.
+- Two fenced blocks, or a code fence inside a string value, must fail.
+- Fence label variants (```` ```json ````, plain ```` ``` ````), CRLF and surrounding whitespace.
 - Schema-less artifacts containing fences or JSON-looking text must pass through untouched.
-- `findings` must default to `[]` through schema validation, not in the prompt.
+- `findings` must default to a fresh array through schema validation, not in the prompt.
 - The fix prompt must embed the serialized verdict object, never `[object Object]`.
 - A malformed review must reject the run with `ARTIFACT_VALIDATION_FAILED`, not be treated as `changes_requested`.
+- An exhausted loop (3 × `changes_requested`) still completes with `converged: false`; docs must say so.
 
 ---
 
-### Task 1: Fenced-JSON extraction in `parseArtifact`
+### Task 1: Strict fenced-JSON extraction in `parseArtifact`
 
 **Files:**
 - Modify: `src/orchestration/artifacts.ts`
 - Test: `test/orchestration/artifacts.test.ts`
 
 **Interfaces:**
-- Produces: unchanged `parseArtifact(spec, output)` signature; new failure message `Artifact "<name>" has multiple JSON blocks`.
+- Produces: unchanged `parseArtifact(spec, output)` signature. A private helper `extractStructured(value: string): { found: true; value: unknown } | { found: false }` may be used; the artifact name stays in `parseArtifact` so messages can include it.
 
 - [ ] **Step 1: Add the failing tests**
 
 Append to `test/orchestration/artifacts.test.ts`:
 
 ```ts
-it("parses JSON from a fenced block when direct parsing fails", () => {
+it("parses a fenced block that is the whole output", () => {
   const spec = { name: "plan", schema: z.object({ title: z.string() }) };
-  expect(parseArtifact(spec, 'Here is the plan:\n```json\n{"title":"x"}\n```\nDone.')).toEqual({
+  expect(parseArtifact(spec, '```json\n{"title":"x"}\n```')).toEqual({ ok: true, value: { title: "x" } });
+});
+
+it("parses a plain fenced block with surrounding whitespace and CRLF", () => {
+  const spec = { name: "plan", schema: z.object({ title: z.string() }) };
+  expect(parseArtifact(spec, '\r\n```\r\n{"title":"x"}\r\n```\r\n')).toEqual({
     ok: true,
     value: { title: "x" },
   });
 });
 
-it("parses JSON from a plain fence", () => {
+it("rejects prose before the fenced block", () => {
   const spec = { name: "plan", schema: z.object({ title: z.string() }) };
-  expect(parseArtifact(spec, '```\n{"title":"x"}\n```')).toEqual({ ok: true, value: { title: "x" } });
-});
-
-it("accepts one parseable fence among non-JSON fences", () => {
-  const spec = { name: "plan", schema: z.object({ title: z.string() }) };
-  const output = '```ts\nconst x = 1;\n```\n```json\n{"title":"x"}\n```';
-  expect(parseArtifact(spec, output)).toEqual({ ok: true, value: { title: "x" } });
-});
-
-it("fails when several fenced blocks parse", () => {
-  const spec = { name: "plan", schema: z.object({ title: z.string() }) };
-  const output = '```json\n{"title":"a"}\n```\n```json\n{"title":"b"}\n```';
-  const result = parseArtifact(spec, output);
+  const result = parseArtifact(spec, 'Here is the plan:\n```json\n{"title":"x"}\n```');
   expect(result.ok).toBe(false);
-  if (!result.ok) expect(result.message).toContain("multiple JSON blocks");
+  if (!result.ok) expect(result.message).toContain("is not valid JSON");
+});
+
+it("rejects prose after the fenced block", () => {
+  const spec = { name: "plan", schema: z.object({ title: z.string() }) };
+  const result = parseArtifact(spec, '```json\n{"title":"x"}\n```\nDone.');
+  expect(result.ok).toBe(false);
+});
+
+it("rejects raw JSON followed by a fenced block", () => {
+  const spec = { name: "plan", schema: z.object({ title: z.string() }) };
+  const result = parseArtifact(spec, '{"title":"a"}\n```json\n{"title":"b"}\n```');
+  expect(result.ok).toBe(false);
+});
+
+it("rejects two fenced blocks", () => {
+  const spec = { name: "plan", schema: z.object({ title: z.string() }) };
+  const result = parseArtifact(spec, '```json\n{"title":"a"}\n```\n```json\n{"title":"b"}\n```');
+  expect(result.ok).toBe(false);
+});
+
+it("rejects a fenced string containing another code fence", () => {
+  const spec = { name: "plan", schema: z.object({ summary: z.string() }) };
+  const result = parseArtifact(spec, '```json\n{"summary":"run ```bash`"}\n```');
+  expect(result.ok).toBe(false);
+});
+
+it("reports the failing field on schema mismatch", () => {
+  const spec = { name: "plan", schema: z.object({ title: z.string() }) };
+  const result = parseArtifact(spec, '{"title":1}');
+  expect(result.ok).toBe(false);
+  if (!result.ok) expect(result.message).toContain("title");
 });
 
 it("leaves schema-less output untouched even when it contains fences", () => {
@@ -82,18 +109,18 @@ it("leaves schema-less output untouched even when it contains fences", () => {
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `pnpm exec vitest run test/orchestration/artifacts.test.ts -t "fenced"`
-Expected: the fenced tests fail; the ambiguity test fails because the current code reports "is not valid JSON".
+Run: `pnpm exec vitest run test/orchestration/artifacts.test.ts`
+Expected: the new fenced tests fail; the schema-mismatch path assertion fails.
 
 - [ ] **Step 3: Implement extraction in `src/orchestration/artifacts.ts`**
 
-Add a private `parseStructuredOutput(output: string)` that attempts whole-string JSON, then fenced blocks; use it inside `parseArtifact` when `spec.schema` is set. Update the JSDoc on `parseArtifact` (if exported) to describe raw-JSON-first and fenced fallback. Fence pattern:
-
-```ts
-/```(?:json)?\s*([\s\S]*?)```/gi
-```
-
-Attempt `JSON.parse` on every captured block; count successes. Zero → `Artifact "<name>" is not valid JSON`; more than one → `Artifact "<name>" has multiple JSON blocks`; one → validate it.
+When `spec.schema` is set: `JSON.parse(output.trim())`; on failure test
+`` /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i `` against the trimmed output and
+parse capture 1. No match, or a parse failure, is
+`Artifact "<name>" is not valid JSON`. Then `schema.safeParse`; on failure format
+`Artifact "<name>" failed schema validation: <issue.path.join(".")>: <issue.message>`
+using `result.error.issues[0]`. Keep the helper name-free and let `parseArtifact`
+format messages.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -106,35 +133,31 @@ Run: `mise run test && mise run typecheck`
 
 ```bash
 git add src/orchestration/artifacts.ts test/orchestration/artifacts.test.ts
-git commit -m "feat(orchestration): recover structured artifacts from fenced json"
+git commit -m "feat(orchestration): accept a single bare fenced json artifact"
 ```
 
 ---
 
-### Task 2: Review schema and predicate
+### Task 2: Review schema and predicate (keep the old predicate for one task)
 
 **Files:**
-- Rewrite: `examples/review.ts`
-- Rewrite: `test/review.test.ts`
+- Modify: `examples/review.ts` (add; do not remove `isCleanReview` yet)
+- Test: `test/review.test.ts` (append)
 
 **Interfaces:**
-- Produces: `reviewSchema` (Zod object), `ReviewVerdict` (`z.infer`), `isCleanVerdict(review: unknown): boolean`.
+- Produces: `reviewSchema` (Zod object), `ReviewVerdict` (`z.infer`), `isCleanVerdict(review: unknown): boolean`. `isCleanReview` remains until Task 3 so the tree stays green.
 
-- [ ] **Step 1: Replace the tests with the new contract**
+- [ ] **Step 1: Add the failing tests**
 
-Rewrite `test/review.test.ts`:
+Append to `test/review.test.ts`:
 
 ```ts
-import { describe, expect, it } from "vitest";
-import { isCleanVerdict, reviewSchema } from "../examples/review";
-
 describe("reviewSchema", () => {
-  it("accepts a clean verdict and defaults findings", () => {
-    expect(reviewSchema.parse({ verdict: "clean", summary: "ok" })).toEqual({
-      verdict: "clean",
-      summary: "ok",
-      findings: [],
-    });
+  it("accepts a clean verdict and defaults findings to a fresh array", () => {
+    const a = reviewSchema.parse({ verdict: "clean", summary: "ok" });
+    const b = reviewSchema.parse({ verdict: "clean", summary: "ok" });
+    expect(a).toEqual({ verdict: "clean", summary: "ok", findings: [] });
+    expect(a.findings).not.toBe(b.findings);
   });
 
   it("accepts a changes_requested verdict with findings", () => {
@@ -163,12 +186,14 @@ describe("isCleanVerdict", () => {
 });
 ```
 
+Update the import to `import { isCleanReview, isCleanVerdict, reviewSchema } from "../examples/review";`.
+
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `pnpm exec vitest run test/review.test.ts`
-Expected: FAIL — `isCleanVerdict` is not exported.
+Expected: FAIL — `reviewSchema` and `isCleanVerdict` are not exported.
 
-- [ ] **Step 3: Implement `examples/review.ts`**
+- [ ] **Step 3: Add to `examples/review.ts`**
 
 ```ts
 import { z } from "zod";
@@ -176,7 +201,7 @@ import { z } from "zod";
 export const reviewSchema = z.object({
   verdict: z.enum(["clean", "changes_requested"]),
   summary: z.string(),
-  findings: z.array(z.string()).default([]),
+  findings: z.array(z.string()).default(() => []),
 });
 
 export type ReviewVerdict = z.infer<typeof reviewSchema>;
@@ -186,6 +211,8 @@ export function isCleanVerdict(review: unknown): boolean {
   return parsed.success && parsed.data.verdict === "clean";
 }
 ```
+
+Leave `isCleanReview` in place.
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -206,22 +233,25 @@ git commit -m "feat: add a zod review verdict schema"
 **Files:**
 - Modify: `examples/factory-workflow.ts`, `examples/factory.ts`
 - Modify: `agents/reviewer.md`
-- Modify: `test/factory-workflow.test.ts`
-- Modify: `docs/guide/workflows.md`, `docs/guide/agent-library.md`, `docs/guide/control-flow.md`
-- Modify: `docs/roadmap.md`
+- Modify: `test/factory-workflow.test.ts`, `test/integration/factory.test.ts`
+- Modify: `examples/review.ts` (remove the old predicate)
+- Modify: `test/review.test.ts` (remove the old predicate's tests)
+- Modify: `docs/guide/workflows.md`, `docs/guide/agent-library.md`,
+  `docs/guide/control-flow.md`, `docs/guide/runtime.md`, `docs/roadmap.md`
 
 **Interfaces:**
-- Consumes: `reviewSchema`, `ReviewVerdict`, `isCleanVerdict` from Task 2; fenced extraction from Task 1.
+- Consumes: `reviewSchema`, `ReviewVerdict`, `isCleanVerdict` from Task 2; strict extraction from Task 1.
 - Produces: `defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict)`; the factory `review` artifact is a `ReviewVerdict`.
 
-- [ ] **Step 1: Update the workflow tests to the structured contract**
+- [ ] **Step 1: Update the workflow and integration tests to the structured contract**
 
 In `test/factory-workflow.test.ts`:
 
 - import `reviewSchema` alongside `isCleanVerdict`;
 - call `defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict)`;
-- clean review: `'```json\n{"verdict":"clean","summary":"ok"}\n```'`;
-- blocking review: `'{"verdict":"changes_requested","summary":"no","findings":["fix it"]}'`, still expecting 3 iterations, `converged:false`, 4 engineer calls;
+- clean review: `'```json\n{"verdict":"clean","summary":"ok"}\n```'` (fenced-only, so it also exercises Task 1);
+- blocking review: `'{"verdict":"changes_requested","summary":"no","findings":["fix it"]}'`, still 3 iterations, `converged:false`, 4 engineer calls;
+- port the #37 regression: a payload that quotes a clean verdict inside prose (e.g. `'The shape is:\n```json\n{"verdict":"clean","summary":"ok"}\n```\n\nThis needs changes.'`) must reject the run with `ARTIFACT_VALIDATION_FAILED`;
 - add:
 
 ```ts
@@ -233,40 +263,55 @@ it("fails the run when the review is not a valid verdict", async () => {
 });
 ```
 
-- remove the test whose body mentions `CHANGES_REQUESTED`; it is subsumed by the structured cases.
+- remove the old test whose body mentions `CHANGES_REQUESTED` only after its behaviour is covered above; its name is "does not run fix for a clean final line whose body mentions CHANGES_REQUESTED".
+
+In `test/integration/factory.test.ts`:
+
+- import `reviewSchema` and `isCleanVerdict` instead of `isCleanReview`;
+- call `defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict)`;
+- replace `expect(typeof result.artifacts.review).toBe("string")` with:
+
+```ts
+const review = result.artifacts.review as { verdict?: string };
+expect(["clean", "changes_requested"]).toContain(review.verdict);
+```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `pnpm exec vitest run test/factory-workflow.test.ts`
-Expected: fail — the factory still gates on text.
+Expected: RED. With the old two-parameter `defineFactoryWorkflow`, the third argument is ignored and `reviewSchema` is used as the predicate, so `until` throws a `TypeError`; after the signature is updated but before the gate changes, the structured tests fail on iteration counts. Both prove the new contract is not wired.
 
 - [ ] **Step 3: Wire the workflow**
 
 In `examples/factory-workflow.ts`:
 
+- import `type { ZodType } from "zod"` and type `reviewSchema: ZodType`;
 - signature: `(defineWorkflow, reviewSchema: ZodType, isCleanVerdict: (review: unknown) => boolean)`;
 - `produces: { name: "review", schema: reviewSchema }`;
 - `until: ({ artifacts }) => isCleanVerdict(artifacts.review)`;
 - `when: ({ artifacts }) => !isCleanVerdict(artifacts.review)`;
-- review prompt: ask for a JSON object with exactly `verdict` (`clean` or `changes_requested`), `summary`, and `findings` (array of strings); allow one fenced JSON block, no other text needed;
+- review prompt: reply with a single JSON object with exactly `verdict` (`clean` or `changes_requested`), `summary`, and `findings` (array of strings); either bare or in one fenced block with nothing before or after it; no other code fences or JSON examples;
 - fix prompt: embed `JSON.stringify(artifacts.review, null, 2)`.
 
 In `examples/factory.ts`, import `reviewSchema` and `isCleanVerdict` from `./review.ts` and call `defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict)`.
 
+Remove `isCleanReview` from `examples/review.ts` and delete its two tests in `test/review.test.ts` (the `describe("isCleanReview")` blocks).
+
 - [ ] **Step 4: Update the reviewer agent**
 
-Replace the final-line instruction in `agents/reviewer.md` with: reply with a JSON object with `verdict` (`clean` or `changes_requested`), `summary`, and `findings` (array of strings, empty when clean); one fenced JSON block is fine, no other text needed.
+In `agents/reviewer.md`, replace the final-line instruction: reply with a single JSON object with `verdict` (`clean` or `changes_requested`), `summary`, and `findings` (array of strings, empty when clean); bare or one fenced block with nothing before or after it; do not include other code fences or JSON examples.
 
 - [ ] **Step 5: Update the docs**
 
-- `docs/guide/workflows.md`: state that a schema'd artifact accepts raw JSON or a single fenced JSON block (prose outside the fence allowed); zero or multiple parseable blocks fail; malformed output fails the step with `ARTIFACT_VALIDATION_FAILED`.
-- `docs/guide/agent-library.md`: replace the `STATUS:` gate description with the verdict object; explain the loop gates on `verdict` and a bad review fails the run.
-- `docs/guide/control-flow.md`: change the example predicate to `!isCleanVerdict(artifacts.review)` and link `examples/review.ts`.
+- `docs/guide/workflows.md`: a schema'd artifact must be raw JSON or exactly one fenced block spanning the whole output; prose around it, raw JSON plus a fence, or multiple fences fail; malformed output fails the step with `ARTIFACT_VALIDATION_FAILED` naming the failing field.
+- `docs/guide/agent-library.md`: replace the `STATUS:` gate description with the verdict object; the loop gates on `verdict`; a bad review fails the run; an exhausted loop still completes with `loops.review.converged: false`, so automation should check it.
+- `docs/guide/control-flow.md`: change the predicate to `!isCleanVerdict(artifacts.review)` and link `examples/review.ts`.
+- `docs/guide/runtime.md`: say `ARTIFACT_VALIDATION_FAILED` also covers invalid/unparseable structured output and names the failing field.
 
 - [ ] **Step 6: Update the roadmap**
 
 - remove H2 from `Now`; clear `H8`'s and `F1`'s dependency on H2;
-- add to `Done`: `- H2: Structured, fail-closed review verdicts (#<PR>; #28 lesson 3).` (fill the PR number once the PR exists; if not yet, leave the placeholder out and amend the commit after creating the PR).
+- add to `Done`: `- H2: Structured, fail-closed review verdicts (#<PR>).`
 
 - [ ] **Step 7: Run all checks**
 
@@ -276,8 +321,9 @@ Expected: all pass.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add examples/factory-workflow.ts examples/factory.ts agents/reviewer.md \
-  test/factory-workflow.test.ts docs/guide docs/roadmap.md
+git add examples/factory-workflow.ts examples/factory.ts examples/review.ts \
+  agents/reviewer.md test/factory-workflow.test.ts test/integration/factory.test.ts \
+  test/review.test.ts docs/guide docs/roadmap.md
 git commit -m "feat: gate the factory on a structured review verdict"
 ```
 
@@ -285,10 +331,10 @@ git commit -m "feat: gate the factory on a structured review verdict"
 
 ## Self-Review
 
-**Spec coverage:** extraction rules → Task 1; verdict schema/predicate → Task 2; factory, agent, failure semantics, docs and roadmap → Task 3. Compatibility (raw JSON first, schema-less untouched) → Task 1 Steps 1/3/5. Fail-closed test → Task 3 Step 1.
+**Spec coverage:** strict extraction + diagnostics → Task 1; verdict schema/predicate → Task 2; factory, integration test, agent, failure semantics, docs and roadmap → Task 3. Compatibility (raw JSON first, schema-less untouched) → Task 1. Quoted-block regression → Task 3 Step 1.
 
-**Placeholder scan:** No TBD/TODO. The one conditional (PR number in the Done line) names exactly how to resolve it.
+**Placeholder scan:** No TBD/TODO. The PR number in the Done line is inserted after the PR exists, as with H1.
 
-**Type consistency:** `reviewSchema` is a `ZodType`; `defineFactoryWorkflow` takes `(defineWorkflow, reviewSchema, isCleanVerdict)` in Tasks 3 and the tests; `isCleanVerdict(review: unknown): boolean` matches its use in `until`/`when`.
+**Type consistency:** `reviewSchema: ZodType` in `defineFactoryWorkflow`; `isCleanVerdict(review: unknown): boolean` at both call sites; the integration test's cast matches `WorkflowResult.artifacts` being `Record<string, unknown>`.
 
-**Review Focus coverage:** raw JSON + prose → Task 1 test expectations; ambiguity and mixed fences → Task 1 tests; fence variants/CRLF/indent → Step 3 regex + tests; schema-less pass-through → Task 1 test; findings default → Task 2 test; fix-prompt serialization → Task 3 Step 3; malformed review fails → Task 3 Step 1.
+**Review Focus coverage:** quoted block → Task 3 regression test; raw JSON + fence, two fences, fence-in-string → Task 1 tests; fence variants/CRLF/whitespace → Task 1 tests; schema-less pass-through → Task 1 test; findings default → Task 2 test; fix-prompt serialization → Task 3 Step 3; malformed review rejects → Task 3 Step 1; loop exhaustion → Task 3 Step 5 docs.
