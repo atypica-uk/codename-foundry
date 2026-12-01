@@ -34,7 +34,7 @@ function fakeClient() {
     model: {
       list: async (input: unknown, requestOptions?: unknown) => {
         modelCalls.push({ input, requestOptions });
-        return { data: [{ providerID: "p", modelID: "m" }] };
+        return { data: [{ id: "mdl_x", name: "Model X", providerID: "p", modelID: "m" }] };
       },
     },
     event: {
@@ -49,33 +49,51 @@ function fakeClient() {
 }
 
 function fakeEmbedded() {
+  const seen: Array<{ method: string; input?: unknown }> = [];
   const modelCalls: Array<{ input: unknown; requestOptions: unknown }> = [];
-  const removeCalls: unknown[] = [];
   const embedded: EmbeddedLike = {
     sessions: {
-      create: async () => ({ id: "ses_x" }),
-      prompt: async () => {},
-      switchAgent: async () => {},
-      switchModel: async () => {},
-      wait: async () => {},
+      create: async (input) => {
+        seen.push({ method: "create", input });
+        return { id: "ses_x" };
+      },
+      prompt: async (input) => {
+        seen.push({ method: "prompt", input });
+      },
+      switchAgent: async (input) => {
+        seen.push({ method: "switchAgent", input });
+      },
+      switchModel: async (input) => {
+        seen.push({ method: "switchModel", input });
+      },
+      wait: async (input) => {
+        seen.push({ method: "wait", input });
+      },
       remove: async (input) => {
-        removeCalls.push(input);
+        seen.push({ method: "remove", input });
       },
     },
     events: {
-      subscribe: () => ({
-        async *[Symbol.asyncIterator]() {},
-      }),
+      subscribe: (input) => {
+        seen.push({ method: "subscribe", input });
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "session.text.delta", data: { sessionID: "ses_x", delta: "hi" } };
+          },
+        };
+      },
     },
     model: {
       list: async (input, requestOptions) => {
         modelCalls.push({ input, requestOptions });
-        return { data: [{ providerID: "p", modelID: "m" }] };
+        return { data: [{ id: "mdl_x", name: "Model X", providerID: "p", modelID: "m" }] };
       },
     },
-    close: async () => {},
+    close: async () => {
+      seen.push({ method: "close" });
+    },
   };
-  return { embedded, modelCalls, removeCalls };
+  return { embedded, seen, modelCalls };
 }
 
 describe("adaptClientToHost", () => {
@@ -138,8 +156,37 @@ describe("adaptClientToHost", () => {
 });
 
 describe("adaptEmbeddedToHost", () => {
+  it("forwards each session call, events, and close to the embedded host", async () => {
+    const { embedded, seen } = fakeEmbedded();
+    const host = adaptEmbeddedToHost(embedded);
+
+    const session = await host.sessions.create({ location: { directory: "/tmp" } });
+    expect(session.id).toBe("ses_x");
+    await host.sessions.prompt({ sessionID: session.id, text: "hi" });
+    await host.sessions.switchAgent({ sessionID: session.id, agent: "a" });
+    await host.sessions.switchModel({ sessionID: session.id, model: { providerID: "p", id: "m" } });
+    await host.sessions.wait({ sessionID: session.id });
+    await host.sessions.remove?.({ sessionID: session.id });
+    const controller = new AbortController();
+    for await (const event of host.events.subscribe({ signal: controller.signal })) {
+      expect(event.type).toBe("session.text.delta");
+    }
+    await host.close();
+
+    expect(seen).toEqual([
+      { method: "create", input: { location: { directory: "/tmp" } } },
+      { method: "prompt", input: { sessionID: "ses_x", text: "hi" } },
+      { method: "switchAgent", input: { sessionID: "ses_x", agent: "a" } },
+      { method: "switchModel", input: { sessionID: "ses_x", model: { providerID: "p", id: "m" } } },
+      { method: "wait", input: { sessionID: "ses_x" } },
+      { method: "remove", input: { sessionID: "ses_x" } },
+      { method: "subscribe", input: { signal: controller.signal } },
+      { method: "close" },
+    ]);
+  });
+
   it("maps model listing and passes session removal through", async () => {
-    const { embedded, modelCalls, removeCalls } = fakeEmbedded();
+    const { embedded, modelCalls, seen } = fakeEmbedded();
     const host = adaptEmbeddedToHost(embedded);
     const controller = new AbortController();
 
@@ -156,6 +203,25 @@ describe("adaptEmbeddedToHost", () => {
         requestOptions: { signal: controller.signal },
       },
     ]);
-    expect(removeCalls).toEqual([{ sessionID: "ses_x" }]);
+    expect(seen).toEqual([{ method: "remove", input: { sessionID: "ses_x" } }]);
+  });
+
+  it("passes no request options to model listing without a signal", async () => {
+    const { embedded, modelCalls } = fakeEmbedded();
+    const host = adaptEmbeddedToHost(embedded);
+
+    await host.models?.list({ location: { directory: "/tmp" } });
+
+    expect(modelCalls).toEqual([
+      { input: { location: { directory: "/tmp" } }, requestOptions: undefined },
+    ]);
+  });
+
+  it("omits session removal when the embedded host has none", () => {
+    const { embedded } = fakeEmbedded();
+    delete embedded.sessions.remove;
+    const host = adaptEmbeddedToHost(embedded);
+
+    expect(host.sessions.remove).toBeUndefined();
   });
 });

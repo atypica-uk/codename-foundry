@@ -118,7 +118,6 @@ export function adaptClientToHost(client: ClientLike): Host {
 
 /** Adapts the embedded OpenCode interface to the internal `Host`. */
 export function adaptEmbeddedToHost(embedded: EmbeddedLike): Host {
-  const remove = embedded.sessions.remove;
   return {
     sessions: {
       create: (input) => embedded.sessions.create(input),
@@ -126,7 +125,9 @@ export function adaptEmbeddedToHost(embedded: EmbeddedLike): Host {
       switchAgent: (input) => embedded.sessions.switchAgent(input),
       switchModel: (input) => embedded.sessions.switchModel(input),
       wait: (input) => embedded.sessions.wait(input),
-      ...(remove ? { remove: (input: { sessionID: string }) => remove(input) } : {}),
+      ...(embedded.sessions.remove
+        ? { remove: (input: { sessionID: string }) => embedded.sessions.remove!(input) }
+        : {}),
     },
     models: {
       list: async (input) => {
