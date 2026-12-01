@@ -238,10 +238,11 @@ The check is skipped, without caching, when:
   asynchronous models.dev refresh completes, so empty means "unknown", not
   "everything is missing".
 
-Because an empty list is treated as unknown, a partial cold list can still hide
-a typo until the refresh finishes; the run may then fail later with a classified
-error instead of before `run.started`. `validateModels: false` is the escape
-hatch.
+A non-empty list is authoritative even while cold: a partial list from a host
+whose models.dev refresh is still running can falsely report configured models
+as missing before that refresh finishes, failing the run before `run.started`.
+Only an entirely empty list is treated as unknown. `validateModels: false` is
+the escape hatch.
 
 The list call receives the run's signal, so aborting the run aborts the check.
 The check has no internal timeout: without a signal, a hung list call blocks the
@@ -274,10 +275,9 @@ All failures across the foundation normalize to a single `FoundryError` with a
 
 `retryable` is `true` exactly for kind `retryable` unless set explicitly, and
 setting `retryable: true` without a kind implies kind `retryable`. A classified
-run failure uses code `MODEL_UNAVAILABLE` when its kind is `model_unavailable`
-and `RUN_FAILED` otherwise. Among preflight failures, only the first-run model
-check uses `MODEL_UNAVAILABLE`; boot, unknown-agent, and generic preparation
-failures keep `RUNTIME_BOOT_FAILED`, `UNKNOWN_AGENT`, and `RUN_FAILED`
+failure — including a preparation failure — uses code `MODEL_UNAVAILABLE` when
+its kind is `model_unavailable` and `RUN_FAILED` otherwise. Boot and
+unknown-agent failures keep `RUNTIME_BOOT_FAILED` and `UNKNOWN_AGENT`,
 respectively. `WorkflowError` and the orchestration step wrapper preserve `kind`
 and `retryable`.
 

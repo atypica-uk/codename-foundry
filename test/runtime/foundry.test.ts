@@ -35,6 +35,7 @@ interface FakeBehavior {
   promptError?: unknown;
   removeError?: unknown;
   onPrompt?: () => void;
+  onSwitchModel?: () => void;
 }
 
 interface FakeHostOptions {
@@ -64,6 +65,7 @@ function fakeHost(override: FakeHostOptions = {}) {
   const modelList = override.models ?? defaultModels;
   const created: string[] = [];
   const removed: string[] = [];
+  const modelInputs: Array<{ location: { directory: string }; signal?: AbortSignal }> = [];
   let currentSession = sessionID;
   let streamEnded: Promise<void> = Promise.resolve();
 
@@ -98,6 +100,7 @@ function fakeHost(override: FakeHostOptions = {}) {
         currentSession = input.sessionID;
         const behavior = behaviorOf(currentSession);
         if (behavior.switchModelError !== undefined) throw behavior.switchModelError;
+        behavior.onSwitchModel?.();
       },
       wait: async () => {
         calls.push("wait");
@@ -114,8 +117,9 @@ function fakeHost(override: FakeHostOptions = {}) {
       },
     },
     models: {
-      list: async () => {
+      list: async (input: { location: { directory: string }; signal?: AbortSignal }) => {
         calls.push("models");
+        modelInputs.push(input);
         if (modelList instanceof Error) throw modelList;
         return modelList;
       },
@@ -149,7 +153,7 @@ function fakeHost(override: FakeHostOptions = {}) {
     async close() {},
   };
 
-  return { host, calls, created, removed };
+  return { host, calls, created, removed, modelInputs };
 }
 
 async function makeFoundry(host: unknown, config: Partial<FoundryConfig> = {}) {
@@ -757,6 +761,57 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(modelCalls(calls)).toBe(1);
     });
 
+    it("caches per directory rather than globally", async () => {
+      const { host, calls } = fakeHost();
+      const foundry = await makeFoundry(host);
+
+      await foundry.run("architect", { prompt: "x", directory: "/tmp/foundry-a" });
+      await foundry.run("architect", { prompt: "x", directory: "/tmp/foundry-b" });
+
+      expect(modelCalls(calls)).toBe(2);
+    });
+
+    it("forwards the run signal to models.list", async () => {
+      const { host, modelInputs } = fakeHost();
+      const foundry = await makeFoundry(host);
+      const controller = new AbortController();
+
+      await foundry.run("architect", { prompt: "x", signal: controller.signal });
+
+      expect(modelInputs).toHaveLength(1);
+      expect(modelInputs[0]?.signal).toBe(controller.signal);
+    });
+
+    it("completes when the host does not expose models.list", async () => {
+      const { host, calls } = fakeHost();
+      const foundry = await makeFoundry({ ...host, models: undefined });
+
+      const result = await foundry.run("architect", { prompt: "x" });
+
+      expect(result.status).toBe("completed");
+      expect(calls).not.toContain("models");
+    });
+
+    it("fails with INVALID_DESCRIPTOR when a policy resolves to no models", async () => {
+      const emptyPolicy = {
+        tiers: { fast: [], balanced: [], powerful: [] },
+        defaultTier: "balanced" as const,
+      };
+      const { host, calls } = fakeHost();
+      const foundry = await createFoundry(
+        { modelPolicy: emptyPolicy as never, agents },
+        { __host: host } as never,
+      );
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+      const terminal = events[0];
+      if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+      expect(terminal.error.code).toBe("INVALID_DESCRIPTOR");
+      expect(calls).not.toContain("models");
+    });
+
     it("proceeds without caching when the list is empty", async () => {
       const { host, calls } = fakeHost({ models: [] });
       const foundry = await makeFoundry(host);
@@ -1055,6 +1110,30 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(failed.error.details).toEqual({ attempts: 1, models: [first] });
     });
 
+    it("does not fall back for a caller-supplied session when the model is unavailable", async () => {
+      const { host, created, removed, calls } = fakeHost({
+        sessionID: "ses_existing",
+        behaviors: {
+          ses_existing: { script: [{ event: failureEvent("ses_existing", unavailableError) }] },
+        },
+      });
+      const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+      const events = await collect(
+        foundry.stream("architect", { prompt: "x", sessionID: "ses_existing" }),
+      );
+
+      expect(created).toEqual([]);
+      expect(removed).toEqual([]);
+      expect(calls.filter((call) => call === "prompt")).toHaveLength(1);
+      expect(retryEvents(events)).toHaveLength(0);
+
+      const error = failedTerminal(events);
+      expect(error.code).toBe("MODEL_UNAVAILABLE");
+      expect(error.kind).toBe("model_unavailable");
+      expect(error.details).toEqual({ attempts: 1, models: [first] });
+    });
+
     it("does not fall back when a caller session cannot switch models", async () => {
       const { host, created, removed, calls } = fakeHost({
         sessionID: "ses_existing",
@@ -1230,6 +1309,51 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(error.code).toBe("RUN_FAILED");
       expect(error.kind).toBe("environment");
       expect(error.details).toEqual({ attempts: 1, models: [first] });
+    });
+
+    it("does not retry a retryable prepare failure", async () => {
+      const { host, created, removed, calls } = fakeHost({
+        createIDs: ["ses_1"],
+        behaviors: {
+          ses_1: { switchModelError: { status: 503, message: "gateway" } },
+        },
+      });
+      const foundry = await makeFoundry(host, { retry });
+
+      const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+      expect(created).toEqual(["ses_1"]);
+      expect(removed).toEqual(["ses_1"]);
+      expect(calls.filter((call) => call === "prompt")).toHaveLength(0);
+      expect(retryEvents(events)).toHaveLength(0);
+      expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+      const error = failedTerminal(events);
+      expect(error.code).toBe("RUN_FAILED");
+      expect(error.kind).toBe("retryable");
+      expect(error.details).toEqual({ attempts: 1, models: [first] });
+    });
+
+    it("aborts after preparation without prompting when the signal fires before run.started", async () => {
+      const controller = new AbortController();
+      const { host, created, removed, calls } = fakeHost({
+        behaviors: {
+          ses_1: { onSwitchModel: () => controller.abort() },
+        },
+      });
+      const foundry = await makeFoundry(host);
+
+      const events = await collect(
+        foundry.stream("architect", { prompt: "x", signal: controller.signal }),
+      );
+
+      expect(created).toEqual(["ses_1"]);
+      expect(removed).toEqual(["ses_1"]);
+      expect(calls).not.toContain("prompt");
+      expect(calls).not.toContain("subscribe");
+      expect(events.map((event) => event.type)).toEqual(["run.completed"]);
+      const terminal = events[0];
+      if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+      expect(terminal.result.status).toBe("aborted");
     });
 
     it("aborts during backoff without announcing a retry", async () => {

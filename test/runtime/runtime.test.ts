@@ -8,6 +8,7 @@ import {
 function fakeClient() {
   const seen: Array<{ method: string; input: unknown }> = [];
   const modelCalls: Array<{ input: unknown; requestOptions: unknown }> = [];
+  const modelArgCounts: number[] = [];
   const removeCalls: Array<{ input: unknown; requestOptions: unknown }> = [];
   const client = {
     session: {
@@ -32,8 +33,10 @@ function fakeClient() {
       },
     },
     model: {
-      list: async (input: unknown, requestOptions?: unknown) => {
+      list: async (...args: unknown[]) => {
+        const [input, requestOptions] = args;
         modelCalls.push({ input, requestOptions });
+        modelArgCounts.push(args.length);
         return { data: [{ id: "mdl_x", name: "Model X", providerID: "p", modelID: "m" }] };
       },
     },
@@ -45,7 +48,7 @@ function fakeClient() {
       }),
     },
   };
-  return { client, seen, modelCalls, removeCalls };
+  return { client, seen, modelCalls, modelArgCounts, removeCalls };
 }
 
 function fakeEmbedded() {
@@ -136,6 +139,18 @@ describe("adaptClientToHost", () => {
         requestOptions: { signal: controller.signal },
       },
     ]);
+  });
+
+  it("passes no request options to model listing without a signal", async () => {
+    const { client, modelCalls, modelArgCounts } = fakeClient();
+    const host = adaptClientToHost(client as never);
+
+    await host.models?.list({ location: { directory: "/tmp" } });
+
+    expect(modelCalls).toEqual([
+      { input: { location: { directory: "/tmp" } }, requestOptions: undefined },
+    ]);
+    expect(modelArgCounts).toEqual([1]);
   });
 
   it("maps client.event.subscribe onto Host.events.subscribe", async () => {

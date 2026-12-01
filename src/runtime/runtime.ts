@@ -99,10 +99,9 @@ export function adaptClientToHost(client: ClientLike): Host {
     },
     models: {
       list: async (input) => {
-        const result = await client.model.list(
-          { location: input.location },
-          input.signal ? { signal: input.signal } : undefined,
-        );
+        const result = input.signal
+          ? await client.model.list({ location: input.location }, { signal: input.signal })
+          : await client.model.list({ location: input.location });
         return result.data.map((model) => ({
           providerID: model.providerID,
           modelID: model.modelID,

@@ -270,9 +270,11 @@ Defaults: `attempts: 3` (including the first), `baseDelayMs: 250`,
   and then fails after the 250 ms legacy window** is reported completed. Real
   OpenCode emits `execution.started` before text; custom hosts that do not
   should emit an execution event before streaming.
-- **Cold-start model lists are empty**, so an empty list is treated as unknown.
-  A partial list could still hide a typo until the refresh completes;
-  `validateModels: false` is the escape hatch.
+- **Cold-start model lists can be partial**, and a non-empty list is
+  authoritative: it can falsely report configured models as missing before the
+  models.dev refresh completes, failing the run before `run.started`. Only an
+  entirely empty list is treated as unknown; `validateModels: false` is the
+  escape hatch.
 - **First-run check is bounded by the caller's signal but has no internal
   timeout.** Without a signal, a hung list call blocks the first run until it
   returns; the guide tells interactive callers to pass one. An internal timeout

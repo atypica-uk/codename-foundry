@@ -432,6 +432,16 @@ export async function createFoundry(
     const descriptor = resolveDescriptor(ref);
     const runID = newID("run");
     const models = resolveModels(descriptor.model, plan.policy);
+    if (models.length === 0) {
+      yield {
+        type: "run.failed",
+        error: new FoundryError({
+          code: "INVALID_DESCRIPTOR",
+          message: `Agent "${descriptor.id}" resolved to no models`,
+        }),
+      };
+      return;
+    }
     const directory = input.directory ?? process.cwd();
 
     let runtime: Host;
@@ -488,6 +498,17 @@ export async function createFoundry(
         }
 
         const sessionID = prepared.sessionID;
+        if (input.signal?.aborted) {
+          await removeSession(runtime, prepared.created ? sessionID : undefined);
+          const result: RunResult = {
+            runID,
+            sessionID,
+            output: "",
+            status: "aborted",
+          };
+          yield { type: "run.completed", result };
+          return;
+        }
         if (!started) {
           started = true;
           yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
