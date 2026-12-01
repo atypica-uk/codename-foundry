@@ -8,18 +8,19 @@ export interface RetryConfig {
 }
 
 /** The default retry policy. */
-export const DEFAULT_RETRY: RetryConfig = Object.freeze({
+export const DEFAULT_RETRY: Readonly<RetryConfig> = Object.freeze({
   attempts: 3,
   baseDelayMs: 250,
   maxDelayMs: 5000,
 });
 
 const MODEL_PHRASE =
-  /\b(?:model|provider)\b[\s\S]{0,64}?\b(?:not\s+found|unknown|unavailable|does\s+not\s+exist|no\s+such)\b/i;
+  /\bmodel\b[\s\S]{0,64}?\b(?:not\s+found|unknown|unavailable|does\s+not\s+exist|no\s+such)\b/i;
 const MODEL_PHRASE_REVERSED =
-  /\b(?:not\s+found|unknown|unavailable|does\s+not\s+exist|no\s+such)\b[\s\S]{0,64}?\b(?:model|provider)\b/i;
+  /\b(?:unknown|no\s+such|missing)\b[\s\S]{0,64}?\bmodel\b/i;
+const NO_ROUTE_MODEL = /\bno\s+route\b[\s\S]{0,64}?\bmodel\b/i;
 const TRANSIENT_PHRASE =
-  /\b(?:timeout|timed\s+out|rate[\s_-]?limit|fetch\s+failed|socket\s+hang\s+up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EAI_AGAIN|UND_ERR_[A-Z_]+)\b/i;
+  /\b(?:timeout|timed\s+out|rate[\s_-]?limit|retry\s+later|fetch\s+failed|socket\s+hang\s+up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EAI_AGAIN|UND_ERR_[A-Z_]+)\b/i;
 const STATUS_IN_TEXT = /\b([45]\d{2})\b/;
 const RETRYABLE_STATUSES = new Set([408, 425, 429]);
 const ENVIRONMENT_STATUSES = new Set([401, 403]);
@@ -160,7 +161,10 @@ function kindOf(value: unknown): FoundryErrorKind {
   }
 
   const modelPhrase = texts.some(
-    (text) => MODEL_PHRASE.test(text) || MODEL_PHRASE_REVERSED.test(text),
+    (text) =>
+      MODEL_PHRASE.test(text) ||
+      MODEL_PHRASE_REVERSED.test(text) ||
+      NO_ROUTE_MODEL.test(text),
   );
   if (modelPhrase) return "model_unavailable";
 

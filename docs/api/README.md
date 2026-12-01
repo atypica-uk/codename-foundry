@@ -18,6 +18,7 @@
 - [FoundryErrorOptions](interfaces/FoundryErrorOptions.md)
 - [LoopDescriptor](interfaces/LoopDescriptor.md)
 - [ParallelDescriptor](interfaces/ParallelDescriptor.md)
+- [RetryConfig](interfaces/RetryConfig.md)
 - [RunInput](interfaces/RunInput.md)
 - [RunResult](interfaces/RunResult.md)
 - [RunUsage](interfaces/RunUsage.md)
@@ -36,6 +37,7 @@
 - [AgentsConfig](type-aliases/AgentsConfig.md)
 - [ConcreteModel](type-aliases/ConcreteModel.md)
 - [FoundryErrorCode](type-aliases/FoundryErrorCode.md)
+- [FoundryErrorKind](type-aliases/FoundryErrorKind.md)
 - [FoundryEvent](type-aliases/FoundryEvent.md)
 - [Json](type-aliases/Json.md)
 - [JSONSchema](type-aliases/JSONSchema.md)
@@ -51,10 +53,12 @@
 
 ## Variables
 
+- [DEFAULT\_RETRY](variables/DEFAULT_RETRY.md)
 - [VERSION](variables/VERSION.md)
 
 ## Functions
 
+- [classifyRunError](functions/classifyRunError.md)
 - [createFoundry](functions/createFoundry.md)
 - [defineAgent](functions/defineAgent.md)
 - [defineConfig](functions/defineConfig.md)
@@ -64,5 +68,7 @@
 - [isFoundryError](functions/isFoundryError.md)
 - [loadAgents](functions/loadAgents.md)
 - [resolveModel](functions/resolveModel.md)
+- [resolveRetryConfig](functions/resolveRetryConfig.md)
+- [retryDelayMs](functions/retryDelayMs.md)
 - [runWorkflow](functions/runWorkflow.md)
 - [streamWorkflow](functions/streamWorkflow.md)

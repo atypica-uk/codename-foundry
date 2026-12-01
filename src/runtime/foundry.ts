@@ -125,6 +125,7 @@ export async function createFoundry(
     let pendingRead: Promise<IteratorResult<RawEvent>> | undefined;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let deadline: Promise<StreamOutcome> | undefined;
+    let deadlineStage: DeadlineStage | undefined;
     let detachAbort: (() => void) | undefined;
 
     const clearDeadline = () => {
@@ -133,10 +134,12 @@ export async function createFoundry(
         deadlineTimer = undefined;
       }
       deadline = undefined;
+      deadlineStage = undefined;
     };
 
     const installDeadline = (ms: number, stage: DeadlineStage) => {
       clearDeadline();
+      deadlineStage = stage;
       deadline = new Promise<StreamOutcome>((resolve) => {
         deadlineTimer = setTimeout(() => resolve({ kind: "deadline", stage }), ms);
       });
@@ -157,6 +160,18 @@ export async function createFoundry(
 
     try {
       const iterator = runtime.events.subscribe({ signal: controller.signal })[Symbol.asyncIterator]();
+      const translate = createEventTranslator();
+
+      const startRead = (): Promise<StreamOutcome> => {
+        const read = iterator.next();
+        pendingRead = read;
+        return read.then(
+          (result): StreamOutcome => ({ kind: "event", result }),
+          (error): StreamOutcome => ({ kind: "readError", error }),
+        );
+      };
+
+      let pending = startRead();
 
       await runtime.sessions.prompt({
         sessionID,
@@ -164,7 +179,6 @@ export async function createFoundry(
         files: input.files,
       });
 
-      const translate = createEventTranslator();
       const waitResolved = runtime.sessions.wait({ sessionID }).then(
         (): StreamOutcome => ({ kind: "wait" }),
         (): StreamOutcome => ({ kind: "wait" }),
@@ -175,15 +189,6 @@ export async function createFoundry(
       let interrupted = false;
       let lastEventAt: number | undefined;
       let outcome: "completed" | "aborted" | "failed" | undefined;
-
-      const startRead = (): Promise<StreamOutcome> => {
-        const read = iterator.next();
-        pendingRead = read;
-        return read.then(
-          (result): StreamOutcome => ({ kind: "event", result }),
-          (error): StreamOutcome => ({ kind: "readError", error }),
-        );
-      };
 
       const decideEnd = (): "completed" | "aborted" | "failed" => {
         if ((input.signal?.aborted ?? false) || interrupted) return "aborted";
@@ -196,8 +201,6 @@ export async function createFoundry(
         }
         return "completed";
       };
-
-      let pending = startRead();
 
       for (;;) {
         const racers: Array<Promise<StreamOutcome>> = [pending];
@@ -247,6 +250,7 @@ export async function createFoundry(
         if (typeof eventSession === "string" && eventSession !== sessionID) continue;
 
         lastEventAt = Date.now();
+        if (deadlineStage === "final") installDeadline(FINAL_DEADLINE_MS, "final");
 
         if (raw.type.startsWith("session.execution.")) {
           executionSeen = true;
@@ -260,7 +264,11 @@ export async function createFoundry(
             break;
           }
           if (raw.type === "session.execution.failed") {
-            failure = classifyRunError(raw.data?.error);
+            const error = raw.data?.error;
+            failure =
+              error === undefined
+                ? new FoundryError({ code: "RUN_FAILED", message: "Execution failed" })
+                : classifyRunError(error);
             outcome = "failed";
             break;
           }

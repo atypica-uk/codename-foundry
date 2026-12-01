@@ -28,6 +28,12 @@ Options for constructing a `FoundryError`.
 
 ***
 
+### kind?
+
+> `optional` **kind**: [`FoundryErrorKind`](../type-aliases/FoundryErrorKind.md)
+
+***
+
 ### message
 
 > **message**: `string`
