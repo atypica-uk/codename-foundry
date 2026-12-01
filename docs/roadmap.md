@@ -66,7 +66,7 @@ L ≈ needs its own spec first.
 
 ## Done
 
-- H3: Error classes, retry, model fallback and startup model check.
+- H3: Error classes, retry, model fallback and startup model check (#41, #42, #43).
 - H2: Structured, fail-closed review verdicts (#39).
 - H1: Fail-closed review gate on the final `STATUS:` line (#37; #28 lesson 3).
 - Docs: TypeDoc, guides, README, CONTRIBUTING (#32, #33, #34, #35).
