@@ -81,7 +81,6 @@ are never reused once retired.
 
 | ID | Item | Source |
 |----|------|--------|
-| H6 | Client runtime mode (currently throws `RUNTIME_BOOT_FAILED`) — prerequisite for isolation | core design §3 non-goals, core plan |
 | H7 | Isolated executor mode: credential-free container, tool-call guards, model proxy, per-turn capabilities | #28 (1, 8) |
 | H8 | Harness-run command gate (tests/lint) + verify/refute step types | #28 (4) |
 | H9 | Repo-state artifacts (diff / commit / tree hash) | #28 (5) |
@@ -123,12 +122,12 @@ are never reused once retired.
 
 Approach B spends a small amount on hardening immediately, because the current
 fail-open review gate and allow-all default are real defects users can hit
-today, then starts the two large workstreams — isolation (H6 → H7) and the agent
-library increment (F1) — once the cheap items are off the board. H7 is
-sequenced after H6 because isolated mode reuses the client path; F1 is allowed
-to overlap with H6/H7 because it touches different layers. Budgets/telemetry
-(H10) deliberately follow repo-state artifacts (H9), since telemetry wants the
-new event shapes.
+today, then starts the two large workstreams — isolation (H7) and the agent
+library increment (F1) — once the cheap items are off the board. H7 needs no
+prerequisite: client runtime mode and its adapter already shipped in #3, so
+isolated mode can reuse that path directly. F1 is allowed to overlap with H7
+because it touches different layers. Budgets/telemetry (H10) deliberately
+follow repo-state artifacts (H9), since telemetry wants the new event shapes.
 
 Everything in `Later` is parked until the `Next` hardening is done; none of it
 is a release blocker.

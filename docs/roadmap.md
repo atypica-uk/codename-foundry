@@ -19,8 +19,8 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H1 | Factory clean check matches only the final `STATUS:` line | #28 (lesson 3, quick fix); `examples/factory.ts:48` | — | S |
-| H2 | Structured, fail-closed verdict artifact (Zod) plus fenced-JSON extraction; migrate factory/reviewer off text matching | #28 (lesson 3); `docs/superpowers/specs/2026-11-29-foundry-control-flow-design.md` §8; `docs/superpowers/specs/2026-11-29-foundry-orchestration-design.md` §8; `docs/superpowers/specs/2026-11-29-foundry-agent-library-design.md` §8 | H1 | M |
+| H1 | Factory clean check matches only the final `STATUS:` line | #28 (lesson 3, quick fix); [examples/factory.ts:48](../examples/factory.ts#L48) | — | S |
+| H2 | Structured, fail-closed verdict artifact (Zod) plus fenced-JSON extraction; migrate factory/reviewer off text matching | #28 (lesson 3); [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions); [orchestration design §8](superpowers/specs/2026-11-29-foundry-orchestration-design.md#8-open-questions--known-limitations); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | H1 | M |
 | H3 | Error classes, retry with backoff, ordered model fallback per tier, startup model check | #28 (lesson 2) | — | M |
 | H4 | Safe defaults outside `embedded` (deny or ask) with the trade-off documented loudly | #28 (Before going public) | — | S |
 | H5 | `SECURITY.md` plus a threat model per executor mode | #28 (Before going public) | H4 | S |
@@ -29,34 +29,33 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H6 | Client runtime mode (currently throws `RUNTIME_BOOT_FAILED`) | `docs/superpowers/specs/2026-11-28-foundry-core-design.md` §4.4; `docs/superpowers/plans/2026-11-28-foundry-core.md` (client-mode note) | — | M |
-| H7 | Isolated executor mode: credential-free container, tool-call guards, model proxy, per-turn capabilities | #28 (lessons 1 and 8) | H6 | L |
+| H7 | Isolated executor mode: credential-free container, tool-call guards, model proxy, per-turn capabilities | #28 (lessons 1 and 8) | — | L |
 | H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | H2 | L |
 | H9 | Repo-state artifacts: diff, commit or tree hash alongside text | #28 (lesson 5) | — | M |
 | H10 | Budgets on steps and workflows; per-run usage record | #28 (lessons 6 and 7) | H9 | M |
-| F1 | Product and Security agents | `docs/superpowers/specs/2026-11-29-foundry-agent-library-design.md` §8 | H2 | M |
+| F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | H2 | M |
 
 ## Later
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F2 | `foundry.config.ts` project config | `docs/superpowers/specs/2026-11-29-foundry-agent-library-design.md` §8 | — | S |
-| F3 | Agents-as-tools and dynamic delegation | `docs/superpowers/specs/2026-11-29-foundry-orchestration-design.md` §9; `docs/superpowers/specs/2026-11-29-foundry-agent-library-design.md` §8 | F1 | L |
-| F4 | Human-in-the-loop checkpoints | `docs/superpowers/specs/2026-11-29-foundry-orchestration-design.md` §9 | H7 | L |
-| F5 | Run persistence, resumability and a workflow registry | `docs/superpowers/specs/2026-11-29-foundry-orchestration-design.md` §9; `docs/superpowers/specs/2026-11-28-foundry-core-design.md` §11 | — | L |
-| F6 | Workflow-level retry and continue-on-error policies | `docs/superpowers/specs/2026-11-29-foundry-orchestration-design.md` §9 | H3 | M |
-| F7 | Declarative workflow authoring | `docs/superpowers/specs/2026-11-29-foundry-orchestration-design.md` §9 | — | L |
-| F8 | Pluggable artifact stores | `docs/superpowers/specs/2026-11-29-foundry-orchestration-design.md` §9 | H9 | M |
-| S1 | Evals | `docs/superpowers/specs/2026-11-28-foundry-core-design.md` §11 | F1 | L |
-| S2 | CLI and bin (interfaces layer) | `docs/superpowers/specs/2026-11-29-foundry-progress-output-design.md` §2; `docs/superpowers/specs/2026-11-28-foundry-core-design.md` §11 | F2 | L |
-| S3 | Docs site phase 2: hosted, search, versioning | `docs/superpowers/specs/2026-11-29-foundry-docs-design.md` §2 | — | M |
-| S4 | Nested loops (currently rejected by validation) | `docs/superpowers/specs/2026-11-29-foundry-control-flow-design.md` §8 | — | M |
-| S5 | Docs link-exists check folded into `docs:check` | `docs/superpowers/specs/2026-11-29-foundry-docs-design.md` §6 | — | S |
-| F9 | Agent-library defaults: reviewer tier and engineer verification instructions | `docs/superpowers/specs/2026-11-29-foundry-agent-library-design.md` §8 | — | S |
+| F2 | `foundry.config.ts` project config | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
+| F3 | Agents-as-tools and dynamic delegation | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | F1 | L |
+| F4 | Human-in-the-loop checkpoints | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H7 | L |
+| F5 | Run persistence, resumability and a workflow registry | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | — | L |
+| F6 | Workflow-level retry and continue-on-error policies | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H3 | M |
+| F7 | Declarative workflow authoring | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
+| F8 | Pluggable artifact stores | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H9 | M |
+| S1 | Evals | [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F1 | L |
+| S2 | CLI and bin (interfaces layer) | [progress-output design §2](superpowers/specs/2026-11-29-foundry-progress-output-design.md#2-scope); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F2 | L |
+| S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
+| S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
+| S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
+| F9 | Agent-library defaults: reviewer tier and engineer verification instructions | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
 
 ## Before going public
 
-- [ ] npm scope and package name confirmed or renamed (core design §10)
+- [ ] npm scope and package name confirmed or renamed ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
 - [ ] Safe defaults shipped (H4)
 - [ ] `SECURITY.md` and threat model in place (H5)
 - [ ] Personal environment details removed from examples and guides (#28)
@@ -65,7 +64,7 @@ L ≈ needs its own spec first.
 ## Open decisions
 
 - Package name and scope (blocks publish only).
-- Deterministic test model for runtime integration tests (core design §10).
+- Deterministic test model for runtime integration tests ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions)).
 - Whether nested loops justify their complexity (S4).
 
 ## Done
@@ -75,4 +74,6 @@ L ≈ needs its own spec first.
 - Progress output (#23, #24).
 - Control flow: `when`, `loop`/`until` (#19, #20, #21, #22).
 - Agent library: architect, engineer, reviewer (#14, #15, #17, #18).
-- Orchestration and artifacts (#1–#13).
+- Orchestration and artifacts (#4–#13).
+- Client runtime mode and adapter (#3).
+- Core foundation and integration tests (#1, #2).
