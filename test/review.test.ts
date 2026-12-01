@@ -37,4 +37,18 @@ describe("isCleanReview", () => {
   it("ignores markers embedded in prose on the final line", () => {
     expect(isCleanReview("The prompt says STATUS: CLEAN or STATUS: CHANGES_REQUESTED here.")).toBe(false);
   });
+
+  it("accepts one layer of common decoration around an exact verdict", () => {
+    expect(isCleanReview("**STATUS: CLEAN**")).toBe(true);
+    expect(isCleanReview("`STATUS: CLEAN`")).toBe(true);
+    expect(isCleanReview('"STATUS: CLEAN"')).toBe(true);
+    expect(isCleanReview("STATUS: CLEAN.")).toBe(true);
+    expect(isCleanReview("STATUS: CLEAN\r\n")).toBe(true);
+  });
+
+  it("fails closed for whitespace-only reviews and non-string values", () => {
+    expect(isCleanReview("   \n\n")).toBe(false);
+    expect(isCleanReview({})).toBe(false);
+    expect(isCleanReview(0)).toBe(false);
+  });
 });

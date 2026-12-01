@@ -15,11 +15,13 @@ layers, not a separate package.
 | Reviewer | [`agents/reviewer.md`](../../agents/reviewer.md) | `read`, `grep`, `glob` | Reviews the implementation and reports issues. |
 
 Only the Engineer has write tools; the Architect and Reviewer are read-only. The
-Reviewer is instructed to end its reply with a final line exactly
+Reviewer is instructed to end its reply with a final line carrying only
 `STATUS: CLEAN` or `STATUS: CHANGES_REQUESTED` — a simple text gate the workflow
 reads to decide whether another fix iteration is needed. Only the final line
-counts: the workflow fails closed, so a marker quoted in prose or an echoed
-instruction is treated as blocking.
+counts, and the workflow fails closed: a marker quoted in prose or an echoed
+instruction is treated as blocking. Case, surrounding whitespace, one layer of
+markdown/quote decoration and a trailing full stop are tolerated; any other text
+on the line is not.
 
 ## Running the factory
 
