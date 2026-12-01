@@ -13,9 +13,9 @@ export function generateOpenCodeConfig(
   resolved: ResolvedIsolatedConfig,
   manifest: AgentManifest,
 ): string {
-  const providers: Record<string, unknown> = {};
+  const providers: Record<string, unknown> = Object.create(null);
   for (const providerID of Object.keys(resolved.routes)) {
-    const models: Record<string, Record<string, never>> = {};
+    const models: Record<string, Record<string, never>> = Object.create(null);
     for (const modelID of manifest.models[providerID] ?? []) models[modelID] = {};
     providers[providerID] = {
       settings: {
@@ -26,7 +26,7 @@ export function generateOpenCodeConfig(
     };
   }
 
-  const agents: Record<string, unknown> = {};
+  const agents: Record<string, unknown> = Object.create(null);
   for (const [id, entry] of Object.entries(manifest.agents)) {
     agents[id] = {
       system: entry.system,
@@ -43,7 +43,6 @@ export function generateOpenCodeConfig(
       agents,
       mcp: {},
       plugins: [GUARD_PLUGIN_PATH],
-      models: { fetch: false },
     },
     null,
     2,

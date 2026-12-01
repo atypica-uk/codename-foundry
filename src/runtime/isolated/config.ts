@@ -32,42 +32,45 @@ export interface ProviderRegistryEntry {
 }
 
 /** The upstream providers the proxy can reach without an explicit override. */
-export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = {
-  openai: {
-    baseURL: "https://api.openai.com/v1",
-    envVar: "OPENAI_API_KEY",
-    auth: { type: "bearer" },
-    modelPaths: ["/chat/completions", "/responses", "/models"],
-  },
-  anthropic: {
-    baseURL: "https://api.anthropic.com/v1",
-    envVar: "ANTHROPIC_API_KEY",
-    auth: {
-      type: "header",
-      header: "x-api-key",
-      headers: { "anthropic-version": "2023-06-01" },
+export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = Object.assign(
+  Object.create(null) as Record<string, ProviderRegistryEntry>,
+  {
+    openai: {
+      baseURL: "https://api.openai.com/v1",
+      envVar: "OPENAI_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/responses", "/models"],
     },
-    modelPaths: ["/messages", "/models"],
-  },
-  openrouter: {
-    baseURL: "https://openrouter.ai/api/v1",
-    envVar: "OPENROUTER_API_KEY",
-    auth: { type: "bearer" },
-    modelPaths: ["/chat/completions", "/models"],
-  },
-  google: {
-    baseURL: "https://generativelanguage.googleapis.com/v1beta",
-    envVar: "GOOGLE_GENERATIVE_AI_API_KEY",
-    auth: { type: "query", parameter: "key" },
-    modelPaths: ["/models/*:generateContent", "/models"],
-  },
-  mistral: {
-    baseURL: "https://api.mistral.ai/v1",
-    envVar: "MISTRAL_API_KEY",
-    auth: { type: "bearer" },
-    modelPaths: ["/chat/completions", "/models"],
-  },
-};
+    anthropic: {
+      baseURL: "https://api.anthropic.com/v1",
+      envVar: "ANTHROPIC_API_KEY",
+      auth: {
+        type: "header",
+        header: "x-api-key",
+        headers: { "anthropic-version": "2023-06-01" },
+      },
+      modelPaths: ["/messages", "/models"],
+    },
+    openrouter: {
+      baseURL: "https://openrouter.ai/api/v1",
+      envVar: "OPENROUTER_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/models"],
+    },
+    google: {
+      baseURL: "https://generativelanguage.googleapis.com/v1beta",
+      envVar: "GOOGLE_GENERATIVE_AI_API_KEY",
+      auth: { type: "query", parameter: "key" },
+      modelPaths: ["/models/*:generateContent", "/models"],
+    },
+    mistral: {
+      baseURL: "https://api.mistral.ai/v1",
+      envVar: "MISTRAL_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/models"],
+    },
+  } satisfies Record<string, ProviderRegistryEntry>,
+);
 
 /** A resolved provider route used by the proxy. */
 export interface ResolvedProviderRoute {
@@ -149,6 +152,9 @@ function assertBaseURL(providerID: string, value: string): string {
       `Provider "${providerID}" base URL contains embedded credentials; use proxy.credentials`,
     );
   }
+  if (url.search !== "" || url.hash !== "") {
+    invalid(`Provider "${providerID}" base URL must not contain a query or fragment`);
+  }
   return value;
 }
 
@@ -186,9 +192,6 @@ function resolveWorkspace(candidate: string): string {
   } catch (error) {
     invalid(`Workspace is not accessible: ${candidate}`, error);
   }
-  if (canonical !== resolved) {
-    invalid(`Workspace must not contain symlinked components: ${candidate}`);
-  }
   if (canonical === path.parse(canonical).root) {
     invalid("Workspace must not be the filesystem root");
   }
@@ -209,21 +212,21 @@ function credentialFor(
   explicit: Record<string, string>,
   envVar: string | undefined,
 ): string {
-  if (Object.prototype.hasOwnProperty.call(explicit, providerID)) {
+  if (Object.hasOwn(explicit, providerID)) {
     return assertCredential(providerID, explicit[providerID]);
   }
   const fromEnv = envVar === undefined ? undefined : process.env[envVar];
   if (typeof fromEnv !== "string" || fromEnv.trim() === "") {
     unavailable(`No API key configured for provider "${providerID}"`);
   }
-  return fromEnv;
+  return assertCredential(providerID, fromEnv);
 }
 
 function collectModels(
   policy: ModelPolicy,
   agents: readonly AgentDescriptor[],
 ): Record<string, string[]> {
-  const models: Record<string, string[]> = {};
+  const models: Record<string, string[]> = Object.create(null);
   const add = (providerID: string, modelID: string) => {
     const list = models[providerID] ?? [];
     if (!list.includes(modelID)) list.push(modelID);
@@ -240,18 +243,18 @@ function collectModels(
 
 function assertOptionsShape(options: IsolatedRuntimeOptions): void {
   const record = options as unknown as Record<string, unknown>;
-  if (Object.prototype.hasOwnProperty.call(record, "network")) {
+  if (Object.hasOwn(record, "network")) {
     invalid("Isolated mode always uses an internal executor-owned network");
   }
-  if (Object.prototype.hasOwnProperty.call(record, "token")) {
+  if (Object.hasOwn(record, "token")) {
     invalid("Isolated mode generates its own server password and proxy token");
   }
   const proxy = record.proxy as Record<string, unknown> | undefined;
   if (proxy && typeof proxy === "object") {
-    if (Object.prototype.hasOwnProperty.call(proxy, "network")) {
+    if (Object.hasOwn(proxy, "network")) {
       invalid("Isolated mode always uses an internal executor-owned network");
     }
-    if (Object.prototype.hasOwnProperty.call(proxy, "token")) {
+    if (Object.hasOwn(proxy, "token")) {
       invalid("Isolated mode generates its own proxy token");
     }
   }
@@ -265,12 +268,18 @@ function assertStringOption(name: string, value: unknown, fallback: string): str
   return value;
 }
 
+function overrideURL(overrides: Record<string, unknown>, providerID: string): string | undefined {
+  if (!Object.hasOwn(overrides, providerID)) return undefined;
+  const value = overrides[providerID];
+  return typeof value === "string" ? value : undefined;
+}
+
 /**
  * Resolves and validates isolated runtime options against the model policy and agents.
  *
- * Rejects custom tools, agents that request `patch`, OAuth-shaped credentials,
- * caller-supplied network or token fields, and unusable workspaces. Missing
- * provider keys and routes fail as `MODEL_UNAVAILABLE`.
+ * Rejects custom tools, agents whose only mutation tool is `patch`, OAuth-shaped
+ * credentials, caller-supplied network or token fields, and unusable
+ * workspaces. Missing provider keys and routes fail as `MODEL_UNAVAILABLE`.
  */
 export function resolveIsolatedConfig(
   options: IsolatedRuntimeOptions,
@@ -284,8 +293,15 @@ export function resolveIsolatedConfig(
     invalid("Custom tools are not supported in isolated mode");
   }
   for (const agent of agents) {
-    if (agent.tools?.includes("patch")) {
-      invalid(`Agent "${agent.id}" requests patch, which is denied in isolated mode`);
+    const requested = agent.tools;
+    if (
+      requested?.includes("patch") &&
+      !requested.includes("write") &&
+      !requested.includes("edit")
+    ) {
+      invalid(
+        `Agent "${agent.id}" requests patch without write or edit; patch is denied in isolated mode`,
+      );
     }
   }
 
@@ -312,14 +328,15 @@ export function resolveIsolatedConfig(
     assertBaseURL(providerID, value);
   }
 
-  const credentials: Record<string, string> = {};
-  const routes: Record<string, ResolvedProviderRoute> = {};
+  const credentials: Record<string, string> = Object.create(null);
+  const routes: Record<string, ResolvedProviderRoute> = Object.create(null);
   const models = collectModels(policy, agents);
 
   for (const providerID of Object.keys(models)) {
-    const registry = PROVIDER_REGISTRY[providerID];
-    const override =
-      typeof overrides[providerID] === "string" ? (overrides[providerID] as string) : undefined;
+    const registry = Object.hasOwn(PROVIDER_REGISTRY, providerID)
+      ? PROVIDER_REGISTRY[providerID]
+      : undefined;
+    const override = overrideURL(overrides, providerID);
 
     if (registry) {
       const baseURL = override === undefined ? registry.baseURL : assertBaseURL(providerID, override);
@@ -342,7 +359,7 @@ export function resolveIsolatedConfig(
         auth: { type: "none" },
         modelPaths: ["*"],
       };
-      if (Object.prototype.hasOwnProperty.call(explicitCredentials, providerID)) {
+      if (Object.hasOwn(explicitCredentials, providerID)) {
         credentials[providerID] = assertCredential(
           providerID,
           explicitCredentials[providerID],

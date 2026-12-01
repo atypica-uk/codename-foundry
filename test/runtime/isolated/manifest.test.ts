@@ -122,4 +122,25 @@ describe("buildManifest", () => {
     expect(manifest.models.openai).toEqual(["small"]);
     expect(manifest.models.mistral).toEqual(["tiny"]);
   });
+
+  it("records prototype-looking provider IDs as own properties", () => {
+    const prototypePolicy = {
+      tiers: {
+        fast: { providerID: "__proto__", modelID: "model" },
+        balanced: { providerID: "constructor", modelID: "other" },
+        powerful: { providerID: "toString", modelID: "third" },
+      },
+      defaultTier: "balanced" as const,
+    };
+    const manifest = buildManifest(prototypePolicy, [
+      defineAgent({ id: "a", description: "d", system: "s" }),
+    ]);
+
+    expect(Object.hasOwn(manifest.models, "__proto__")).toBe(true);
+    expect(manifest.models.__proto__).toEqual(["model"]);
+    expect(Object.hasOwn(manifest.models, "constructor")).toBe(true);
+    expect(manifest.models.constructor).toEqual(["other"]);
+    expect(Object.hasOwn(manifest.models, "toString")).toBe(true);
+    expect(manifest.models.toString).toEqual(["third"]);
+  });
 });

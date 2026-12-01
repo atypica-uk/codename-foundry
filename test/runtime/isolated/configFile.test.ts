@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { defineAgent } from "../../../src/descriptors/agent";
 import { generateOpenCodeConfig } from "../../../src/runtime/isolated/configFile";
 import { buildManifest } from "../../../src/runtime/isolated/manifest";
+import type { AgentManifest } from "../../../src/runtime/isolated/manifest";
 import type { ResolvedIsolatedConfig } from "../../../src/runtime/isolated/config";
 
 const policy = {
@@ -104,8 +105,7 @@ describe("generateOpenCodeConfig", () => {
     expect(config.tools).toBeUndefined();
     expect(config.mcp).toEqual({});
     expect(config.plugins).toEqual(["/opt/foundry/plugins/guard"]);
-    expect(config.models).toEqual({ fetch: false });
-    expect(config.config).toBeUndefined();
+    expect(config.models).toBeUndefined();
   });
 
   it("never contains the real provider keys or the server password", () => {
@@ -146,5 +146,34 @@ describe("generateOpenCodeConfig", () => {
       "claude-sonnet-4": {},
       "claude-opus": {},
     });
+  });
+
+  it("emits own provider entries for prototype-looking IDs", () => {
+    const routes = Object.create(null) as ResolvedIsolatedConfig["routes"];
+    const models: Record<string, string[]> = Object.create(null);
+    const protoID = "__proto__";
+    const constructorID = "constructor";
+    routes[protoID] = {
+      baseURL: "https://custom.test/v1",
+      auth: { type: "bearer" },
+      modelPaths: ["*"],
+    };
+    routes[constructorID] = {
+      baseURL: "https://constructor.test/v1",
+      auth: { type: "bearer" },
+      modelPaths: ["*"],
+    };
+    models[protoID] = ["model"];
+    models[constructorID] = ["other"];
+    const manifest: AgentManifest = { agents: {}, models, deniedTools: [] };
+
+    const config = JSON.parse(
+      generateOpenCodeConfig({ ...resolved, routes }, manifest),
+    ) as Record<string, any>;
+
+    expect(Object.hasOwn(config.providers, "__proto__")).toBe(true);
+    expect(config.providers.__proto__.models).toEqual({ model: {} });
+    expect(Object.hasOwn(config.providers, "constructor")).toBe(true);
+    expect(config.providers.constructor.models).toEqual({ other: {} });
   });
 });

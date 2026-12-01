@@ -74,6 +74,25 @@ describe("mapWorkspacePath", () => {
     expectInvalid(() => mapWorkspacePath(workspace, file));
   });
 
+  it("names the inaccessible path in error messages", () => {
+    const missingWorkspace = path.join(root, "missing-workspace");
+    const missingDirectory = path.join(workspace, "missing-directory");
+
+    expect(() => mapWorkspacePath(missingWorkspace, workspace)).toThrow(missingWorkspace);
+    expect(() => mapWorkspacePath(workspace, missingDirectory)).toThrow(missingDirectory);
+  });
+
+  it("maps directories under a symlinked parent", () => {
+    const target = path.join(root, "real");
+    const child = path.join(target, "child");
+    const nested = path.join(child, "nested");
+    mkdirSync(nested, { recursive: true });
+    const link = path.join(root, "link");
+    symlinkSync(target, link);
+
+    expect(mapWorkspacePath(path.join(link, "child"), nested)).toBe("/workspace/nested");
+  });
+
   it("resolves symlinks that stay inside the workspace", () => {
     const target = path.join(workspace, "target");
     mkdirSync(target);

@@ -90,14 +90,14 @@ export function buildManifest(
   policy: ModelPolicy,
   agents: readonly AgentDescriptor[],
 ): AgentManifest {
-  const models: Record<string, string[]> = {};
+  const models: Record<string, string[]> = Object.create(null);
   for (const model of modelCandidates(policy, agents)) {
     const list = models[model.providerID] ?? [];
     if (!list.includes(model.modelID)) list.push(model.modelID);
     models[model.providerID] = list;
   }
 
-  const entries: Record<string, AgentManifestEntry> = {};
+  const entries: Record<string, AgentManifestEntry> = Object.create(null);
   for (const agent of agents) {
     entries[agent.id] = {
       id: agent.id,

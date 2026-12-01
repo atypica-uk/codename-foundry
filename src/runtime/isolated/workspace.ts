@@ -17,8 +17,17 @@ export function mapWorkspacePath(workspace: string, directory: string): string {
 
   try {
     realWorkspace = realpathSync(workspace);
-    realDirectory = realpathSync(directory);
     workspaceIsDirectory = statSync(realWorkspace).isDirectory();
+  } catch (error) {
+    throw new FoundryError({
+      code: "INVALID_DESCRIPTOR",
+      message: `Workspace is not accessible: ${workspace}`,
+      cause: error,
+    });
+  }
+
+  try {
+    realDirectory = realpathSync(directory);
     directoryIsDirectory = statSync(realDirectory).isDirectory();
   } catch (error) {
     throw new FoundryError({

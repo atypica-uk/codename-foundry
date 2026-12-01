@@ -18,6 +18,7 @@ import {
   resolveIsolatedConfig,
   type IsolatedRuntimeOptions,
 } from "../../../src/runtime/isolated/config";
+import { buildManifest } from "../../../src/runtime/isolated/manifest";
 
 const policy = {
   tiers: {
@@ -315,7 +316,7 @@ describe("resolveIsolatedConfig", () => {
     );
   });
 
-  it("rejects agents that request patch", () => {
+  it("rejects an agent whose only mutation tool is patch", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
     const patched = [
       defineAgent({ id: "a", description: "d", system: "s", tools: ["read", "patch"] }),
@@ -325,6 +326,29 @@ describe("resolveIsolatedConfig", () => {
       () => resolveIsolatedConfig(options(), singleProviderPolicy("anthropic"), patched),
       "INVALID_DESCRIPTOR",
     );
+  });
+
+  it("accepts the engineer tool list and filters patch from the manifest", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const tools = ["read", "write", "edit", "shell", "grep", "glob", "patch"];
+    const engineer = [
+      defineAgent({ id: "engineer", description: "d", system: "s", tools }),
+    ];
+    const providerPolicy = singleProviderPolicy("anthropic");
+
+    const resolved = resolveIsolatedConfig(options(), providerPolicy, engineer);
+    const manifest = buildManifest(providerPolicy, engineer);
+
+    expect(resolved.workspace).toBe(workspace);
+    expect(manifest.agents.engineer!.tools.allow).toEqual([
+      "read",
+      "write",
+      "edit",
+      "shell",
+      "grep",
+      "glob",
+    ]);
+    expect(manifest.agents.engineer!.tools.deny).toContain("patch");
   });
 
   it("rejects OAuth-shaped credentials", () => {
@@ -357,6 +381,22 @@ describe("resolveIsolatedConfig", () => {
     );
   });
 
+  it("rejects an OAuth-shaped env credential", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", JSON.stringify({ access_token: "a", refresh_token: "r" }));
+
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("anthropic"), agents),
+      "INVALID_DESCRIPTOR",
+    );
+
+    vi.stubEnv("ANTHROPIC_API_KEY", "oauth2:token");
+
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("anthropic"), agents),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
   it("rejects empty credentials and credential-bearing URLs", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
 
@@ -370,17 +410,90 @@ describe("resolveIsolatedConfig", () => {
       "INVALID_DESCRIPTOR",
     );
 
-    expectCode(
-      () =>
-        resolveIsolatedConfig(
-          options({
-            proxy: { providerBaseURLs: { anthropic: "https://user:pass@example.test/v1" } },
-          }),
-          singleProviderPolicy("anthropic"),
-          agents,
-        ),
-      "INVALID_DESCRIPTOR",
-    );
+    for (const bad of [
+      "https://user:pass@example.test/v1",
+      "https://example.test/v1?key=secret",
+      "https://example.test/v1#token",
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ proxy: { providerBaseURLs: { anthropic: bad } } }),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
+  it("rejects invalid option and credential types", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const providerPolicy = singleProviderPolicy("anthropic");
+
+    for (const bad of [
+      { image: 123 },
+      { containerCommand: { command: "docker" } },
+      { workspace: 42 },
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            { ...options(), ...bad } as unknown as IsolatedRuntimeOptions,
+            providerPolicy,
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+
+    for (const proxy of [
+      { providerBaseURLs: { anthropic: 42 } },
+      { providerBaseURLs: { anthropic: "" } },
+      { credentials: { anthropic: { token: "x" } } },
+      { credentials: { anthropic: 42 } },
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ proxy } as unknown as Partial<IsolatedRuntimeOptions>),
+            providerPolicy,
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
+  it("handles prototype-looking provider IDs without inherited properties", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    for (const providerID of ["constructor", "__proto__", "toString"]) {
+      expectCode(
+        () => resolveIsolatedConfig(options(), singleProviderPolicy(providerID), agents),
+        "MODEL_UNAVAILABLE",
+      );
+
+      const providerBaseURLs: Record<string, string> = Object.create(null);
+      const credentials: Record<string, string> = Object.create(null);
+      providerBaseURLs[providerID] = "https://custom.test/v1";
+      credentials[providerID] = "custom-key";
+
+      const resolved = resolveIsolatedConfig(
+        options({ proxy: { providerBaseURLs, credentials } }),
+        singleProviderPolicy(providerID),
+        agents,
+      );
+
+      expect(Object.hasOwn(resolved.routes, providerID)).toBe(true);
+      expect(resolved.routes[providerID]).toEqual({
+        baseURL: "https://custom.test/v1",
+        auth: { type: "bearer" },
+        modelPaths: ["*"],
+      });
+      expect(Object.hasOwn(resolved.credentials, providerID)).toBe(true);
+      expect(resolved.credentials[providerID]).toBe("custom-key");
+    }
   });
 
   it("rejects caller-supplied network and token fields", () => {
@@ -451,6 +564,23 @@ describe("resolveIsolatedConfig", () => {
         ),
       "INVALID_DESCRIPTOR",
     );
+  });
+
+  it("accepts workspace paths through symlinked parent directories", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const real = path.join(root, "real");
+    const realWorkspace = path.join(real, "workspace");
+    mkdirSync(realWorkspace, { recursive: true });
+    const link = path.join(root, "parent-link");
+    symlinkSync(real, link);
+
+    const resolved = resolveIsolatedConfig(
+      options({ workspace: path.join(link, "workspace") }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+
+    expect(resolved.workspace).toBe(realWorkspace);
   });
 
   it("rejects /, $HOME and ancestors of $HOME", () => {
