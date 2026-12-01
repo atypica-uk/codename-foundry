@@ -14,6 +14,7 @@ import {
 } from "./events";
 import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
 import { createHost, type Host } from "./runtime";
+import { resolveIsolatedConfig } from "./isolated/config";
 import { newID } from "./ids";
 
 const HINT_DEADLINE_MS = 250;
@@ -111,6 +112,10 @@ export async function createFoundry(
   const catalog = new Map(agents.map((agent) => [agent.id, agent]));
   const plan = buildBridgePlan(config, agents);
   validateToolReferences(plan);
+
+  if (config.runtime?.mode === "isolated") {
+    resolveIsolatedConfig(config.runtime, plan.policy, agents, plan.tools);
+  }
 
   const configuredModels = new Set<string>();
   for (const tier of Object.values(plan.policy.tiers)) {

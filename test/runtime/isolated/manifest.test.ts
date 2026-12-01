@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+import { defineAgent } from "../../../src/descriptors/agent";
+import { buildManifest, PHASE1_DENIED_TOOLS } from "../../../src/runtime/isolated/manifest";
+
+const policy = {
+  tiers: {
+    fast: [
+      { providerID: "openai", modelID: "gpt-4o-mini" },
+      { providerID: "openai", modelID: "gpt-4o-mini" },
+    ],
+    balanced: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+    powerful: { providerID: "openrouter", modelID: "big" },
+  },
+  defaultTier: "balanced" as const,
+};
+
+describe("PHASE1_DENIED_TOOLS", () => {
+  it("marks every phase-1 denial", () => {
+    for (const tool of [
+      "patch",
+      "cd",
+      "question",
+      "form",
+      "forms",
+      "subagent",
+      "task",
+      "webfetch",
+      "websearch",
+      "browser",
+      "mcp",
+      "machine",
+      "pty",
+    ]) {
+      expect(PHASE1_DENIED_TOOLS).toContain(tool);
+    }
+  });
+});
+
+describe("buildManifest", () => {
+  it("builds a per-agent entry with a default allowlist and blanket denials", () => {
+    const agent = defineAgent({ id: "architect", description: "d", system: "s" });
+    const manifest = buildManifest(policy, [agent]);
+    const entry = manifest.agents.architect!;
+
+    expect(entry.id).toBe("architect");
+    expect(entry.system).toBe("s");
+    expect(entry.description).toBe("d");
+    expect(entry.mode).toBe("primary");
+    expect(entry.model).toEqual({ providerID: "anthropic", modelID: "claude-sonnet-4" });
+    expect(entry.tools.allow).toEqual(["read", "write", "edit", "glob", "grep", "shell"]);
+    expect(entry.tools.deny).toEqual(expect.arrayContaining(["patch", "cd", "question", "task"]));
+    expect(entry.permissions).toEqual([{ action: "*", resource: "*", effect: "allow" }]);
+    expect(manifest.deniedTools).toEqual(PHASE1_DENIED_TOOLS);
+  });
+
+  it("filters explicit agent tool allowlists through phase-1 denials", () => {
+    const agent = defineAgent({
+      id: "writer",
+      description: "d",
+      system: "s",
+      tools: ["read", "edit", "patch", "webfetch", "browser", "glob"],
+    });
+    const entry = buildManifest(policy, [agent]).agents.writer!;
+
+    expect(entry.tools.allow).toEqual(["read", "edit", "glob"]);
+    expect(entry.tools.deny).toEqual(expect.arrayContaining(["patch", "webfetch", "browser"]));
+  });
+
+  it("keeps agent mode, explicit model and permissions (coercing ask to deny)", () => {
+    const agent = defineAgent({
+      id: "sub",
+      description: "d",
+      system: "s",
+      mode: "subagent",
+      model: { providerID: "mistral", modelID: "large" },
+      permissions: [
+        { action: "read", resource: "*", effect: "allow" },
+        { action: "write", resource: "*", effect: "ask" },
+      ],
+    });
+    const entry = buildManifest(policy, [agent]).agents.sub!;
+
+    expect(entry.mode).toBe("subagent");
+    expect(entry.model).toEqual({ providerID: "mistral", modelID: "large" });
+    expect(entry.permissions).toEqual([
+      { action: "read", resource: "*", effect: "allow" },
+      { action: "write", resource: "*", effect: "deny" },
+    ]);
+  });
+
+  it("collects configured models per provider without duplicates", () => {
+    const agent = defineAgent({
+      id: "a",
+      description: "d",
+      system: "s",
+      model: { providerID: "mistral", modelID: "large" },
+    });
+    const manifest = buildManifest(policy, [agent]);
+
+    expect(manifest.models.openai).toEqual(["gpt-4o-mini"]);
+    expect(manifest.models.anthropic).toEqual(["claude-sonnet-4"]);
+    expect(manifest.models.openrouter).toEqual(["big"]);
+    expect(manifest.models.mistral).toEqual(["large"]);
+  });
+
+  it("supports multiple fallback models in a tier", () => {
+    const fallbackPolicy = {
+      tiers: {
+        fast: [
+          { providerID: "openai", modelID: "small" },
+          { providerID: "mistral", modelID: "tiny" },
+        ],
+        balanced: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+        powerful: { providerID: "openrouter", modelID: "big" },
+      },
+      defaultTier: "balanced" as const,
+    };
+    const manifest = buildManifest(fallbackPolicy, [
+      defineAgent({ id: "a", description: "d", system: "s" }),
+    ]);
+
+    expect(manifest.models.openai).toEqual(["small"]);
+    expect(manifest.models.mistral).toEqual(["tiny"]);
+  });
+});

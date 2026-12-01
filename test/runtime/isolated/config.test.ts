@@ -1,0 +1,484 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  mkdtempSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createFoundry } from "../../../src/runtime/foundry";
+import { defineAgent } from "../../../src/descriptors/agent";
+import { defineTool } from "../../../src/descriptors/tool";
+import { FoundryError } from "../../../src/runtime/errors";
+import {
+  PROVIDER_REGISTRY,
+  resolveIsolatedConfig,
+  type IsolatedRuntimeOptions,
+} from "../../../src/runtime/isolated/config";
+
+const policy = {
+  tiers: {
+    fast: { providerID: "openai", modelID: "gpt-4o-mini" },
+    balanced: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+    powerful: { providerID: "openrouter", modelID: "big" },
+  },
+  defaultTier: "balanced" as const,
+};
+
+const agents = [
+  defineAgent({ id: "architect", description: "d", system: "s" }),
+];
+
+function singleProviderPolicy(providerID: string, modelID = "model"): typeof policy {
+  const model = { providerID, modelID };
+  return { tiers: { fast: model, balanced: model, powerful: model }, defaultTier: "balanced" };
+}
+
+function expectCode(fn: () => unknown, code: string): void {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(FoundryError);
+    expect((error as FoundryError).code).toBe(code);
+    return;
+  }
+  throw new Error(`expected ${code}`);
+}
+
+describe("PROVIDER_REGISTRY", () => {
+  it("pins the registry shape and auth schemes", () => {
+    expect(Object.keys(PROVIDER_REGISTRY).sort()).toEqual([
+      "anthropic",
+      "google",
+      "mistral",
+      "openai",
+      "openrouter",
+    ]);
+
+    expect(PROVIDER_REGISTRY.openai).toMatchObject({
+      baseURL: "https://api.openai.com/v1",
+      envVar: "OPENAI_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/responses", "/models"],
+    });
+    expect(PROVIDER_REGISTRY.anthropic).toMatchObject({
+      baseURL: "https://api.anthropic.com/v1",
+      envVar: "ANTHROPIC_API_KEY",
+      auth: {
+        type: "header",
+        header: "x-api-key",
+        headers: { "anthropic-version": "2023-06-01" },
+      },
+      modelPaths: ["/messages", "/models"],
+    });
+    expect(PROVIDER_REGISTRY.openrouter).toMatchObject({
+      baseURL: "https://openrouter.ai/api/v1",
+      envVar: "OPENROUTER_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/models"],
+    });
+    expect(PROVIDER_REGISTRY.google).toMatchObject({
+      baseURL: "https://generativelanguage.googleapis.com/v1beta",
+      envVar: "GOOGLE_GENERATIVE_AI_API_KEY",
+      auth: { type: "query", parameter: "key" },
+      modelPaths: ["/models/*:generateContent", "/models"],
+    });
+    expect(PROVIDER_REGISTRY.mistral).toMatchObject({
+      baseURL: "https://api.mistral.ai/v1",
+      envVar: "MISTRAL_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/models"],
+    });
+  });
+});
+
+describe("resolveIsolatedConfig", () => {
+  let root: string;
+  let workspace: string;
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(tmpdir(), "foundry-iso-")));
+    workspace = path.join(root, "workspace");
+    mkdirSync(workspace);
+    vi.stubEnv("HOME", path.join(root, "home"));
+    mkdirSync(path.join(root, "home"));
+    for (const envVar of [
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "OPENROUTER_API_KEY",
+      "GOOGLE_GENERATIVE_AI_API_KEY",
+      "MISTRAL_API_KEY",
+    ]) {
+      vi.stubEnv(envVar, "");
+    }
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function options(overrides: Partial<IsolatedRuntimeOptions> = {}): IsolatedRuntimeOptions {
+    return { mode: "isolated", workspace, ...overrides };
+  }
+
+  it("resolves defaults and registry routes", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+
+    expect(resolved.image).toBe("foundry/isolated:dev");
+    expect(resolved.command).toBe("docker");
+    expect(resolved.workspace).toBe(workspace);
+    expect(resolved.credentials).toEqual({ anthropic: "sk-ant" });
+    expect(resolved.routes.anthropic).toEqual({
+      baseURL: "https://api.anthropic.com/v1",
+      auth: {
+        type: "header",
+        header: "x-api-key",
+        headers: { "anthropic-version": "2023-06-01" },
+      },
+      modelPaths: ["/messages", "/models"],
+    });
+    expect(resolved.containerName).toMatch(/^foundry-[a-z0-9]+-agent$/);
+    expect(resolved.proxyName).toMatch(/^foundry-[a-z0-9]+-proxy$/);
+    expect(resolved.networkName).toMatch(/^foundry-[a-z0-9]+$/);
+    expect(resolved.containerName.slice("foundry-".length, -"-agent".length)).toBe(
+      resolved.networkName.slice("foundry-".length),
+    );
+  });
+
+  it("accepts image, command and registry base URL overrides", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "env-key");
+
+    const resolved = resolveIsolatedConfig(
+      options({
+        image: "custom/image:tag",
+        containerCommand: "podman",
+        proxy: {
+          providerBaseURLs: { anthropic: "https://gateway.internal/v1" },
+          credentials: { anthropic: "explicit-key" },
+        },
+      }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+
+    expect(resolved.image).toBe("custom/image:tag");
+    expect(resolved.command).toBe("podman");
+    expect(resolved.routes.anthropic?.baseURL).toBe("https://gateway.internal/v1");
+    expect(resolved.credentials).toEqual({ anthropic: "explicit-key" });
+  });
+
+  it("routes every configured provider and ignores unused credentials", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    vi.stubEnv("OPENAI_API_KEY", "sk-openai");
+    vi.stubEnv("OPENROUTER_API_KEY", "sk-or");
+
+    const resolved = resolveIsolatedConfig(
+      options({
+        proxy: {
+          providerBaseURLs: { google: "https://google.internal" },
+          credentials: { google: "google-key" },
+        },
+      }),
+      policy,
+      agents,
+    );
+
+    expect(Object.keys(resolved.routes).sort()).toEqual([
+      "anthropic",
+      "openai",
+      "openrouter",
+    ]);
+    expect(resolved.credentials).toEqual({
+      anthropic: "sk-ant",
+      openai: "sk-openai",
+      openrouter: "sk-or",
+    });
+  });
+
+  it("defaults the workspace to process.cwd()", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    const resolved = resolveIsolatedConfig(
+      { mode: "isolated" },
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+
+    expect(resolved.workspace).toBe(realpathSync(process.cwd()));
+  });
+
+  it("generates distinct secrets per instance", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    const first = resolveIsolatedConfig(options(), singleProviderPolicy("anthropic"), agents);
+    const second = resolveIsolatedConfig(options(), singleProviderPolicy("anthropic"), agents);
+
+    expect(first.serverPassword.length).toBeGreaterThanOrEqual(32);
+    expect(first.proxyToken.length).toBeGreaterThanOrEqual(32);
+    expect(first.serverPassword).not.toBe(first.proxyToken);
+    expect(first.serverPassword).not.toBe(second.serverPassword);
+    expect(first.proxyToken).not.toBe(second.proxyToken);
+  });
+
+  it("throws MODEL_UNAVAILABLE when a registry key is missing", () => {
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("openai"), agents),
+      "MODEL_UNAVAILABLE",
+    );
+  });
+
+  it("throws MODEL_UNAVAILABLE for an unknown provider without a route", () => {
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("acme"), agents),
+      "MODEL_UNAVAILABLE",
+    );
+  });
+
+  it("throws MODEL_UNAVAILABLE for an unknown provider without a key", () => {
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ proxy: { providerBaseURLs: { acme: "https://acme.test/v1" } } }),
+          singleProviderPolicy("acme"),
+          agents,
+        ),
+      "MODEL_UNAVAILABLE",
+    );
+  });
+
+  it("allows an unknown provider with an explicit route and key", () => {
+    const resolved = resolveIsolatedConfig(
+      options({
+        proxy: {
+          providerBaseURLs: { acme: "https://acme.test/v1" },
+          credentials: { acme: "acme-key" },
+        },
+      }),
+      singleProviderPolicy("acme"),
+      agents,
+    );
+
+    expect(resolved.routes.acme).toEqual({
+      baseURL: "https://acme.test/v1",
+      auth: { type: "bearer" },
+      modelPaths: ["*"],
+    });
+    expect(resolved.credentials).toEqual({ acme: "acme-key" });
+  });
+
+  it("requires an explicit route for ollama", () => {
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("ollama"), agents),
+      "MODEL_UNAVAILABLE",
+    );
+  });
+
+  it("allows ollama with an explicit route and no key", () => {
+    const resolved = resolveIsolatedConfig(
+      options({
+        proxy: { providerBaseURLs: { ollama: "http://127.0.0.1:11434/v1" } },
+      }),
+      singleProviderPolicy("ollama"),
+      agents,
+    );
+
+    expect(resolved.routes.ollama).toEqual({
+      baseURL: "http://127.0.0.1:11434/v1",
+      auth: { type: "none" },
+      modelPaths: ["*"],
+    });
+    expect(resolved.credentials).toEqual({});
+  });
+
+  it("rejects custom tools", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const tool = defineTool({
+      name: "scan",
+      description: "scan",
+      input: { type: "object" },
+      execute: async () => ({ content: "ok" }),
+    });
+
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("anthropic"), agents, [tool]),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects agents that request patch", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const patched = [
+      defineAgent({ id: "a", description: "d", system: "s", tools: ["read", "patch"] }),
+    ];
+
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("anthropic"), patched),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects OAuth-shaped credentials", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({
+            proxy: {
+              credentials: {
+                anthropic: JSON.stringify({ access_token: "a", refresh_token: "r" }),
+              },
+            },
+          }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ proxy: { credentials: { anthropic: "oauth2:token" } } }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects empty credentials and credential-bearing URLs", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ proxy: { credentials: { anthropic: "" } } }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({
+            proxy: { providerBaseURLs: { anthropic: "https://user:pass@example.test/v1" } },
+          }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects caller-supplied network and token fields", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const withNetwork = { ...options(), network: "host" } as unknown as IsolatedRuntimeOptions;
+    const withToken = { ...options(), token: "t" } as unknown as IsolatedRuntimeOptions;
+
+    expectCode(
+      () => resolveIsolatedConfig(withNetwork, singleProviderPolicy("anthropic"), agents),
+      "INVALID_DESCRIPTOR",
+    );
+    expectCode(
+      () => resolveIsolatedConfig(withToken, singleProviderPolicy("anthropic"), agents),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects a relative workspace", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ workspace: "relative/workspace" }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects a missing or non-directory workspace", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const file = path.join(root, "file");
+    writeFileSync(file, "x");
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ workspace: path.join(root, "missing") }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ workspace: file }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects a symlinked workspace root", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const link = path.join(root, "link");
+    symlinkSync(workspace, link);
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ workspace: link }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
+  it("rejects /, $HOME and ancestors of $HOME", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const home = path.join(root, "home");
+
+    for (const bad of ["/", home, root]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ workspace: bad }),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
+  it("is validated by createFoundry before any runtime work", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+
+    await expect(
+      createFoundry({
+        modelPolicy: singleProviderPolicy("anthropic"),
+        agents,
+        runtime: { mode: "isolated", workspace: path.join(root, "missing") },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+  });
+});
