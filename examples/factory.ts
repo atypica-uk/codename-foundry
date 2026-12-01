@@ -15,7 +15,7 @@ import {
   streamWorkflow,
 } from "../dist/index.js";
 import { createRenderer } from "./render.ts";
-import { isCleanReview } from "./review.ts";
+import { isCleanVerdict, reviewSchema } from "./review.ts";
 import { defineFactoryWorkflow } from "./factory-workflow.ts";
 
 const agentsDir = fileURLToPath(new URL("../agents", import.meta.url));
@@ -47,7 +47,7 @@ const modelPolicy = defineModelPolicy({
 
 const agents = await loadAgents(agentsDir);
 
-const factory = defineFactoryWorkflow(defineWorkflow, isCleanReview);
+const factory = defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict);
 
 console.log(`target: ${targetArg}`);
 console.log(`idea:   "${idea}"`);
@@ -58,6 +58,11 @@ const foundry = await createFoundry({ modelPolicy, agents });
 try {
   for await (const event of streamWorkflow(foundry, factory, { prompt: idea, directory: targetArg })) {
     render(event);
+    if (event.type === "workflow.failed") {
+      process.exitCode = 1;
+    } else if (event.type === "loop.completed" && event.loopID === "review" && !event.converged) {
+      process.exitCode = 1;
+    }
   }
 } finally {
   await foundry.close();

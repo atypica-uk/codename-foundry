@@ -19,7 +19,6 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H2 | Structured, fail-closed verdict artifact (Zod) plus fenced-JSON extraction; migrate factory/reviewer off text matching | #28 (lesson 3); [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions); [orchestration design §8](superpowers/specs/2026-11-29-foundry-orchestration-design.md#8-open-questions--known-limitations); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 | H3 | Error classes, retry with backoff, ordered model fallback per tier, startup model check | #28 (lesson 2) | — | M |
 | H4 | Safe defaults outside `embedded` (deny or ask) with the trade-off documented loudly | #28 (Before going public) | — | S |
 | H5 | `SECURITY.md` plus a threat model per executor mode | #28 (Before going public) | H4 | S |
@@ -29,10 +28,10 @@ L ≈ needs its own spec first.
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
 | H7 | Isolated executor mode: credential-free container, tool-call guards, model proxy, per-turn capabilities | #28 (lessons 1 and 8) | — | L |
-| H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | H2 | L |
+| H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | — | L |
 | H9 | Repo-state artifacts: diff, commit or tree hash alongside text | #28 (lesson 5) | — | M |
 | H10 | Budgets on steps and workflows; per-run usage record | #28 (lessons 6 and 7) | H9 | M |
-| F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | H2 | M |
+| F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 
 ## Later
 
@@ -68,6 +67,7 @@ L ≈ needs its own spec first.
 
 ## Done
 
+- H2: Structured, fail-closed review verdicts (#39).
 - H1: Fail-closed review gate on the final `STATUS:` line (#37; #28 lesson 3).
 - Docs: TypeDoc, guides, README, CONTRIBUTING (#32, #33, #34, #35).
 - Parallel groups (#29, #30).

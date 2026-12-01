@@ -12,7 +12,7 @@ import {
 } from "../../src/index";
 import { integrationEnabled } from "./env";
 import { defineFactoryWorkflow } from "../../examples/factory-workflow";
-import { isCleanReview } from "../../examples/review";
+import { isCleanVerdict, reviewSchema } from "../../examples/review";
 
 const agentsDir = fileURLToPath(new URL("../../agents", import.meta.url));
 const describeIntegration = integrationEnabled() ? describe : describe.skip;
@@ -41,7 +41,7 @@ describeIntegration("factory workflow (integration)", () => {
     async () => {
       dir = await mkdtemp(join(tmpdir(), "foundry-factory-"));
       const agents = await loadAgents(agentsDir);
-      const factory = defineFactoryWorkflow(defineWorkflow, isCleanReview);
+      const factory = defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict);
 
       const foundry = await createFoundry({ modelPolicy, agents });
       try {
@@ -50,7 +50,8 @@ describeIntegration("factory workflow (integration)", () => {
           directory: dir,
         });
         expect(result.status).toBe("completed");
-        expect(typeof result.artifacts.review).toBe("string");
+        const review = result.artifacts.review as { verdict?: string };
+        expect(["clean", "changes_requested"]).toContain(review.verdict);
         expect(result.loops?.review?.iterations ?? 0).toBeGreaterThanOrEqual(1);
         const content = await readFile(join(dir, "hello.txt"), "utf8");
         expect(content.toLowerCase()).toContain("hello");
