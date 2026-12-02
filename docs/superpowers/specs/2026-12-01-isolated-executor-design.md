@@ -77,12 +77,22 @@ container runtime
 - **Relays** in the agent entrypoint: a Unix listener that forwards to the
   loopback server port, and a loopback TCP listener that forwards to the proxy
   socket. They add no egress; the only reachable endpoint is the proxy socket.
-- **Host client** uses a Unix-socket `fetch` (node:http over the socket path)
-  with the existing `@opencode/client`; Basic auth still applies.
+- **Host↔server handshake.** `server.sock` is agent-writable, so the host never
+  sends an HTTP request or the server password before identity is proven. The
+  host connects, sends `FOUNDRY/1 <random challenge>`, and the agent relay must
+  answer `FOUNDRY/1 HMAC-SHA256(serverPassword, challenge)` before any other
+  bytes. An invalid or absent answer (for example a symlink to Docker's socket)
+  closes the connection. The host also `lstat`s the path and requires a socket
+  immediately before connecting. This blocks redirecting the host to another
+  host socket; a malicious agent can still impersonate its own server, which it
+  already controls.
+- **Host client** uses a Unix-socket `fetch` that performs the handshake, then
+  sends HTTP/1.1 with Basic auth over the same socket.
 - **Agent container**: public `@opencode/server` `ServerProcess.start`, curated
-  config, guard plugin at an absolute image path.
+  config, guard plugin at an absolute image path, `ripgrep` installed.
 - **Proxy container**: listens on the proxy socket, holds keys, and is the only
-  component with egress.
+  component with egress; it runs on a per-instance user-defined network (so
+  container names resolve) that is not shared with the agent.
 - **Guard plugin** and **lifetime** as below; the IPC dir replaces temp files
   and is deleted on close.
 
@@ -122,7 +132,7 @@ type RuntimeOptions =
   | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `Authorization: Bearer` | `/chat/completions`, `/responses`, `/models` |
   | `anthropic` | `https://api.anthropic.com/v1` | `ANTHROPIC_API_KEY` | `x-api-key` + `anthropic-version` | `/messages`, `/models` |
   | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `Authorization: Bearer` | `/chat/completions`, `/models` |
-  | `google` | `https://generativelanguage.googleapis.com/v1beta` | `GOOGLE_GENERATIVE_AI_API_KEY` | query `key` | `/models/*:generateContent`, `/models` |
+  | `google` | `https://generativelanguage.googleapis.com/v1beta` | `GOOGLE_GENERATIVE_AI_API_KEY` | query `key` | `/models/*:generateContent`, `/models/*:streamGenerateContent`, `/models/*:countTokens`, `/models` |
   | `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` | `Authorization: Bearer` | `/chat/completions`, `/models` |
 
   A provider outside the registry needs `proxy.providerBaseURLs` plus a key in
@@ -149,9 +159,10 @@ Docker/podman arguments:
   bind mount at `/workspace`, read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs
   `/home/foundry` and XDG dirs, `--user <host uid>:<host gid>`,
   `--cap-drop ALL`, `--security-opt no-new-privileges`, no host environment;
-- proxy: default network (egress only), IPC `sockets/` subdir bind at `/run/foundry`,
-  read-only rootfs with a writable tmpfs for its socket dir if needed;
-  credentials via a mode-0600 env-file, never argv;
+- proxy: per-instance user-defined network (egress; container-name DNS),
+  IPC `sockets/` subdir bind at `/run/foundry`, read-only rootfs with a writable
+  tmpfs for its socket dir if needed; credentials via a mode-0600 env-file,
+  never argv;
 - config file and curated config dir mounted read-only outside the workspace.
 
 No container publishes a TCP port. The IPC directory is created on the host at
@@ -200,16 +211,21 @@ The guard plugin implements hooks and a generated manifest:
 | unknown tools | denied |
 
 - `tool.execute.before` is authoritative for tool calls (including codemode).
+  It enforces the per-agent tool allowlist from a manifest mounted read-only
+  into the agent container, and rewrites or rejects file and shell inputs.
   `permission.evaluate` maps generated rules to allow/deny and never returns
-  `ask`; `shell.create.before` enforces workdir/env and injects:
+  `ask` (any ask becomes deny); `shell.create.before` enforces workdir/env and
+  injects:
   `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_SYSTEM=/dev/null`,
   `GIT_CONFIG_COUNT` with `safe.directory`, `core.hooksPath=/dev/null`,
   `core.fsmonitor=false`, `credential.helper=`. Do not set `include.path` (an
   empty value makes Git fail); repository includes are visible and documented.
   A test runs an actual `git status` in the container, not just the env object.
 - Shell deny-list (best effort): obvious destructive and exfiltration patterns
-  are rejected; everything else inside the container is allowed. The threat
-  model says so plainly.
+  are rejected, including recursive deletes of `/workspace`, its top-level
+  contents/globs, the session root, and `.`/`*` when they resolve to those;
+  everything else inside the container is allowed. The threat model says so
+  plainly.
 - The agent process can reach the server API on loopback and can hold the
   password; the guard does not defend against that. The container is the
   boundary.
@@ -256,14 +272,16 @@ host tool execution.
 Residual, documented: the workspace (including `.env`, `.git/config`, hooks) is
 visible and writable to the agent; shell is arbitrary code inside the container;
 the agent can call the local server API and read its own token (proxy and server
-tokens are separate, so this does not yield provider credentials); the IPC dir
-and sockets are accessible to the same host user and are deleted on close (a
-SIGKILL can leave them; mode 0700 limits exposure); the proxy's key can be used
-for any allowed model path under the configured provider base URL while the run
-lives; Docker/Podman daemon access is privileged; orphaned containers are
-possible after SIGKILL (reaper mitigates); no budgets/usage yet (H10); no
-per-turn capabilities yet (H7b). Caller-supplied `sessionID` is rejected in
-isolated mode, so foreign-session ambiguity cannot arise.
+tokens are separate, so this does not yield provider credentials); a malicious
+agent can impersonate its own server over the handshake but cannot redirect the
+host to another socket; the IPC dir and sockets are accessible to the same host
+user and are deleted on close (a SIGKILL can leave them; mode 0700 limits
+exposure); the proxy's key can be used for any allowed model path under the
+configured provider base URL while the run lives; Docker/Podman daemon access is
+privileged; orphaned containers are possible after SIGKILL (reaper mitigates);
+no budgets/usage yet (H10); no per-turn capabilities yet (H7b). Caller-supplied
+`sessionID` is rejected in isolated mode, so foreign-session ambiguity cannot
+arise.
 
 ## 8. Testing
 
