@@ -4,6 +4,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -120,6 +121,24 @@ describe("mapCapabilityRoot", () => {
     expectInvalid(() =>
       mapCapabilityRoot(workspace, path.join(workspace, "missing"), runDirectory),
     );
+  });
+
+  it("rejects a run directory outside the workspace", () => {
+    const outsideRun = path.join(root, "outside-run");
+    mkdirSync(outsideRun);
+
+    expectInvalid(() => mapCapabilityRoot(workspace, outsideRun, outsideRun));
+    expectInvalid(() =>
+      mapCapabilityRoot(workspace, outsideRun, path.join(outsideRun, "nested")),
+    );
+  });
+
+  it("rejects an ENOTDIR leaf under a regular file", () => {
+    const file = path.join(runDirectory, "file");
+    writeFileSync(file, "x");
+
+    expectInvalid(() => mapCapabilityRoot(workspace, runDirectory, path.join(file, "child")));
+    expect(mapCapabilityRoot(workspace, runDirectory, file)).toBe("/workspace/run/file");
   });
 
   it("names the rejected path in the error message", () => {

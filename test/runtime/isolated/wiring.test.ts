@@ -218,21 +218,25 @@ interface FakeControlOptions {
 
 function createFakeControl(options: FakeControlOptions = {}) {
   const sets: Array<{ sessionID: string; capabilities: CapabilitySet }> = [];
+  const setSignals: Array<AbortSignal | undefined> = [];
   const clears: string[] = [];
+  const clearSignals: Array<AbortSignal | undefined> = [];
   const client: ControlClient = {
     health: async () => {},
     async setCapabilities(sessionID, capabilities, signal) {
       sets.push({ sessionID, capabilities });
+      setSignals.push(signal);
       options.timeline?.push("set");
       await options.onSet?.(sessionID, capabilities, signal, sets.length);
     },
     async clearCapabilities(sessionID, signal) {
       clears.push(sessionID);
+      clearSignals.push(signal);
       options.timeline?.push("clear");
       await options.onClear?.(sessionID, signal, clears.length);
     },
   };
-  return { client, sets, clears };
+  return { client, sets, setSignals, clears, clearSignals };
 }
 
 interface BootInternals {
@@ -259,11 +263,7 @@ async function makeFoundry(
       },
       ...overrides,
     },
-    {
-      __createExecutor: factory,
-      __createControlClient: () => createFakeControl().client,
-      ...internals,
-    },
+    { __createExecutor: factory, ...internals },
   );
 }
 
@@ -711,6 +711,8 @@ describe("createFoundry capabilities (isolated)", () => {
       },
     ]);
     expect(control.clears).toEqual(["ses_1"]);
+    expect(control.setSignals).toEqual([undefined]);
+    expect(control.clearSignals).toEqual([undefined]);
     expect(timeline).toEqual(["set", "prompt", "clear"]);
   });
 
@@ -767,7 +769,7 @@ describe("createFoundry capabilities (isolated)", () => {
     expect(timeline).toEqual(["set", "prompt", "clear"]);
   });
 
-  it("treats an abort during set as an aborted run and clears", async () => {
+  it("treats an abort during set as an aborted run without clearing", async () => {
     const controller = new AbortController();
     const control = createFakeControl({
       onSet: () => {
@@ -791,7 +793,9 @@ describe("createFoundry capabilities (isolated)", () => {
     if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
     expect(terminal.result.status).toBe("aborted");
     expect(clientCalls.prompts).toEqual([]);
-    expect(control.clears).toEqual(["ses_1"]);
+    expect(control.setSignals).toEqual([controller.signal]);
+    expect(control.clears).toEqual([]);
+    expect(control.clearSignals).toEqual([]);
   });
 
   it("clears capabilities when a run aborts", async () => {
@@ -817,6 +821,8 @@ describe("createFoundry capabilities (isolated)", () => {
     expect(terminal?.type).toBe("run.completed");
     if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
     expect(terminal.result.status).toBe("aborted");
+    expect(control.setSignals).toEqual([controller.signal]);
+    expect(control.clearSignals).toEqual([undefined]);
     expect(timeline).toEqual(["set", "prompt", "clear"]);
   });
 
@@ -881,7 +887,8 @@ describe("createFoundry capabilities (isolated)", () => {
     const error = terminalError(events);
     expect(error.code).toBe("RUN_FAILED");
     expect(error.kind).toBe("environment");
-    expect(control.clears).toEqual(["ses_1"]);
+    expect(control.clears).toEqual([]);
+    expect(control.clearSignals).toEqual([]);
   });
 
   it("fails after run.started when a retry set fails", async () => {
@@ -925,13 +932,14 @@ describe("createFoundry capabilities (isolated)", () => {
     expect(error.code).toBe("RUN_FAILED");
     expect(error.kind).toBe("environment");
     expect(control.sets.map((entry) => entry.sessionID)).toEqual(["ses_1", "ses_2"]);
-    expect(control.clears).toEqual(["ses_1", "ses_2"]);
+    expect(control.clears).toEqual(["ses_1"]);
+    expect(control.clearSignals).toEqual([undefined]);
   });
 
   it.each<[string, CapabilitySet | undefined]>([
     ["no capability set", undefined],
     ["an empty capability set", {}],
-  ])("deletes instead of writing %s", async (_label, capabilities) => {
+  ])("makes no control calls with %s", async (_label, capabilities) => {
     const timeline: string[] = [];
     const control = createFakeControl({ timeline });
     const { foundry } = await makeCapabilityFoundry(control, { timeline });
@@ -944,8 +952,28 @@ describe("createFoundry capabilities (isolated)", () => {
 
     expect(result.status).toBe("completed");
     expect(control.sets).toEqual([]);
-    expect(control.clears).toEqual(["ses_1", "ses_1"]);
-    expect(timeline).toEqual(["clear", "prompt", "clear"]);
+    expect(control.clears).toEqual([]);
+    expect(timeline).toEqual(["prompt"]);
+  });
+
+  it.each<[string, CapabilitySet]>([
+    ["tools: []", { tools: [] }],
+    ["paths: []", { paths: [] }],
+  ])("PUTs %s instead of deleting", async (_label, capabilities) => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const { foundry } = await makeCapabilityFoundry(control, { timeline });
+
+    const result = await foundry.run("architect", {
+      prompt: "x",
+      directory: workspace,
+      capabilities,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(control.sets).toEqual([{ sessionID: "ses_1", capabilities }]);
+    expect(control.clears).toEqual(["ses_1"]);
+    expect(timeline).toEqual(["set", "prompt", "clear"]);
   });
 
   it("applies capabilities from a workflow step", async () => {

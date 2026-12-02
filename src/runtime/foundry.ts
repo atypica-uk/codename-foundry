@@ -672,33 +672,23 @@ export async function createFoundry(
         let state: AttemptState | undefined;
         let setupAborted = false;
         let setupFailure: FoundryError | undefined;
-        let cleared = false;
-
-        const clearCapabilities = async (): Promise<void> => {
-          if (cleared) return;
-          cleared = true;
-          if (!controlClient) return;
-          try {
-            await controlClient.clearCapabilities(sessionID);
-          } catch {}
-        };
+        let capabilitiesSet = false;
 
         try {
-          if (controlClient) {
-            try {
-              if (capabilities === undefined) {
-                await controlClient.clearCapabilities(sessionID, input.signal);
-              } else {
+          if (capabilities !== undefined) {
+            if (!controlClient) {
+              setupFailure = capabilityControlFailure(
+                new Error("Capability control channel is unavailable"),
+              );
+            } else {
+              try {
                 await controlClient.setCapabilities(sessionID, capabilities, input.signal);
+                capabilitiesSet = true;
+              } catch (error) {
+                if (input.signal?.aborted) setupAborted = true;
+                else setupFailure = capabilityControlFailure(error);
               }
-            } catch (error) {
-              if (input.signal?.aborted) setupAborted = true;
-              else setupFailure = capabilityControlFailure(error);
             }
-          } else if (capabilities !== undefined) {
-            setupFailure = capabilityControlFailure(
-              new Error("Capability control channel is unavailable"),
-            );
           }
 
           if (!setupAborted && setupFailure === undefined) {
@@ -716,7 +706,11 @@ export async function createFoundry(
             }
           }
         } finally {
-          await clearCapabilities();
+          if (capabilitiesSet && controlClient) {
+            try {
+              await controlClient.clearCapabilities(sessionID);
+            } catch {}
+          }
         }
 
         if (setupAborted) {

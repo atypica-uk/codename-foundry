@@ -55,6 +55,17 @@ function nearestExistingReal(root: string): string {
       } catch (error) {
         throw invalid(`Capability path is not accessible: ${root}`, error);
       }
+      if (suffix.length > 0) {
+        let isDirectory: boolean;
+        try {
+          isDirectory = statSync(real).isDirectory();
+        } catch (error) {
+          throw invalid(`Capability path is not accessible: ${root}`, error);
+        }
+        if (!isDirectory) {
+          throw invalid(`Capability path is not accessible: ${root}`);
+        }
+      }
       return suffix.length === 0 ? real : path.join(real, ...suffix);
     }
 
