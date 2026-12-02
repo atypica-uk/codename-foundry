@@ -58,8 +58,15 @@ await foundry.close();
 
 ## Security
 
-Foundry runs agents with tool access on the host it uses — your machine in
-embedded mode, the remote server's in client mode — and it is not a sandbox.
+Embedded and client modes run agents with tool access on the host they use —
+your machine in embedded mode, the remote server's in client mode — and neither
+is a sandbox. For an untrusted repository, `runtime: { mode: "isolated" }` runs
+the agent in a credential-free container with no network, a proxy sidecar holding
+provider keys, repository configuration and instructions suppressed, and
+tool/path guards; see [Runtime](docs/guide/runtime.md#isolated-executor). It is
+still not a complete sandbox: the workspace is writable (including any secrets
+in it), shell is arbitrary inside the container, the local server API and proxy
+token are reachable, and budgets and per-turn capabilities remain roadmap work.
 Read [SECURITY.md](SECURITY.md) and the
 [threat model](docs/security/threat-model.md) before pointing it at a repository
 you do not control.

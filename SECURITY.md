@@ -1,9 +1,12 @@
 # Security Policy
 
 Foundry runs AI agents that can read and modify files and call tools on the host
-it uses — your machine in embedded mode, the remote server's in client mode. It
-is a framework, **not a sandbox**. Before running it against a repository you do
-not control, read the [threat model](docs/security/threat-model.md).
+it uses — your machine in embedded mode, the remote server's in client mode, and
+a container in isolated mode. Embedded and client modes are a framework, **not a
+sandbox**. Isolated mode adds a container boundary, a credential-free agent and a
+model proxy, but it still has documented boundaries. Before running it against a
+repository you do not control, read the
+[threat model](docs/security/threat-model.md).
 
 ## Supported versions
 
@@ -25,9 +28,10 @@ continue privately.
 Please include:
 
 - the affected commit or version;
-- the runtime mode (`embedded` or `client`), model policy and agent/tool setup
-  needed to reproduce;
-- what an attacker controls (for example, the target repository contents);
+- the runtime mode (`embedded`, `client` or `isolated`), model policy and
+  agent/tool setup needed to reproduce;
+- what an attacker controls (for example, the target repository contents or a
+  custom container image);
 - the impact and, if possible, a minimal reproduction.
 
 Reports are handled on a best-effort basis. There is no bug bounty, and no
@@ -36,11 +40,14 @@ otherwise.
 
 ## In scope
 
-- Foundry's own code: descriptors, the bridge plugin, runtime, orchestration,
+- Foundry's own code: descriptors, the bridge plugin, runtime and orchestration,
   loaders and default configurations.
+- The isolated executor: configuration validation, container lifecycle and the
+  orphan reaper helper, the guard plugin, the model proxy, the host↔agent
+  handshake, the transport relays, generated configuration, and the image build.
 - The documented defaults themselves, including implicit allow-all permissions
-  and the loading of project-scoped OpenCode configuration, plugins or MCP
-  servers from the run directory and its ancestors.
+  in embedded mode and the loading of project-scoped OpenCode configuration,
+  plugins or MCP servers from the run directory and its ancestors.
 - Behaviours that are unsafe in a way the documentation does not disclose.
 - Documentation that materially misleads users about a security boundary.
 
@@ -49,6 +56,10 @@ otherwise.
 - Vulnerabilities in OpenCode, model providers, models or third-party plugins;
   report those upstream. Flaws in how Foundry loads or constrains them remain
   in scope.
+- Vulnerabilities in Docker/Podman, the container daemon or the host kernel.
+  Flaws in how Foundry configures containers remain in scope.
+- A malicious or compromised `image` or `containerCommand` chosen by the caller:
+  both are trusted inputs.
 - Malicious or incorrect content produced by a model (prompt injection payloads
   themselves are not a vulnerability in Foundry).
 - Deliberate choices beyond the documented defaults: giving the agent unrelated
@@ -59,20 +70,46 @@ otherwise.
 
 ## Current posture
 
-The embedded runtime executes in the caller's process with the caller's
+**Embedded.** The runtime executes in the caller's process with the caller's
 filesystem, environment and credentials. Agents that omit `permissions` default
 to allow-all so headless runs do not block on prompts. OpenCode also loads
 project-scoped configuration, plugins and MCP servers from the run directory
 **and its ancestors**; Foundry's tool and permission settings do not constrain
-those, and they execute with the caller's privileges. Partial permission lists are unsafe in headless
-runs: unmatched actions become `ask`, which Foundry cannot answer.
+those, and they execute with the caller's privileges. Partial permission lists
+are unsafe in headless runs: unmatched actions become `ask`, which Foundry
+cannot answer.
 
-There is no sandbox, filesystem jail, network isolation or credential broker;
-the planned isolated executor (roadmap H7) is not implemented.
+**Client.** Foundry connects to a remote OpenCode server. Local `tools` and
+`permissions` are inert; the remote server's configuration runs, and its
+isolation and credentials are the operator's responsibility.
 
-If you need isolation today, run Foundry inside a disposable environment you
-control, inspect the target repository's OpenCode configuration and every
-ancestor, and give the process only the credentials and files it needs.
+**Isolated.** `runtime: { mode: "isolated" }` runs the agent in a container with
+no network (`--network none`), a read-only root filesystem, dropped capabilities
+and no provider credentials. Provider keys live only in a proxy sidecar on a
+per-instance user-defined network; the agent reaches it through a loopback relay
+and `proxy.sock`. The host reaches the agent over `server.sock` only after an
+HMAC-SHA256 challenge-response handshake (and a socket-type check), and the IPC
+directory is mode `0700` outside the workspace. Repository OpenCode
+configuration, plugins, MCP servers and Claude instructions are suppressed. A
+guard plugin enforces a per-agent tool allowlist, path confinement under the
+workspace, no `ask` permissions, and denial of network, subagent, question,
+patch and unknown tools; the shell deny-list and forced Git configuration are
+best-effort, not a boundary. Startup inspects the locally built image (it never
+pulls) and fails closed with `RUNTIME_BOOT_FAILED` unless the guard, agents and
+models are ready.
+
+Even in isolated mode, the workspace is writable (including any `.env` or
+`.git/config` secrets), shell is arbitrary code inside the container, the local
+server API and its tokens are reachable by the agent, the proxy key can be used
+for any allowed model path while the run lives, and the container daemon and a
+caller-supplied image are trusted. A hard kill can orphan containers, the network
+and IPC directories, and the runtime does not reap them automatically. There are
+no per-run budgets or usage records (roadmap H10) and no per-turn capabilities
+(roadmap H7b); an agent's allowlist is fixed for the run.
+
+If you need stronger isolation than that, use a disposable host or VM you
+control, keep secrets out of the mounted workspace, build the image from this
+repository, and give the process only the credentials and files it needs.
 
 See the [threat model](docs/security/threat-model.md) for the full list of
 threats, non-protections and guidance.

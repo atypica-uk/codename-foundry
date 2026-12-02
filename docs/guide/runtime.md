@@ -4,11 +4,12 @@ The runtime is the thin layer that connects your descriptors to
 [OpenCode](https://opencode.ai/docs/). `createFoundry` builds a `Foundry` handle
 from a `FoundryConfig` and boots an OpenCode host lazily on the first run.
 
-> **Security:** the embedded host runs with your process's filesystem,
-> environment and credentials, and agents default to allow-all permissions
-> when none are set. Foundry is not a sandbox. Read the
-> [threat model](../security/threat-model.md) before running it against a
-> repository you do not control.
+> **Security:** embedded and client modes run with the host's filesystem,
+> environment and credentials, and embedded agents default to allow-all
+> permissions when none are set. Neither mode is a sandbox. Isolated mode adds a
+> credential-free container, a model proxy and tool guards, but still has
+> documented boundaries. Read the [threat model](../security/threat-model.md)
+> before running against a repository you do not control.
 
 ## Connection modes
 
@@ -17,7 +18,17 @@ from a `FoundryConfig` and boots an OpenCode host lazily on the first run.
 ```ts
 type RuntimeOptions =
   | { mode: "embedded" }                                              // default
-  | { mode: "client"; baseURL: string; headers?: Record<string, string> };
+  | { mode: "client"; baseURL: string; headers?: Record<string, string> }
+  | {
+      mode: "isolated";
+      image?: string;
+      containerCommand?: string;
+      workspace?: string;
+      proxy?: {
+        providerBaseURLs?: Record<string, string>;
+        credentials?: Record<string, string>;
+      };
+    };
 ```
 
 **Embedded (default).** The host runs in-process via `@opencode/sdk`. This is
@@ -40,6 +51,208 @@ the default. Install `@opencode/client` to use this mode; if it is missing or th
 server cannot be reached, boot fails with a `FoundryError` code
 `RUNTIME_BOOT_FAILED`.
 
+**Isolated.** Run the agent and its OpenCode host in a credential-free container
+with no network of its own. A sidecar proxy holds the provider API keys, and
+repository OpenCode configuration, plugins, MCP servers and instruction files are
+not loaded. This is the mode to use for an untrusted repository; the
+[isolated executor](#isolated-executor) section covers configuration, image
+build, credentials, transport and the honest boundaries.
+
+## Isolated executor
+
+`runtime: { mode: "isolated" }` is a container-backed executor. It requires a
+container runtime: Docker by default, or another CLI named by
+`containerCommand`. One container set is created per `Foundry` and starts lazily
+on the first run; concurrent runs share it.
+
+```ts
+const foundry = await createFoundry({
+  modelPolicy,
+  agents: [agent],
+  runtime: {
+    mode: "isolated",
+    workspace: "/srv/checkout",
+    image: "foundry/isolated:dev",
+    proxy: {
+      credentials: { anthropic: process.env.ANTHROPIC_API_KEY! },
+      // Ollama and unlisted providers need a reachable route:
+      // providerBaseURLs: { ollama: "http://host.docker.internal:11434" },
+    },
+  },
+});
+```
+
+- **Workspace.** `workspace` defaults to `process.cwd()` and is resolved once at
+  creation. It must be an absolute, existing directory; it must not be a
+  symlink, the filesystem root, `$HOME`, or an ancestor of `$HOME`. Each run's
+  `RunInput.directory` must resolve inside that workspace and is mapped to
+  `/workspace/<relative>`; anything else fails with `INVALID_DESCRIPTOR`. Pass
+  `input.directory` explicitly when the process working directory is outside the
+  workspace, because the default is `process.cwd()`.
+- **Lifetime.** Containers, the network and the IPC directory are removed by
+  `foundry.close()`, and on `SIGINT`/`SIGTERM`. A hard kill (`SIGKILL`, crash or
+  host reboot) can leave labelled containers, the network and the IPC directory
+  behind; the runtime does not automatically reap them. Clean up leftovers by
+  their `foundry.instance` label with the container CLI.
+- **Image.** Build the default image with `mise run isolated-image`, which builds
+  `foundry/isolated:dev` from `isolated/`. The executor only inspects the local
+  image; it never pulls. A missing image fails with `RUNTIME_BOOT_FAILED` and an
+  instruction to run that task. The gated isolated integration test labels its
+  build with a content hash (`foundry.source`) and rebuilds when the hash no
+  longer matches `isolated/`; `mise run isolated-image` always rebuilds. A custom
+  `image` is trusted exactly as supplied.
+- The image is a non-root Node 24 Debian slim with `git`, `ca-certificates` and
+  `ripgrep`.
+
+### Credentials and provider routes
+
+Provider keys are **API keys only**, resolved in this order:
+
+1. `proxy.credentials[providerID]`;
+2. the provider's host environment variable, for known providers.
+
+| Provider ID | Environment variable | Upstream |
+| --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com/v1` |
+| `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` |
+| `google` | `GOOGLE_GENERATIVE_AI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta` |
+| `mistral` | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` |
+
+`ollama` requires an explicit `proxy.providerBaseURLs.ollama` route and usually
+has no key. Any other provider ID needs both a `proxy.providerBaseURLs` entry and
+a key in `proxy.credentials` (the proxy uses bearer auth by default). Overrides
+for known providers change only the upstream URL; their registry auth and model
+paths still apply. Base URLs must be `http`/`https`, with no embedded
+credentials, query or fragment.
+
+Isolated mode does **not** read OpenCode's credential database, OAuth logins or
+external credentials. An OAuth-shaped value is rejected with
+`INVALID_DESCRIPTOR`; a missing key or route fails `createFoundry` with
+`MODEL_UNAVAILABLE`. Real keys live only in the proxy's mode-0600 env-file on the
+host, which is never mounted into the agent. The generated agent configuration
+contains the per-instance proxy token instead, so the agent can reach the proxy
+but never sees a provider key.
+
+### What isolated mode rejects
+
+Configuration and run inputs that cannot be made safe are rejected rather than
+silently weakened:
+
+- **Custom tools.** A non-empty `tools` config fails `createFoundry` with
+  `INVALID_DESCRIPTOR`; the bridge plugin and in-process tools are not used.
+- **`patch`-reliant policies.** `patch` is always denied. An agent that requests
+  `patch` without `write` or `edit` is rejected with `INVALID_DESCRIPTOR`; a
+  wildcard tool allowlist is rejected too.
+- **Host attachments.** `RunInput.files` fails the run with
+  `INVALID_DESCRIPTOR` before `run.started`.
+- **Caller-supplied sessions.** `RunInput.sessionID` is rejected for the same
+  reason: a session from another container or host is not valid here.
+- **Directories outside the workspace**, including symlinked escapes and
+  absolute paths elsewhere, fail with `INVALID_DESCRIPTOR`.
+- **Caller-owned transport.** `network` and `token` runtime options are rejected;
+  the executor always creates its own per-instance network, server password and
+  proxy token.
+- Requested tools outside the safe set are denied in the guard manifest rather
+  than loaded; unknown tools are denied at execution.
+
+### Transport and containers
+
+The agent container is the boundary; the transports do not add egress:
+
+- The agent runs with `--network none`: no bridge, no DNS, no gateway and no
+  published ports.
+- The host reaches the agent over the Unix socket `server.sock` in an
+  executor-owned IPC directory. Inside the agent container, a relay forwards
+  `server.sock` to the loopback server at `127.0.0.1:4096`.
+- The agent reaches models through a loopback relay at `127.0.0.1:4097`, which
+  forwards to the proxy's `proxy.sock`. The proxy container is the only component
+  with egress, attached to a per-instance user-defined network that the agent is
+  not on.
+- Before sending any HTTP bytes or the server password, the host sends
+  `FOUNDRY/1 <challenge>` and requires
+  `FOUNDRY/1 HMAC-SHA256(serverPassword, challenge)` back. It also `lstat`s the
+  path immediately before connecting and refuses a symlink or non-socket. After
+  the handshake it uses HTTP Basic `opencode:<serverPassword>`.
+- The IPC directory is mode `0700`, verified outside the workspace, and holds
+  the generated config, curated config directory, guard manifest, server password
+  and proxy environment file. Only the `sockets/` subdirectory is bind-mounted
+  into both containers, so the proxy env-file is never visible to the agent.
+- Both containers use a read-only root filesystem, `--cap-drop ALL`,
+  `no-new-privileges` and the host UID/GID; the agent also gets tmpfs for `/tmp`
+  and its home and XDG directories. No host environment is passed to the agent.
+
+### Guards
+
+The guard plugin is defense-in-depth inside the container, not a second sandbox:
+
+- **Per-agent tool allowlist.** The read-only manifest grants only the tools the
+  agent requested from `read`, `write`, `edit`, `glob`, `grep` and `shell`
+  (default: all six). Unknown and denied tools are never granted; a wildcard
+  allowlist is rejected at creation.
+- **Path confinement.** File tool paths are resolved through `realpath` and must
+  stay under the session directory, which must stay under `/workspace`; `..`,
+  absolute escapes and symlink escapes are denied. A shell workdir must stay
+  under `/workspace`.
+- **No `ask`.** Generated permissions never ask: an `ask` becomes `deny`. An
+  omitted or empty permission list still becomes allow-all, but the guard hooks
+  continue to enforce the allowlist, path rules and denials below.
+- **Denied tools.** `patch`, `cd`, subagents/tasks, questions/forms, `webfetch`,
+  `websearch`, browsers, MCP, machine/PTY and unknown tools are denied. Network
+  tools are denied rather than proxied, and the container has no network.
+- **Shell deny-list.** Obvious destructive and exfiltration commands are
+  rejected, including network clients, container/namespace tools, recursive
+  deletes of the workspace or session root, and `git push`/`remote`/`send-email`
+  and similar. Environment variables that look like credentials are scrubbed.
+  Git runs with forced configuration: global and system config disabled,
+  `safe.directory=*`, `core.hooksPath=/dev/null`, `core.fsmonitor=false` and an
+  empty `credential.helper`.
+- **This is best-effort.** The shell deny-list is not a boundary: shell is
+  arbitrary code inside the container. It does not cover every destructive
+  command (for example `find -delete`), and code can invoke tools with its own
+  environment. `ripgrep` is installed so `grep` works without network access.
+
+### Readiness
+
+After both containers start, Foundry polls the authenticated agent until:
+
+- the guard plugin is `active`;
+- every configured agent is listed; and
+- every configured model is listed (models are not fetched from models.dev).
+
+The default deadline is 10 seconds. A failure tears the container set down and
+surfaces as `run.failed` with `RUNTIME_BOOT_FAILED` before `run.started`; no
+session is created, and the next run may retry startup. Configuration errors are
+thrown directly by `createFoundry` (`INVALID_DESCRIPTOR` or
+`MODEL_UNAVAILABLE`), before any container work.
+
+### Honest boundaries
+
+Isolated mode protects host credentials and files outside the workspace,
+repository OpenCode configuration and instructions, and general egress. It does
+**not** provide a hard multi-tenant sandbox. In particular:
+
+- **The workspace is writable.** Everything in it, including `.env`, `.git/config`
+  and any secrets committed or placed there, is visible to and modifiable by the
+  agent. Keep unrelated secrets out of the workspace.
+- **Shell is arbitrary inside the container.** The deny-list reduces accidents;
+  it is not a security boundary. The agent can run code, change files in the
+  workspace, and consume container resources.
+- **The local server API and tokens are reachable.** The agent process can call
+  the loopback server and read the server password and proxy token from its own
+  mounts. The proxy token only reaches configured provider paths; provider keys
+  remain in the proxy.
+- **Proxy key scope.** While the run lives, the proxy can use the real provider
+  key for any allowed model path under the configured base URL, including on
+  behalf of a malicious agent. There are no per-call credentials or budgets.
+- **No budgets or usage records yet (roadmap H10)** and **no per-turn
+  capabilities yet (roadmap H7b)**. An agent's tool allowlist is fixed for the
+  whole run.
+- **The container runtime is trusted.** Docker/Podman and its daemon are
+  privileged, and a caller-supplied image is trusted. A hard kill can leave
+  labelled containers, the network and the IPC directory behind; the runtime
+  does not reap them automatically.
+
 ## Requirements and providers
 
 - **Node ≥ 24.** The embedded host uses the SDK's `await using` support.
@@ -48,9 +261,11 @@ server cannot be reached, boot fails with a `FoundryError` code
   Ollama are configured through OpenCode, and you select one per tier by its
   provider ID in the `ModelPolicy` (for example `anthropic`, `openrouter`,
   `ollama`).
-- Provider authentication is handled by OpenCode. In practice you supply the
-  provider's key in the environment — for example `OPENROUTER_API_KEY` — or via
-  your existing OpenCode login.
+- Provider authentication is handled by OpenCode in embedded and client modes.
+  In practice you supply the provider's key in the environment — for example
+  `OPENROUTER_API_KEY` — or via your existing OpenCode login. Isolated mode does
+  not use the OpenCode login: keys come from `proxy.credentials` or the provider
+  environment variable, and only the proxy sees them.
 
 ```ts
 const modelPolicy = defineModelPolicy({
@@ -264,12 +479,17 @@ All failures across the foundation normalize to a single `FoundryError` with a
 
 | Code | Meaning |
 | --- | --- |
-| `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …) or the retry config failed validation. |
+| `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …) or the retry config failed validation, or isolated mode rejected an unsupported config or run input (custom tools, a `patch`-only policy, host attachments, a caller session, a directory outside the workspace, or OAuth-shaped credentials). |
 | `UNKNOWN_AGENT` | A run or step referenced an agent id that isn't registered. |
-| `RUNTIME_BOOT_FAILED` | The OpenCode host failed to start (for example, the embedded SDK failed to initialise, or client mode could not reach its server). |
+| `RUNTIME_BOOT_FAILED` | The OpenCode host failed to start (for example, the embedded SDK failed to initialise, client mode could not reach its server, or the isolated image, containers or readiness checks failed). |
 | `RUN_FAILED` | A run failed during execution. |
-| `MODEL_UNAVAILABLE` | A configured or resolved model is unavailable: an unknown model at the first-run check, or a failure classified as `model_unavailable`. |
+| `MODEL_UNAVAILABLE` | A configured or resolved model is unavailable: an unknown model at the first-run check, a missing isolated provider key or route, or a failure classified as `model_unavailable`. |
 | `ARTIFACT_VALIDATION_FAILED` | A step's output was not valid structured JSON or did not satisfy its artifact schema; the message names the failing field when schema validation fails. |
+
+Isolated configuration errors are thrown by `createFoundry` before any container
+starts. Container start, readiness and connection failures surface as
+`run.failed` with `RUNTIME_BOOT_FAILED` before `run.started`; unsupported run
+inputs fail the same way with `INVALID_DESCRIPTOR`.
 
 `kind` is the disposition the resilience layer uses:
 
@@ -355,6 +575,7 @@ const result = await foundry.run("assistant", {
 
 - [API reference: `createFoundry`](../api/functions/createFoundry.md)
 - [API reference: `FoundryConfig`](../api/interfaces/FoundryConfig.md)
+- [API reference: `IsolatedRuntimeOptions`](../api/interfaces/IsolatedRuntimeOptions.md)
 - [API reference: `FoundryEvent`](../api/type-aliases/FoundryEvent.md)
 - [API reference: `FoundryError`](../api/classes/FoundryError.md)
 - [API reference: `FoundryErrorKind`](../api/type-aliases/FoundryErrorKind.md)
