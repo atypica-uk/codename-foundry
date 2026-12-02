@@ -11,3 +11,4 @@
 - [ ] `mise run docs-check` passes (if the public API changed; run `mise run docs`)
 - [ ] Public API additions/changes have JSDoc
 - [ ] Affected `docs/guide/` pages updated
+- [ ] Deferred findings fixed, or persisted with the location named (roadmap / area follow-ups / issue) — see `AGENTS.md`

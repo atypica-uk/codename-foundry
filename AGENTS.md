@@ -27,11 +27,20 @@ Persist it in one of these, in order of preference:
 
 Rules:
 
-- Before finishing a task or PR, re-read the deferred findings from its reviews
-  and make sure each one is either fixed, in `docs/roadmap.md`, in an area
-  follow-up file, or in an issue. Silent discards are defects.
-- When a follow-up is fixed, remove or close its entry and cite the PR that
-  fixed it.
+- Before finishing a task or PR, enumerate every deferred finding from its
+  reviews and record its disposition: fixed, or persisted with where. Findings
+  in code the PR touches must be fixed (or escalated as blocking with the
+  reviewer); only genuinely out-of-scope gaps may be deferred. Silent discards
+  are defects.
+- Reviewers: confirm each finding is fixed or persisted, and that the location
+  is named. Do not approve a PR that defers a defect it introduced.
+- When a follow-up is fixed, do not silently delete it: move it to a `Done` /
+  `Closed` section in the same file (or `docs/roadmap.md`'s `Done`) with the PR
+  number, so the audit trail survives.
+- IDs are unique within an area file (or prefixed by area, e.g. `ISO-FUP-1`) and
+  are never reused.
+- Release-gating deferrals belong in `docs/roadmap.md`'s `Before going public`
+  section, not `Later` (nothing in `Later` blocks a release).
 - Do not invent a new follow-up file per task; extend the area file or the
   roadmap.
 - The rule applies to documentation gaps, test gaps, security residuals and
@@ -39,7 +48,8 @@ Rules:
 
 ## Definition of done
 
-A change is ready when the checklist in `CONTRIBUTING.md` passes:
+A change is ready when the checklist in `CONTRIBUTING.md` passes. That file is
+the authoritative checklist; run it in full, plus:
 
 ```sh
 mise run test
@@ -68,8 +78,10 @@ deferred item is persisted as above.
 
 - `src/` — the package; `src/runtime/isolated/` is the container executor.
 - `isolated/` — the runner image (server, relays, proxy, guard plugin).
+- `agents/` — reference markdown agents (architect, engineer, reviewer).
+- `examples/` — runnable examples and the factory runner.
 - `test/` — unit tests; `test/integration/` is gated and excluded from `mise run test`.
 - `docs/guide/` — hand-written guides; `docs/api/` is generated, never edit it.
-- `docs/superpowers/specs/` and `plans/` — design records; do not rewrite them
+- `docs/superpowers/specs/` and `docs/superpowers/plans/` — design records; do not rewrite them
   to hide history, add a new dated spec instead.
 - `docs/roadmap.md` — the working list; keep it current.
