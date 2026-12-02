@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import type { IsolatedRuntimeOptions } from "../../config/config";
 import type { AgentDescriptor } from "../../descriptors/agent";
@@ -158,9 +158,31 @@ function assertBaseURL(providerID: string, value: string): string {
   return value;
 }
 
+function systemHome(): string | undefined {
+  try {
+    const home = userInfo().homedir;
+    if (home) return home;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function resolveHome(): string | undefined {
   const configured = process.env.HOME?.trim();
-  const home = configured === undefined || configured === "" ? homedir() : configured;
+  let home: string | undefined;
+  if (configured === undefined || configured === "") {
+    home = systemHome();
+    if (home === undefined) {
+      try {
+        home = homedir();
+      } catch {
+        home = undefined;
+      }
+    }
+  } else {
+    home = configured;
+  }
   if (!home) return undefined;
   try {
     return realpathSync(home);
@@ -245,7 +267,7 @@ function collectModels(
 function assertOptionsShape(options: IsolatedRuntimeOptions): void {
   const record = options as unknown as Record<string, unknown>;
   if (Object.hasOwn(record, "network")) {
-    invalid("Isolated mode always uses an internal executor-owned network");
+    invalid("Isolated mode always uses a no-network agent and an executor-owned IPC directory");
   }
   if (Object.hasOwn(record, "token")) {
     invalid("Isolated mode generates its own server password and proxy token");
@@ -253,7 +275,7 @@ function assertOptionsShape(options: IsolatedRuntimeOptions): void {
   const proxy = record.proxy as Record<string, unknown> | undefined;
   if (proxy && typeof proxy === "object") {
     if (Object.hasOwn(proxy, "network")) {
-      invalid("Isolated mode always uses an internal executor-owned network");
+      invalid("Isolated mode always uses a no-network agent and an executor-owned IPC directory");
     }
     if (Object.hasOwn(proxy, "token")) {
       invalid("Isolated mode generates its own proxy token");

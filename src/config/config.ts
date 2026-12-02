@@ -3,7 +3,7 @@ import type { ModelPolicy } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
 import type { RetryConfig } from "../runtime/resilience";
 
-/** Options for the credential-free container runtime; the network is always internal and executor-owned. */
+/** Options for the credential-free container runtime; the agent has no network and uses an executor-owned Unix-socket IPC directory. */
 export interface IsolatedRuntimeOptions {
   mode: "isolated";
   image?: string;

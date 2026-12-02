@@ -3,9 +3,11 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -99,6 +101,11 @@ function ok(overrides: Partial<ContainerRunResult> = {}): ContainerRunResult {
 }
 
 function defaultResponse(args: readonly string[]): ContainerRunResult {
+  if (args[0] === "run" && args.includes("--env-file")) {
+    const socketsDir = mountSource(args, "/run/foundry");
+    writeFileSync(path.join(socketsDir, "proxy.sock"), "");
+    return ok({ stdout: "container-id\n" });
+  }
   if (args[0] === "run") return ok({ stdout: "container-id\n" });
   if (args[0] === "inspect") return ok({ stdout: "true\n" });
   return ok();
@@ -536,6 +543,54 @@ describe("startContainerSet", () => {
     expect(runner.count((args) => args[0] === "run")).toBe(1);
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
     expect(runner.count((args) => args[0] === "network")).toBe(0);
+  });
+
+  it("fails boot and tears down when the proxy runs but its socket never appears", async () => {
+    const runner = new RecordingRunner((args) =>
+      args[0] === "run" && args.includes("--env-file") ? ok() : undefined,
+    );
+    const resolved = makeResolved();
+
+    await expect(
+      startContainerSet(
+        resolved,
+        makeManifest(),
+        "{}",
+        options(runner.run, { proxySocketTimeoutMs: 20, proxySocketIntervalMs: 2 }),
+      ),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("Proxy socket did not appear"),
+    });
+
+    expect(runner.count((args) => args[0] === "run")).toBe(1);
+    expect(runner.count((args) => args[0] === "rm")).toBe(2);
+    expect(runner.count((args) => args[0] === "network")).toBe(0);
+  });
+
+  it("removes the IPC dir when signal installation throws", async () => {
+    const runner = new RecordingRunner();
+    const ipcRoot = makeWorkspace();
+    const signals: SignalSource = {
+      on: () => {
+        throw new Error("signal boom");
+      },
+    };
+
+    await expect(
+      startContainerSet(
+        makeResolved(),
+        makeManifest(),
+        "{}",
+        options(runner.run, { signals, ipcRoots: [ipcRoot] }),
+      ),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("signal boom"),
+    });
+
+    expect(readdirSync(ipcRoot)).toEqual([]);
+    expect(runner.count(() => true)).toBe(0);
   });
 
   it("tears down when the agent fails to start", async () => {

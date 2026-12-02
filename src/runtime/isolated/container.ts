@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -109,6 +110,8 @@ export interface ContainerSetOptions {
   readiness?: ReadinessOptions;
   commandTimeoutMs?: number;
   ipcRoots?: readonly string[];
+  proxySocketTimeoutMs?: number;
+  proxySocketIntervalMs?: number;
 }
 
 const SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
@@ -583,6 +586,21 @@ function readinessFailure(
 const defaultSleep = (milliseconds: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+async function waitForProxySocket(
+  socketPath: string,
+  timeoutMs: number,
+  intervalMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (existsSync(socketPath)) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await defaultSleep(Math.min(intervalMs, remaining));
+  }
+  throw bootFailed(`Proxy socket did not appear: ${socketPath}`);
+}
+
 const READINESS_TIMEOUT_MESSAGE = "readiness request timed out";
 
 function probeWithDeadline(
@@ -705,13 +723,19 @@ export async function startContainerSet(
     return closed;
   };
 
-  removeSignals = installSignals(
-    () => (startupComplete ? close() : startupDone.then(() => close())),
-    signals,
-  );
+  try {
+    removeSignals = installSignals(
+      () => (startupComplete ? close() : startupDone.then(() => close())),
+      signals,
+    );
+  } catch (error) {
+    rmSync(ipcDir, { recursive: true, force: true });
+    throw normalizeBoot(error);
+  }
 
   try {
     mkdirSync(socketsDir, { mode: 0o700 });
+    chmodSync(socketsDir, 0o700);
     mkdirSync(curatedDir, { mode: 0o700 });
     writeFileSync(configFile, configContent, { mode: 0o600 });
     writeFileSync(passwordFile, resolved.serverPassword, { mode: 0o600 });
@@ -729,6 +753,11 @@ export async function startContainerSet(
     if (running !== "true") {
       throw bootFailed(`Proxy container "${resolved.proxyName}" is not running`);
     }
+    await waitForProxySocket(
+      path.join(socketsDir, PROXY_SOCKET_NAME),
+      options.proxySocketTimeoutMs ?? READINESS_TIMEOUT_MS,
+      options.proxySocketIntervalMs ?? READINESS_INTERVAL_MS,
+    );
     await mustRun(
       runner,
       agentRunArgs(resolved, ownerPID, uid, gid, {

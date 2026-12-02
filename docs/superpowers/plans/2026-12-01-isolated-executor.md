@@ -59,7 +59,7 @@
 - `mapWorkspacePath(workspace, directory): string` → `/workspace/<rel>`; realpath containment; outside → `INVALID_DESCRIPTOR`.
 - `AgentManifest` + `buildManifest(policy, agents)`.
 - `generateOpenCodeConfig(resolved, manifest): string` — exact spec §6.2 shape: `providers.<id>.settings.baseURL = http://127.0.0.1:4097/<providerID>` and `settings.apiKey = resolved.proxyToken`, provider `models`, agents with `system`/`permissions`, `mcp:{}`, absolute guard plugin, no tools.
-- `Executor` interface `{ start(): Promise<{ baseURL; headers; waitReady(client: ReadinessClient): Promise<void> }>; close(): Promise<void> }`; `ReadinessClient { agent:{list}; plugin:{list}; model:{list} }`.
+- `Executor` interface `{ start(): Promise<{ baseURL; headers; ipcDir; socketPath; waitReady(client: ReadinessClient): Promise<void> }>; close(): Promise<void> }`; `ReadinessClient { agent:{list}; plugin:{list}; model:{list} }`.
 
 - [ ] Tests: every reject path; defaults/overrides; registry entries and auth schemes; secrets differ; directory mapping; manifest shape; generated config has no real key, correct provider/agent/mcp/plugin shapes, and parses as JSON.
 - [ ] Implement; call validation from `createFoundry` before any host/container work when isolated.
@@ -75,7 +75,7 @@
 
 **Interfaces:**
 - `ContainerRunner` injected `(args, opts)` with stdout/stderr/code.
-- `startContainerSet(resolved, manifest, configContent): Promise<IsolatedContainer>`; `IsolatedContainer { baseURL; headers; waitReady(client): Promise<void>; close(): Promise<void> }`.
+- `startContainerSet(resolved, manifest, configContent): Promise<IsolatedContainer>`; `IsolatedContainer { baseURL; headers; ipcDir; socketPath; waitReady(client): Promise<void>; close(): Promise<void> }`.
 - `createExecutor(resolved, manifest, configContent): Executor` implements Task 1's interface by composing `startContainerSet` and `waitReady` (fixed readiness cwd `/workspace`).
 - `waitReady(client)` polls 100 ms/10 s: guard `active`, agents present, models present.
 - `reapOrphans(runner, ownerPID, olderThanMs)` removes labelled resources only when the owner PID is dead.

@@ -6,7 +6,7 @@
 
 # Interface: IsolatedRuntimeOptions
 
-Options for the credential-free container runtime; the network is always internal and executor-owned.
+Options for the credential-free container runtime; the agent has no network and uses an executor-owned Unix-socket IPC directory.
 
 ## Properties
 

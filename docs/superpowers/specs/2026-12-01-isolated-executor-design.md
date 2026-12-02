@@ -166,7 +166,7 @@ user; it only removes resources whose `foundry.owner` PID is no longer alive
 - `ServerProcess.start` per the spike; DB path under the tmpfs HOME; shutdown by
   interrupting the fiber, never `server.shutdown`.
 - Generated config sets `providers.<id>.settings.baseURL` to
-  `http://proxy:4096/<providerID>`, a placeholder key in the provider's expected
+  `http://127.0.0.1:4097/<providerID>`, a placeholder key in the provider's expected
   credential field, `providers.<id>.models` with the configured model entries,
   `agents` (`system`, `description`, `mode`, `model`, `permissions`), `mcp: {}`,
   `plugins: ["/opt/foundry/plugins/guard"]`, no project plugins and no extra

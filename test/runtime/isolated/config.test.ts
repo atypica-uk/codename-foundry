@@ -7,7 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { createFoundry } from "../../../src/runtime/foundry";
 import { defineAgent } from "../../../src/descriptors/agent";
@@ -614,11 +614,13 @@ describe("resolveIsolatedConfig", () => {
   it("treats an empty HOME as unset and still rejects the real home directory", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
     vi.stubEnv("HOME", "");
+    const realHome = userInfo().homedir;
+    expect(realHome).not.toBe("");
 
     expectCode(
       () =>
         resolveIsolatedConfig(
-          options({ workspace: homedir() }),
+          options({ workspace: realHome }),
           singleProviderPolicy("anthropic"),
           agents,
         ),
