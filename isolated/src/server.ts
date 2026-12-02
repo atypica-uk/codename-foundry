@@ -18,7 +18,7 @@ export const SERVER_SOCKET_PATH = "/run/foundry/server.sock";
 /** The Unix socket the proxy container listens on. */
 export const PROXY_SOCKET_PATH = "/run/foundry/proxy.sock";
 
-/** The sqlite database path inside the agent container's tmpfs HOME. */
+/** The sqlite database path under the agent container's tmpfs `/tmp`. */
 export const DEFAULT_DATABASE_PATH = "/tmp/opencode/state.db";
 
 /** The curated, empty global config directory baked into the image. */
@@ -244,7 +244,7 @@ export function resolveConfigContent(env: ServerEnvironment = process.env): stri
 export function createAgentServerOptions(env: ServerEnvironment = process.env) {
   return {
     password: resolveServerPassword(env),
-    hostname: "0.0.0.0",
+    hostname: "127.0.0.1",
     port: AGENT_SERVER_PORT,
     database: { path: env.FOUNDRY_DB_PATH ?? DEFAULT_DATABASE_PATH },
     models: { fetch: false },
@@ -284,12 +284,29 @@ async function runAgent(env: ServerEnvironment): Promise<void> {
     if (stopping) return;
     stopping = true;
     console.error(JSON.stringify({ event: "stopping", signal }));
-    await Effect.runPromise(Fiber.interrupt(fiber) as Effect.Effect<void, never, never>);
-    await relays.close();
-    console.error(JSON.stringify({ event: "stopped" }));
-    process.exit(0);
+    try {
+      await Effect.runPromise(Fiber.interrupt(fiber) as Effect.Effect<void, never, never>);
+    } finally {
+      await relays.close().catch(() => undefined);
+      console.error(JSON.stringify({ event: "stopped" }));
+      process.exit(0);
+    }
   };
   installStopHandlers(stop);
+
+  try {
+    await Effect.runPromise(Fiber.join(fiber) as Effect.Effect<void, unknown, never>);
+  } catch (error) {
+    if (stopping) return;
+    console.error(
+      JSON.stringify({
+        event: "failed",
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    await relays.close().catch(() => undefined);
+    process.exit(1);
+  }
 }
 
 async function runProxy(env: ServerEnvironment): Promise<void> {

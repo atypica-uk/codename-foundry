@@ -114,12 +114,14 @@ export function proxyConfigFromEnvironment(
     env.FOUNDRY_CREDENTIALS,
     "FOUNDRY_CREDENTIALS",
   ) as Record<string, string>;
-  return {
+  const config: ProxyConfig = {
     token,
     routes,
     credentials,
     socketPath: env.FOUNDRY_PROXY_SOCKET ?? DEFAULT_PROXY_SOCKET,
   };
+  validateProxyConfig(config);
+  return config;
 }
 
 function splitURL(rawURL: string): { rawPath: string; rawQuery: string } | undefined {
@@ -143,11 +145,12 @@ function decodeSegments(rawPath: string): string[] | undefined {
     if (
       segment === "." ||
       segment === ".." ||
+      segment.includes("%") ||
       segment.includes("/") ||
       segment.includes("\\") ||
       segment.includes("?") ||
       segment.includes("#") ||
-      segment.includes("\0")
+      /[\u0000-\u0020\u007f]/.test(segment)
     ) {
       return undefined;
     }
@@ -229,6 +232,89 @@ function parseUpstream(baseURL: string): Upstream {
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function configError(message: string): never {
+  throw new Error(`Invalid proxy config: ${message}`);
+}
+
+function validateAuth(providerID: string, auth: unknown): void {
+  if (!isRecord(auth)) configError(`route "${providerID}" auth must be an object`);
+  switch (auth.type) {
+    case "bearer":
+    case "none":
+      return;
+    case "header":
+      if (typeof auth.header !== "string" || auth.header.trim() === "") {
+        configError(`route "${providerID}" header auth requires a header name`);
+      }
+      if (auth.headers !== undefined) {
+        if (!isRecord(auth.headers)) {
+          configError(`route "${providerID}" auth headers must be an object`);
+        }
+        for (const [name, value] of Object.entries(auth.headers)) {
+          if (typeof value !== "string" || name.trim() === "") {
+            configError(`route "${providerID}" auth headers must be strings`);
+          }
+        }
+      }
+      return;
+    case "query":
+      if (typeof auth.parameter !== "string" || auth.parameter.trim() === "") {
+        configError(`route "${providerID}" query auth requires a parameter name`);
+      }
+      return;
+    default:
+      configError(`route "${providerID}" has an unknown auth type`);
+  }
+}
+
+/** Validates the proxy token, routes, credentials and auth shapes before the listener starts. */
+export function validateProxyConfig(config: ProxyConfig): void {
+  if (typeof config.token !== "string" || config.token === "") {
+    configError("a non-empty token is required");
+  }
+  if (!isRecord(config.routes)) configError("routes must be an object");
+  if (!isRecord(config.credentials)) configError("credentials must be an object");
+  for (const [providerID, value] of Object.entries(config.credentials)) {
+    if (typeof value !== "string" || value === "") {
+      configError(`credential for "${providerID}" must be a non-empty string`);
+    }
+  }
+  for (const [providerID, value] of Object.entries(config.routes)) {
+    if (providerID.trim() === "") configError("route provider ids must be non-empty");
+    if (!isRecord(value)) configError(`route "${providerID}" must be an object`);
+    if (typeof value.baseURL !== "string" || value.baseURL.trim() === "") {
+      configError(`route "${providerID}" requires a baseURL`);
+    }
+    try {
+      parseUpstream(value.baseURL);
+    } catch (error) {
+      configError(
+        `route "${providerID}" has an invalid baseURL: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+    if (
+      !Array.isArray(value.modelPaths) ||
+      value.modelPaths.length === 0 ||
+      !value.modelPaths.every((path) => typeof path === "string" && path !== "")
+    ) {
+      configError(`route "${providerID}" requires non-empty modelPaths`);
+    }
+    validateAuth(providerID, value.auth);
+  }
+  if (
+    config.socketPath !== undefined &&
+    (typeof config.socketPath !== "string" || config.socketPath.trim() === "")
+  ) {
+    configError("socketPath must be a non-empty string");
+  }
+}
+
 function connectionTokens(headers: IncomingHttpHeaders): Set<string> {
   const value = firstHeader(headers.connection);
   if (value === undefined) return new Set();
@@ -262,7 +348,12 @@ function buildTarget(match: RouteMatch, upstream: Upstream): string {
     query.set(match.route.auth.parameter, match.credential ?? "");
   }
   const search = query.toString();
-  return `${upstream.basePath}${match.modelPath}${search === "" ? "" : `?${search}`}`;
+  const encodedPath = `/${match.modelPath
+    .slice(1)
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/")}`;
+  return `${upstream.basePath}${encodedPath}${search === "" ? "" : `?${search}`}`;
 }
 
 function injectAuth(headers: Record<string, string | string[]>, route: ProxyRoute, credential: string | undefined): void {
@@ -326,23 +417,34 @@ export function handleProxyRequest(
     return;
   }
 
-  const upstreamRequest = upstream.request(
-    {
-      method: request.method,
-      headers,
-      path: target,
-      ...(upstream.socketPath === undefined
-        ? { hostname: upstream.hostname, port: upstream.port }
-        : { socketPath: upstream.socketPath }),
-    },
-    (upstreamResponse) => {
-      const tokens = connectionTokens(upstreamResponse.headers);
-      const responseHeaders = filterHeaders(upstreamResponse.headers, tokens);
-      response.writeHead(upstreamResponse.statusCode ?? 502, responseHeaders);
-      upstreamResponse.pipe(response);
-      upstreamResponse.on("error", () => response.destroy());
-    },
-  );
+  let upstreamRequest: ReturnType<Upstream["request"]>;
+  try {
+    upstreamRequest = upstream.request(
+      {
+        method: request.method,
+        headers,
+        path: target,
+        ...(upstream.socketPath === undefined
+          ? { hostname: upstream.hostname, port: upstream.port }
+          : { socketPath: upstream.socketPath }),
+      },
+      (upstreamResponse) => {
+        const tokens = connectionTokens(upstreamResponse.headers);
+        const responseHeaders = filterHeaders(upstreamResponse.headers, tokens);
+        response.writeHead(upstreamResponse.statusCode ?? 502, responseHeaders);
+        upstreamResponse.pipe(response);
+        upstreamResponse.on("error", () => response.destroy());
+      },
+    );
+  } catch (error) {
+    request.resume();
+    sendJSON(
+      response,
+      400,
+      error instanceof Error ? error.message : "Invalid provider request path",
+    );
+    return;
+  }
 
   upstreamRequest.on("error", () => {
     sendJSON(response, 502, "Upstream request failed");
@@ -366,6 +468,7 @@ function removeSocket(socketPath: string): void {
  * removes the socket file.
  */
 export async function startProxy(config: ProxyConfig): Promise<RunningProxy> {
+  validateProxyConfig(config);
   const socketPath = config.socketPath ?? DEFAULT_PROXY_SOCKET;
   mkdirSync(dirname(socketPath), { recursive: true });
   removeSocket(socketPath);

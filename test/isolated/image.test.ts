@@ -91,7 +91,7 @@ describe("agent server entrypoint", () => {
       FOUNDRY_CONFIG_CONTENT: JSON.stringify({ agents: {}, mcp: {} }),
     });
 
-    expect(options.hostname).toBe("0.0.0.0");
+    expect(options.hostname).toBe("127.0.0.1");
     expect(options.port).toBe(AGENT_SERVER_PORT);
     expect(options.database.path).toBe(DEFAULT_DATABASE_PATH);
     expect(options.models.fetch).toBe(false);

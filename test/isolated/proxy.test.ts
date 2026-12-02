@@ -223,6 +223,9 @@ describe("proxy authentication and routing", () => {
       "/openai/..%2fchat/completions",
       "/openai/%2fchat/completions",
       "/openai/%5c..%5cchat/completions",
+      "/openai/%252e%252e/chat/completions",
+      "/openai/%252fchat%252fcompletions",
+      "/openai/chat%20completions",
     ]) {
       const response = await proxyRequest(current.socketPath!, path, {
         headers: { authorization: `Bearer ${TOKEN}` },
@@ -282,7 +285,7 @@ describe("proxy authentication and routing", () => {
 
     expect(response.status).toBe(200);
     const url = new URL(upstream!.requests[0].url, "http://upstream");
-    expect(url.pathname).toBe("/models/gemini-1.5:generateContent");
+    expect(decodeURIComponent(url.pathname)).toBe("/models/gemini-1.5:generateContent");
     expect(url.searchParams.get("key")).toBe("real-google-key");
     expect(url.searchParams.get("alt")).toBe("sse");
     expect(url.searchParams.get("key")).not.toBe(TOKEN);
@@ -298,10 +301,14 @@ describe("proxy authentication and routing", () => {
       headers: { authorization: "Bearer " + TOKEN },
     });
     const queryToken = await proxyRequest(current.socketPath!, "/google/models?key=" + TOKEN);
+    const googleHeader = await proxyRequest(current.socketPath!, "/google/models", {
+      headers: { "x-goog-api-key": TOKEN },
+    });
 
     expect(header.status).toBe(200);
     expect(query.status).toBe(200);
     expect(queryToken.status).toBe(200);
+    expect(googleHeader.status).toBe(200);
   });
 });
 
@@ -374,5 +381,78 @@ describe("proxy allowlist and streaming", () => {
     expect(response.status).toBe(200);
     expect(response.headers["proxy-authenticate"]).toBeUndefined();
     expect(response.headers["x-secret"]).toBeUndefined();
+  });
+});
+
+describe("proxy bodies, upstream errors and startup validation", () => {
+  it("forwards a POST JSON body unchanged", async () => {
+    const current = await setup();
+    upstream!.respond((request, write) => {
+      write(
+        JSON.stringify({
+          method: request.method,
+          body: request.body,
+          contentType: request.headers["content-type"],
+        }),
+      );
+    });
+
+    const payload = JSON.stringify({
+      model: "gpt-4o",
+      messages: [{ role: "user", content: "hello" }],
+    });
+    const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: payload,
+    });
+
+    expect(response.status).toBe(200);
+    const captured = JSON.parse(response.body) as {
+      method: string;
+      body: string;
+      contentType: string;
+    };
+    expect(captured.method).toBe("POST");
+    expect(captured.body).toBe(payload);
+    expect(captured.contentType).toBe("application/json");
+    expect(upstream!.requests[0].body).toBe(payload);
+  });
+
+  it("passes non-2xx status, body and headers through", async () => {
+    const current = await setup();
+
+    for (const [status, message] of [
+      [429, "slow down"],
+      [500, "boom"],
+    ] as const) {
+      upstream!.respond((_request, write, response) => {
+        response.statusCode = status;
+        response.setHeader("content-type", "application/json");
+        response.setHeader("x-upstream-status", String(status));
+        write(JSON.stringify({ error: message }));
+      });
+
+      const response = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ input: message }),
+      });
+
+      expect(response.status).toBe(status);
+      expect(response.body).toBe(JSON.stringify({ error: message }));
+      expect(response.headers["content-type"]).toContain("application/json");
+      expect(response.headers["x-upstream-status"]).toBe(String(status));
+    }
+  });
+
+  it("fails boot when a route is missing its model paths", async () => {
+    const current = await setup();
+    (current.routes.openai as unknown as Record<string, unknown>).modelPaths = undefined;
+
+    await expect(startProxy(current)).rejects.toThrow(/modelPaths/);
   });
 });
