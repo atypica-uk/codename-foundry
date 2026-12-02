@@ -241,8 +241,8 @@ interface CapabilitySet {
   `INVALID_DESCRIPTOR`. A known tool the manifest does not allow simply stays
   denied; it never falls back to the manifest allowlist.
 - **Path space.** `paths` are absolute **host** roots. Each must resolve inside
-  the run directory (the `directory` of the run or step) through `realpath`, so
-  `..`, sibling prefixes and symlink escapes are rejected before the prompt.
+  the run directory (the directory of the run or workflow) through `realpath`,
+  so `..`, sibling prefixes and symlink escapes are rejected before the prompt.
   They are mapped to container paths for the guard, which re-realpath-checks
   them. Omitted `paths` means today's run-directory jail; `paths: []` denies all
   file tools. A path cap cannot widen beyond the run directory.
@@ -307,8 +307,9 @@ set or authentication failure is `RUN_FAILED` (`environment`) before
 `run.started` on the first attempt and after it on a retry. Aborting during set
 makes the run aborted. Clearing is best-effort and never changes a terminal
 event; a failed clear does not surface as a run failure. Caps are applied to
-every attempt and replaced per run, so a reused session never keeps stale
-limits. Embedded and client mode reject any capability set with
+every attempt, and isolated runs reject caller-supplied sessions; each attempt
+gets a fresh session and its per-attempt capability state is cleared.
+Embedded and client mode reject any capability set with
 `INVALID_DESCRIPTOR` naming isolated mode; they do not silently ignore it.
 
 ### Readiness
