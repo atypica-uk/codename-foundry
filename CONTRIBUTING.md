@@ -42,6 +42,7 @@ A change is ready to merge when:
 - [ ] New or changed public API has JSDoc.
 - [ ] Affected `docs/guide/` pages are updated.
 - [ ] `docs/roadmap.md` updated if the work starts, finishes, or defers an item.
+- [ ] Deferred findings are persisted in the roadmap, an area follow-up file, or an issue (see `AGENTS.md`).
 
 ## Comment rule
 
