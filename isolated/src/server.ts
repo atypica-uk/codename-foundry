@@ -328,6 +328,11 @@ export function createAgentServerOptions(env: ServerEnvironment = process.env) {
   };
 }
 
+/** Resolves the control state directory, ignoring an empty environment override. */
+export function resolveControlStateDirectory(env: ServerEnvironment = process.env): string {
+  return env.FOUNDRY_CONTROL_STATE_DIR || CONTROL_STATE_DIRECTORY;
+}
+
 function installStopHandlers(stop: (signal: NodeJS.Signals) => Promise<void>): void {
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.once(signal, () => {
@@ -341,7 +346,7 @@ async function runAgent(env: ServerEnvironment): Promise<void> {
   const control: RunningControlServer = await startControlServer({
     token: resolveControlToken(env),
     socketPath: env.FOUNDRY_CONTROL_SOCKET ?? CONTROL_SOCKET_PATH,
-    stateDirectory: env.FOUNDRY_CONTROL_STATE_DIR ?? CONTROL_STATE_DIRECTORY,
+    stateDirectory: resolveControlStateDirectory(env),
   });
   let relays: RelayPair;
   try {

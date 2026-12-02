@@ -138,7 +138,7 @@ export function isPathPermissionAction(action: string): boolean {
   return PATH_PERMISSION_ACTIONS.has(action);
 }
 
-/** Validates a glob or grep pattern so it cannot escape its search root. */
+/** Validates that a search pattern is a non-empty string without a null byte. */
 export function requireSearchPattern(pattern: unknown): string {
   if (typeof pattern !== "string" || pattern === "") {
     throw new GuardViolationError("search pattern must be a non-empty string");
@@ -146,15 +146,17 @@ export function requireSearchPattern(pattern: unknown): string {
   if (pattern.includes("\0")) {
     throw new GuardViolationError("search pattern contains a null byte");
   }
-  const segments = pattern.split(/[\\/]+/);
-  if (
-    path.posix.isAbsolute(pattern) ||
-    path.win32.isAbsolute(pattern) ||
-    segments.includes("..")
-  ) {
-    throw new GuardViolationError(`search pattern escapes its root: ${pattern}`);
-  }
   return pattern;
+}
+
+/** Validates that a glob pattern cannot escape its search root. */
+export function requireGlobPattern(pattern: unknown): string {
+  const value = requireSearchPattern(pattern);
+  const segments = value.split(/[\\/]+/);
+  if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value) || segments.includes("..")) {
+    throw new GuardViolationError(`search pattern escapes its root: ${value}`);
+  }
+  return value;
 }
 
 /** Patch is always denied in isolated phase 1. */

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CONTROL_STATE_DIRECTORY } from "../../isolated/src/control";
 import { GUARD_PLUGIN_ID } from "../../isolated/src/guard";
 import { performClientHandshake } from "../../isolated/src/handshake";
 import {
@@ -24,6 +25,7 @@ import {
   SERVER_SOCKET_PATH,
   createAgentServerOptions,
   resolveConfigContent,
+  resolveControlStateDirectory,
   resolveServerPassword,
   startRelayPair,
 } from "../../isolated/src/server";
@@ -139,6 +141,16 @@ describe("agent server entrypoint", () => {
     expect(PROXY_SOCKET_PATH).toBe("/run/foundry/proxy.sock");
     expect(DEFAULT_PROXY_SOCKET).toBe("/run/foundry/proxy.sock");
     expect(CURATED_CONFIG_DIRECTORY).toBe("/opt/foundry/config/curated");
+  });
+
+  it("ignores an empty control state directory override", () => {
+    expect(resolveControlStateDirectory({})).toBe(CONTROL_STATE_DIRECTORY);
+    expect(resolveControlStateDirectory({ FOUNDRY_CONTROL_STATE_DIR: "" })).toBe(
+      CONTROL_STATE_DIRECTORY,
+    );
+    expect(resolveControlStateDirectory({ FOUNDRY_CONTROL_STATE_DIR: "/tmp/state" })).toBe(
+      "/tmp/state",
+    );
   });
 });
 

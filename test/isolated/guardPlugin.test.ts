@@ -628,6 +628,9 @@ describe("guard capabilities", () => {
     });
 
     await store.tool!(event());
+    writeCapabilities(sessionID, { tools: ["read"] });
+    await store.tool!(event());
+
     writeCapabilities(sessionID, { tools: [] });
     await expect(store.tool!(event())).rejects.toThrow(GuardViolationError);
 
@@ -635,7 +638,7 @@ describe("guard capabilities", () => {
     await store.tool!(event());
   });
 
-  it("does not cache malformed state after it is corrected", async () => {
+  it("re-reads state after malformed JSON is corrected", async () => {
     await guard.setup(makeContext(session, store));
     const sessionID = "ses_corrected";
     const event = () => ({
@@ -724,38 +727,76 @@ describe("guard capabilities", () => {
     }
   });
 
-  it("rejects glob and grep patterns that escape their search root", async () => {
+  it("rejects glob patterns that escape their search root", async () => {
     await guard.setup(makeContext(session, store));
 
-    for (const tool of ["glob", "grep"]) {
-      for (const pattern of [
-        undefined,
-        "",
-        "/etc/**",
-        "../outside/**",
-        "sub/../inside.txt",
-        "..\\outside\\file.txt",
-      ]) {
-        await expect(
-          store.tool!({
-            tool,
-            input: { pattern, path: "." },
-            agent: "worker",
-            sessionID: "ses_pattern",
-          }),
-          `${tool}:${String(pattern)}`,
-        ).rejects.toThrow(GuardViolationError);
-      }
-
-      for (const pattern of ["**/*.ts", "src/**/*.tsx", "TODO"]) {
-        await store.tool!({
-          tool,
+    for (const pattern of [
+      undefined,
+      "",
+      "/etc/**",
+      "../outside/**",
+      "sub/../inside.txt",
+      "..\\outside\\file.txt",
+    ]) {
+      await expect(
+        store.tool!({
+          tool: "glob",
           input: { pattern, path: "." },
           agent: "worker",
           sessionID: "ses_pattern",
-        });
-      }
+        }),
+        String(pattern),
+      ).rejects.toThrow(GuardViolationError);
     }
+
+    for (const pattern of ["**/*.ts", "src/**/*.tsx"]) {
+      await store.tool!({
+        tool: "glob",
+        input: { pattern, path: "." },
+        agent: "worker",
+        sessionID: "ses_pattern",
+      });
+    }
+  });
+
+  it("allows path-like grep regexes while confining the grep search path", async () => {
+    await guard.setup(makeContext(session, store));
+    const sub = join(session, "sub");
+    mkdirSync(sub);
+    writeCapabilities("ses_grep", { paths: [sub] });
+
+    for (const pattern of [
+      "/etc/passwd",
+      "../outside/.*",
+      "sub/../inside.txt",
+      "..\\outside\\file.txt",
+      "C:\\Windows\\file",
+      "TODO",
+    ]) {
+      await store.tool!({
+        tool: "grep",
+        input: { pattern, path: "sub" },
+        agent: "worker",
+        sessionID: "ses_grep",
+      });
+    }
+
+    await expect(
+      store.tool!({
+        tool: "grep",
+        input: { pattern: "TODO", path: "." },
+        agent: "worker",
+        sessionID: "ses_grep",
+      }),
+    ).rejects.toThrow(GuardViolationError);
+    await expect(
+      store.tool!({
+        tool: "grep",
+        input: { pattern: "", path: "sub" },
+        agent: "worker",
+        sessionID: "ses_grep",
+      }),
+    ).rejects.toThrow(GuardViolationError);
   });
 
   it("narrows permission file resources to capability roots", async () => {

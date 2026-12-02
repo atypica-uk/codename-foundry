@@ -12,6 +12,7 @@ import {
   isPathPermissionAction,
   isShellDenied,
   isToolDenied,
+  requireGlobPattern,
   requireSearchPattern,
   resolveShellWorkdir,
   resolveToolPathRoots,
@@ -250,9 +251,8 @@ function enforceTool(
 
   const input = requireRecord(event.input, "tool input");
 
-  if (event.tool === "glob" || event.tool === "grep") {
-    requireSearchPattern(input.pattern);
-  }
+  if (event.tool === "glob") requireGlobPattern(input.pattern);
+  if (event.tool === "grep") requireSearchPattern(input.pattern);
 
   if (event.tool === "shell") {
     if (typeof input.command !== "string") {
