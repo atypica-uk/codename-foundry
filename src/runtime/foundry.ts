@@ -19,7 +19,7 @@ import { generateOpenCodeConfig } from "./isolated/configFile";
 import { createExecutor } from "./isolated/container";
 import type { Executor } from "./isolated/executor";
 import { createUnixFetch } from "./isolated/fetch";
-import { buildManifest } from "./isolated/manifest";
+import { buildManifest, type AgentManifest } from "./isolated/manifest";
 import { mapWorkspacePath } from "./isolated/workspace";
 import { newID } from "./ids";
 
@@ -45,7 +45,11 @@ export interface Foundry {
 
 interface FoundryInternals {
   __host?: Host;
-  __executor?: Executor;
+  __createExecutor?: (
+    resolved: ResolvedIsolatedConfig,
+    manifest: AgentManifest,
+    configContent: string,
+  ) => Executor;
   __unixFetch?: typeof createUnixFetch;
 }
 
@@ -122,14 +126,22 @@ export async function createFoundry(
   validateToolReferences(plan);
 
   let isolated: ResolvedIsolatedConfig | undefined;
-  let isolatedExecutor: Executor | undefined;
+  let isolatedDeps:
+    | {
+        resolved: ResolvedIsolatedConfig;
+        manifest: AgentManifest;
+        configContent: string;
+      }
+    | undefined;
   if (config.runtime?.mode === "isolated") {
     isolated = resolveIsolatedConfig(config.runtime, plan.policy, agents, plan.tools);
     if (internals.__host === undefined) {
       const manifest = buildManifest(plan.policy, agents);
-      isolatedExecutor =
-        internals.__executor ??
-        createExecutor(isolated, manifest, generateOpenCodeConfig(isolated, manifest));
+      isolatedDeps = {
+        resolved: isolated,
+        manifest,
+        configContent: generateOpenCodeConfig(isolated, manifest),
+      };
     }
   }
 
@@ -148,11 +160,26 @@ export async function createFoundry(
   const validatedDirectories = new Set<string>();
   let host: Host | undefined = internals.__host;
   let hostPromise: Promise<Host> | undefined;
+  let activeExecutor: Executor | undefined;
   let closed = false;
 
-  async function startIsolatedHost(executor: Executor): Promise<Host> {
-    const started = await executor.start();
+  function isolatedClosed(): FoundryError {
+    return new FoundryError({
+      code: "RUNTIME_BOOT_FAILED",
+      message: "Isolated runtime is closed",
+    });
+  }
+
+  async function startIsolatedHost(): Promise<Host> {
+    if (!isolatedDeps) throw isolatedClosed();
+    const { resolved, manifest, configContent } = isolatedDeps;
+    const executor = internals.__createExecutor
+      ? internals.__createExecutor(resolved, manifest, configContent)
+      : createExecutor(resolved, manifest, configContent);
+    activeExecutor = executor;
     try {
+      const started = await executor.start();
+      if (closed) throw isolatedClosed();
       const createFetch = internals.__unixFetch ?? createUnixFetch;
       const client = await createClient({
         baseURL: started.baseURL,
@@ -164,26 +191,25 @@ export async function createFoundry(
       }).catch((error: unknown) => {
         throw normalizeError(error, "RUNTIME_BOOT_FAILED", "Failed to start OpenCode runtime");
       });
+      if (closed) throw isolatedClosed();
       await started.waitReady(client);
-      if (closed) {
-        throw new FoundryError({
-          code: "RUNTIME_BOOT_FAILED",
-          message: "Isolated runtime is closed",
-        });
-      }
+      if (closed) throw isolatedClosed();
       host = adaptClientToHost(client);
       return host;
     } catch (error) {
-      await executor.close().catch(() => undefined);
+      try {
+        await executor.close();
+      } catch {}
+      if (activeExecutor === executor) activeExecutor = undefined;
       throw error;
     }
   }
 
   async function ensureHost(): Promise<Host> {
     if (host) return host;
-    if (isolatedExecutor) {
+    if (isolatedDeps) {
       if (hostPromise === undefined) {
-        hostPromise = startIsolatedHost(isolatedExecutor).catch((error: unknown) => {
+        hostPromise = startIsolatedHost().catch((error: unknown) => {
           hostPromise = undefined;
           throw error;
         });
@@ -679,7 +705,7 @@ export async function createFoundry(
     async close() {
       if (closed) return;
       closed = true;
-      if (isolatedExecutor) {
+      if (isolatedDeps) {
         if (hostPromise) {
           try {
             await hostPromise;
@@ -687,7 +713,9 @@ export async function createFoundry(
             hostPromise = undefined;
           }
         }
-        await isolatedExecutor.close();
+        const executor = activeExecutor;
+        activeExecutor = undefined;
+        if (executor) await executor.close();
         return;
       }
       if (host) await host.close();

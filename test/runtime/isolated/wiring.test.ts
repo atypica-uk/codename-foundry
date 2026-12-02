@@ -128,6 +128,12 @@ function createFakeExecutor(options: FakeExecutorOptions = {}) {
 
   const executor: Executor = {
     async start() {
+      if (closed) {
+        throw new FoundryError({
+          code: "RUNTIME_BOOT_FAILED",
+          message: "Isolated executor is closed",
+        });
+      }
       calls.start += 1;
       if (options.gate) await options.gate;
       return {
@@ -180,11 +186,14 @@ interface BootInternals {
   __unixFetch?: typeof createUnixFetch;
 }
 
+type ExecutorSource = Executor | (() => Executor);
+
 async function makeFoundry(
-  executor: Executor,
+  source: ExecutorSource,
   overrides: Partial<FoundryConfig> = {},
   internals: BootInternals = {},
 ) {
+  const factory = typeof source === "function" ? source : () => source;
   return createFoundry(
     {
       modelPolicy: policy,
@@ -196,7 +205,7 @@ async function makeFoundry(
       },
       ...overrides,
     },
-    { __executor: executor, ...internals },
+    { __createExecutor: factory, ...internals },
   );
 }
 
@@ -276,7 +285,8 @@ describe("createFoundry (isolated)", () => {
   });
 
   it("passes the executor socket path and password to the fetch", async () => {
-    const server = await startHandshakeServer("server-password", (_request, response) => {
+    const secret = "distinct-fetch-secret-9f3a";
+    const server = await startHandshakeServer(secret, (_request, response) => {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({ data: [{ id: "architect" }] }));
     });
@@ -299,7 +309,10 @@ describe("createFoundry (isolated)", () => {
       captured.push(input);
       return createUnixFetch(input);
     };
-    const { executor, calls } = createFakeExecutor({ socketPath: server.socketPath });
+    const { executor, calls } = createFakeExecutor({
+      socketPath: server.socketPath,
+      serverPassword: secret,
+    });
     const foundry = await makeFoundry(executor, {}, { __unixFetch: unixFetch });
 
     const events = await collect(
@@ -308,7 +321,7 @@ describe("createFoundry (isolated)", () => {
 
     expect(events.at(-1)?.type).toBe("run.completed");
     expect(captured).toEqual([
-      { socketPath: server.socketPath, password: "server-password" },
+      { socketPath: server.socketPath, password: secret },
     ]);
     expect(server.connections()).toBe(1);
     expect(calls.close).toBe(0);
@@ -441,20 +454,30 @@ describe("createFoundry (isolated)", () => {
     expect(options).toHaveLength(1);
   });
 
-  it("fails before run.started when readiness times out and resets the start", async () => {
+  it("fails before run.started when readiness times out and starts a fresh executor", async () => {
     const { client, calls: clientCalls } = createFakeClient();
     serve(client);
-    const { executor, calls } = createFakeExecutor({
-      waitReady: async () => {
-        throw new FoundryError({
-          code: "RUNTIME_BOOT_FAILED",
-          message: "Isolated agent did not become ready",
-        });
-      },
-    });
-    const foundry = await makeFoundry(executor);
+    const created: Array<ReturnType<typeof createFakeExecutor>> = [];
+    const factory = () => {
+      const fake =
+        created.length === 0
+          ? createFakeExecutor({
+              waitReady: async () => {
+                throw new FoundryError({
+                  code: "RUNTIME_BOOT_FAILED",
+                  message: "Isolated agent did not become ready",
+                });
+              },
+            })
+          : createFakeExecutor();
+      created.push(fake);
+      return fake.executor;
+    };
+    const foundry = await makeFoundry(factory);
 
-    const first = await collect(foundry.stream("architect", { prompt: "design", directory: workspace }));
+    const first = await collect(
+      foundry.stream("architect", { prompt: "design", directory: workspace }),
+    );
 
     expect(first.map((event) => event.type)).toEqual(["run.failed"]);
     expect(terminalError(first).code).toBe("RUNTIME_BOOT_FAILED");
@@ -462,11 +485,19 @@ describe("createFoundry (isolated)", () => {
     expect(clientCalls.prompts).toHaveLength(0);
     expect(clientCalls.subscribed).toBe(0);
     expect(options).toHaveLength(1);
-    expect(calls.close).toBe(1);
+    expect(created).toHaveLength(1);
+    expect(created[0]!.calls.start).toBe(1);
+    expect(created[0]!.calls.close).toBe(1);
 
-    await collect(foundry.stream("architect", { prompt: "retry", directory: workspace }));
+    const second = await collect(
+      foundry.stream("architect", { prompt: "retry", directory: workspace }),
+    );
 
-    expect(calls.start).toBe(2);
+    expect(second.at(-1)?.type).toBe("run.completed");
+    expect(created).toHaveLength(2);
+    expect(created[0]!.executor).not.toBe(created[1]!.executor);
+    expect(created[1]!.calls.start).toBe(1);
+    expect(created[1]!.calls.close).toBe(0);
     expect(options).toHaveLength(2);
   });
 
@@ -505,14 +536,14 @@ describe("createFoundry (isolated)", () => {
     expect(calls.close).toBe(1);
   });
 
-  it("closes the executor when no run started", async () => {
+  it("does not create an executor when no run started", async () => {
     const { executor, calls } = createFakeExecutor();
     const foundry = await makeFoundry(executor);
 
     await foundry.close();
 
     expect(calls.start).toBe(0);
-    expect(calls.close).toBe(1);
+    expect(calls.close).toBe(0);
   });
 
   it("awaits an in-flight boot before closing", async () => {
