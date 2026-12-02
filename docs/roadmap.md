@@ -68,7 +68,8 @@ Nothing queued — pick the next item from `Next`.
 
 - H7a: Isolated executor mode: credential-free container, model proxy,
   repository config suppression, confinement/denial guards, docs and threat
-  model (#46–#50).
+  model (#46–#50). Known gaps are tracked in
+  [isolated-executor-followups.md](isolated-executor-followups.md).
 - H5: `SECURITY.md` and per-mode threat model (embedded, client and isolated).
 - H3: Error classes, retry, model fallback and startup model check (#41, #42, #43).
 - H2: Structured, fail-closed review verdicts (#39).

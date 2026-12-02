@@ -1,0 +1,24 @@
+# Isolated Executor — Known Gaps
+
+Follow-ups recorded when H7a (isolated executor phase 1) landed, so they are
+not lost with the execution ledgers. IDs are stable; move an item to the
+roadmap (or close it here) when it is scheduled or fixed.
+
+| ID | Gap | Source | Size |
+| --- | --- | --- | --- |
+| FUP-1 | Wire the orphan reaper into startup and reap `foundry-ipc-*` directories (they contain `proxy.env` with provider keys). The helper exists and is tested but is not called. | H7a Task 2/5 reviews | S |
+| FUP-2 | Proxy client-close cleanup is partial: a client that sends a complete request and then disconnects can leave the upstream response downloading. | H7a Task 5/6 reviews | S |
+| FUP-3 | Recursive `rm` conservatively denies quoted literal paths containing `$` or a backtick, alongside shell expansions. | H7a rm hardening | S |
+| FUP-4 | The gated test's guard coverage: the positive instruction control uses the API-managed entry path; `patch` denial is direct-hook (the model catalog lacks `patch`), not a real model turn. | H7a Task 6 review | S |
+| FUP-5 | The image lacks `pnpm` and `mise`, so an agent cannot run this repo's native test task in isolation. Add them or document the limitation in the guide. | H7a Task 4/6 reviews | S |
+| FUP-6 | Cold image build timeout is 540 s inside a 600 s test; a slow build leaves little margin. Raise the test timeout or shorten the build. | H7a Task 6 review | S |
+| FUP-7 | Host and image handshake helpers are duplicated (separate builds). Keep them in lockstep with a protocol vector or share a generated source. | H7a Task 5 review | S |
+| FUP-8 | Custom/unknown provider routes use a `*` model-path allowlist under their base URL, so the proxy token can call any path there. Narrow this or document it more loudly. | H7a Task 7 review | S |
+| FUP-9 | `host.docker.internal` is not configured by the executor; the Ollama example only works if the host resolves it. | H7a Task 7 review | S |
+| FUP-10 | Proxy readiness checks socket existence, not `stat().isSocket()`, and does not bound the Unix socket path length. | H7a Task 4 review | S |
+| FUP-11 | Empty `permissions` still means allow-all (documented). Confirm this is the intended contract. | H7a Task 1 review | S |
+| FUP-12 | Podman parity is a follow-up; the command is pluggable but Docker is the tested path (egress network name is `bridge`). | H7a spec §3/§10 | M |
+| FUP-13 | The image rebuild label hashes `isolated/` only; host `src/runtime/isolated` changes do not invalidate the cache. Include them in the hash. | H7a Task 6 review | S |
+| FUP-14 | Shell deny-list remains best-effort (`find -delete`, loops); accepted, but the guide must keep saying so. | H7a spec §7 | — |
+| FUP-15 | `run.started` is emitted zero times for a pre-start abort; docs state it is once per run. | H3 review | S |
+| FUP-16 | Orchestration failure paths other than `run.failed` do not copy `kind`/`retryable`. | H3 Task 1 review | S |
