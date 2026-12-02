@@ -537,10 +537,10 @@ describeIntegration("isolated image smoke", () => {
         "const hooks = {};",
         'const context = { location: { directory: "/workspace" }, tool: { hook: async (_name, callback) => { hooks.tool = callback; return { dispose() {} }; } }, permission: { hook: async (_name, callback) => { hooks.permission = callback; return { dispose() {} }; } }, shell: { hook: async (_name, callback) => { hooks.shell = callback; return { dispose() {} }; } } };',
         "await plugin.setup(context);",
-        'const read = { tool: "read", input: { path: "smoke.txt" }, agent: "smoke" };',
+        'const read = { tool: "read", input: { path: "smoke.txt" }, agent: "smoke", sessionID: "ses_smoke" };',
         "await hooks.tool(read);",
         'let write = "allowed";',
-        'try { await hooks.tool({ tool: "write", input: { path: "written.txt" }, agent: "smoke" }); } catch { write = "denied"; }',
+        'try { await hooks.tool({ tool: "write", input: { path: "written.txt" }, agent: "smoke", sessionID: "ses_smoke" }); } catch { write = "denied"; }',
         "console.log(JSON.stringify({ read: read.input.path, write }));",
       ].join("\n");
       const guardOutput = execFileSync(

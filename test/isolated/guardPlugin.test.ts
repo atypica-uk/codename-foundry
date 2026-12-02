@@ -13,8 +13,10 @@ import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { CONTROL_STATE_DIRECTORY } from "../../isolated/src/control";
 import {
   createGuard,
+  DEFAULT_CAPABILITY_STATE_DIRECTORY,
   GUARD_MARKER,
   GUARD_PLUGIN_ID,
   type GuardHookContext,
@@ -34,6 +36,8 @@ const MANIFEST = {
     },
   },
 };
+
+const BASELINE_SESSION = "ses_baseline";
 
 type Hook = (event: Record<string, unknown>) => void | Promise<void>;
 
@@ -102,6 +106,11 @@ describe("guard plugin", () => {
     expect(guard.marker).toBe(GUARD_MARKER);
   });
 
+  it("reads the same capability state directory as the control server", () => {
+    expect(DEFAULT_CAPABILITY_STATE_DIRECTORY).toBe(CONTROL_STATE_DIRECTORY);
+    expect(DEFAULT_CAPABILITY_STATE_DIRECTORY).toBe("/run/foundry/state");
+  });
+
   it("registers all three hooks through the plugin API and disposes them", async () => {
     const context = makeContext(session, store);
     const cleanup = await guard.setup(context);
@@ -118,7 +127,7 @@ describe("guard plugin", () => {
 
     for (const tool of ["webfetch", "browser", "mcp__github__search", "unknown", "patch", "cd"]) {
       await expect(
-        store.tool!({ tool, input: {}, agent: "worker" }),
+        store.tool!({ tool, input: {}, agent: "worker", sessionID: BASELINE_SESSION }),
       ).rejects.toThrow(GuardViolationError);
     }
   });
@@ -127,33 +136,68 @@ describe("guard plugin", () => {
     await guard.setup(makeContext(session, store));
 
     await expect(
-      store.tool!({ tool: "write", input: { path: "x.txt" }, agent: "readonly" }),
+      store.tool!({
+        tool: "write",
+        input: { path: "x.txt" },
+        agent: "readonly",
+        sessionID: BASELINE_SESSION,
+      }),
     ).rejects.toThrow(GuardViolationError);
     await expect(
-      store.tool!({ tool: "edit", input: { path: "x.txt" }, agent: "readonly" }),
+      store.tool!({
+        tool: "edit",
+        input: { path: "x.txt" },
+        agent: "readonly",
+        sessionID: BASELINE_SESSION,
+      }),
     ).rejects.toThrow(GuardViolationError);
     await expect(
-      store.tool!({ tool: "shell", input: { command: "echo hi" }, agent: "readonly" }),
+      store.tool!({
+        tool: "shell",
+        input: { command: "echo hi" },
+        agent: "readonly",
+        sessionID: BASELINE_SESSION,
+      }),
     ).rejects.toThrow(GuardViolationError);
     await expect(
-      store.tool!({ tool: "read", input: { path: "x.txt" } }),
+      store.tool!({ tool: "read", input: { path: "x.txt" }, sessionID: BASELINE_SESSION }),
     ).rejects.toThrow(GuardViolationError);
     await expect(
-      store.tool!({ tool: "read", input: { path: "x.txt" }, agent: "absent" }),
+      store.tool!({
+        tool: "read",
+        input: { path: "x.txt" },
+        agent: "absent",
+        sessionID: BASELINE_SESSION,
+      }),
     ).rejects.toThrow(GuardViolationError);
 
-    const readEvent = { tool: "read", input: { path: "x.txt" }, agent: "readonly" };
+    const readEvent = {
+      tool: "read",
+      input: { path: "x.txt" },
+      agent: "readonly",
+      sessionID: BASELINE_SESSION,
+    };
     await store.tool!(readEvent);
     expect(readEvent.input).toEqual({ path: join(session, "x.txt") });
 
-    const engineerEvent = { tool: "write", input: { path: "x.txt" }, agent: "engineer" };
+    const engineerEvent = {
+      tool: "write",
+      input: { path: "x.txt" },
+      agent: "engineer",
+      sessionID: BASELINE_SESSION,
+    };
     await store.tool!(engineerEvent);
     expect(engineerEvent.input).toEqual({ path: join(session, "x.txt") });
   });
 
   it("rewrites permitted file paths to their confined real path", async () => {
     await guard.setup(makeContext(session, store));
-    const event = { tool: "read", input: { path: "inside.txt", offset: 1 }, agent: "worker" };
+    const event = {
+      tool: "read",
+      input: { path: "inside.txt", offset: 1 },
+      agent: "worker",
+      sessionID: BASELINE_SESSION,
+    };
 
     await store.tool!(event);
 
@@ -164,29 +208,61 @@ describe("guard plugin", () => {
     await guard.setup(makeContext(session, store));
     symlinkSync(outside, join(session, "escape"));
 
-    await expect(store.tool!({ tool: "write", input: { path: "../outside" }, agent: "worker" })).rejects.toThrow(
-      GuardViolationError,
-    );
-    await expect(store.tool!({ tool: "glob", input: {}, agent: "worker" })).rejects.toThrow(GuardViolationError);
-    await expect(store.tool!({ tool: "grep", input: { pattern: "x" }, agent: "worker" })).rejects.toThrow(
-      GuardViolationError,
-    );
-    await expect(store.tool!({ tool: "edit", input: { path: "escape/secret.txt" }, agent: "worker" })).rejects.toThrow(
-      GuardViolationError,
-    );
+    await expect(
+      store.tool!({
+        tool: "write",
+        input: { path: "../outside" },
+        agent: "worker",
+        sessionID: BASELINE_SESSION,
+      }),
+    ).rejects.toThrow(GuardViolationError);
+    await expect(
+      store.tool!({ tool: "glob", input: {}, agent: "worker", sessionID: BASELINE_SESSION }),
+    ).rejects.toThrow(GuardViolationError);
+    await expect(
+      store.tool!({
+        tool: "grep",
+        input: { pattern: "x" },
+        agent: "worker",
+        sessionID: BASELINE_SESSION,
+      }),
+    ).rejects.toThrow(GuardViolationError);
+    await expect(
+      store.tool!({
+        tool: "edit",
+        input: { path: "escape/secret.txt" },
+        agent: "worker",
+        sessionID: BASELINE_SESSION,
+      }),
+    ).rejects.toThrow(GuardViolationError);
   });
 
   it("enforces shell commands and workdirs in execute.before", async () => {
     await guard.setup(makeContext(session, store));
 
     await expect(
-      store.tool!({ tool: "shell", input: { command: "curl https://example.com" }, agent: "worker" }),
+      store.tool!({
+        tool: "shell",
+        input: { command: "curl https://example.com" },
+        agent: "worker",
+        sessionID: BASELINE_SESSION,
+      }),
     ).rejects.toThrow(GuardViolationError);
     await expect(
-      store.tool!({ tool: "shell", input: { command: "git status", workdir: "/etc" }, agent: "worker" }),
+      store.tool!({
+        tool: "shell",
+        input: { command: "git status", workdir: "/etc" },
+        agent: "worker",
+        sessionID: BASELINE_SESSION,
+      }),
     ).rejects.toThrow(GuardViolationError);
 
-    const event = { tool: "shell", input: { command: "git status" }, agent: "worker" };
+    const event = {
+      tool: "shell",
+      input: { command: "git status" },
+      agent: "worker",
+      sessionID: BASELINE_SESSION,
+    };
     await store.tool!(event);
     expect(event.input).toEqual({ command: "git status", workdir: session });
   });
@@ -194,21 +270,36 @@ describe("guard plugin", () => {
   it("maps ask to allow or deny and never leaves ask", async () => {
     await guard.setup(makeContext(session, store));
 
-    const denied = { action: "webfetch", effect: "ask", resources: [] };
+    const denied = {
+      action: "webfetch",
+      effect: "ask",
+      resources: [],
+      sessionID: BASELINE_SESSION,
+    };
     await store.permission!(denied);
     expect(denied.effect).toBe("deny");
     expect(denied).toHaveProperty("message");
 
-    const allowed = { action: "read", effect: "ask", resources: [] };
+    const allowed = {
+      action: "read",
+      effect: "ask",
+      resources: [],
+      sessionID: BASELINE_SESSION,
+    };
     await store.permission!(allowed);
     expect(allowed.effect).toBe("deny");
 
-    const alreadyDenied = { action: "read", effect: "deny", resources: [] };
+    const alreadyDenied = {
+      action: "read",
+      effect: "deny",
+      resources: [],
+      sessionID: BASELINE_SESSION,
+    };
     await store.permission!(alreadyDenied);
     expect(alreadyDenied.effect).toBe("deny");
 
     for (const action of ["read", "write", "edit", "glob", "grep", "shell", "browser", "unknown"]) {
-      const event = { action, effect: "ask", resources: [] };
+      const event = { action, effect: "ask", resources: [], sessionID: BASELINE_SESSION };
       await store.permission!(event);
       expect(event.effect, action).not.toBe("ask");
       expect(["allow", "deny"]).toContain(event.effect);
@@ -399,6 +490,18 @@ describe("guard capabilities", () => {
         path,
       ).rejects.toThrow(GuardViolationError);
     }
+
+    const shell = {
+      tool: "shell",
+      input: { command: `cat ${join(session, "inside.txt")}` },
+      agent: "worker",
+      sessionID: "ses_sub",
+    };
+    await store.tool!(shell);
+    expect(shell.input).toEqual({
+      command: `cat ${join(session, "inside.txt")}`,
+      workdir: session,
+    });
   });
 
   it("rejects symlinks that leave a capability root", async () => {
@@ -528,10 +631,24 @@ describe("guard capabilities", () => {
     writeCapabilities(sessionID, { tools: [] });
     await expect(store.tool!(event())).rejects.toThrow(GuardViolationError);
 
-    writeCapabilities(sessionID, { tools: ["read"] });
-    await store.tool!(event());
-
     unlinkSync(capsFile(sessionID));
+    await store.tool!(event());
+  });
+
+  it("does not cache malformed state after it is corrected", async () => {
+    await guard.setup(makeContext(session, store));
+    const sessionID = "ses_corrected";
+    const event = () => ({
+      tool: "read",
+      input: { path: "inside.txt" },
+      agent: "worker",
+      sessionID,
+    });
+
+    writeRawCapabilities(sessionID, "{ not json");
+    await expect(store.tool!(event())).rejects.toThrow(GuardViolationError);
+
+    writeCapabilities(sessionID, { tools: ["read"] });
     await store.tool!(event());
   });
 
@@ -581,27 +698,64 @@ describe("guard capabilities", () => {
     ).rejects.toThrow(GuardViolationError);
   });
 
-  it("denies an invalid session id instead of reading a sibling path", async () => {
+  it("denies missing, empty and invalid session ids", async () => {
     await guard.setup(makeContext(session, store));
 
-    await expect(
-      store.tool!({
-        tool: "read",
-        input: { path: "inside.txt" },
-        agent: "worker",
-        sessionID: "../escape",
-      }),
-    ).rejects.toThrow(GuardViolationError);
+    for (const sessionID of [undefined, "", "../escape"]) {
+      await expect(
+        store.tool!({
+          tool: "read",
+          input: { path: "inside.txt" },
+          agent: "worker",
+          ...(sessionID === undefined ? {} : { sessionID }),
+        }),
+        String(sessionID),
+      ).rejects.toThrow(GuardViolationError);
 
-    const permission = {
-      action: "read",
-      effect: "allow" as const,
-      resources: [join(session, "inside.txt")],
-      sessionID: "../escape",
-    };
-    await store.permission!(permission);
-    expect(permission.effect).toBe("deny");
-    expect(permission).toHaveProperty("message");
+      const permission = {
+        action: "read",
+        effect: "allow" as const,
+        resources: [join(session, "inside.txt")],
+        ...(sessionID === undefined ? {} : { sessionID }),
+      };
+      await store.permission!(permission);
+      expect(permission.effect, String(sessionID)).toBe("deny");
+      expect(permission, String(sessionID)).toHaveProperty("message");
+    }
+  });
+
+  it("rejects glob and grep patterns that escape their search root", async () => {
+    await guard.setup(makeContext(session, store));
+
+    for (const tool of ["glob", "grep"]) {
+      for (const pattern of [
+        undefined,
+        "",
+        "/etc/**",
+        "../outside/**",
+        "sub/../inside.txt",
+        "..\\outside\\file.txt",
+      ]) {
+        await expect(
+          store.tool!({
+            tool,
+            input: { pattern, path: "." },
+            agent: "worker",
+            sessionID: "ses_pattern",
+          }),
+          `${tool}:${String(pattern)}`,
+        ).rejects.toThrow(GuardViolationError);
+      }
+
+      for (const pattern of ["**/*.ts", "src/**/*.tsx", "TODO"]) {
+        await store.tool!({
+          tool,
+          input: { pattern, path: "." },
+          agent: "worker",
+          sessionID: "ses_pattern",
+        });
+      }
+    }
   });
 
   it("narrows permission file resources to capability roots", async () => {
@@ -639,6 +793,21 @@ describe("guard capabilities", () => {
       };
       await store.permission!(notPathShaped);
       expect(notPathShaped.effect, resource).toBe("allow");
+    }
+
+    for (const [action, resource] of [
+      ["glob", "README.md"],
+      ["grep", "TODO"],
+      ["glob", join(session, "README.md")],
+    ] as const) {
+      const search = {
+        action,
+        effect: "allow" as const,
+        resources: [resource],
+        sessionID: "ses_perm",
+      };
+      await store.permission!(search);
+      expect(search.effect, `${action}:${resource}`).toBe("allow");
     }
 
     const shell = {

@@ -12,7 +12,7 @@ export const WORKSPACE_ROOT = "/workspace";
 
 const SAFE_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "glob", "grep", "shell"]);
 
-const FILE_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "glob", "grep"]);
+const PATH_PERMISSION_ACTIONS: ReadonlySet<string> = new Set(["read", "write", "edit"]);
 
 const NETWORK_COMMANDS: ReadonlySet<string> = new Set([
   "curl",
@@ -133,9 +133,28 @@ export function isToolDenied(tool: string): boolean {
   return !SAFE_TOOLS.has(tool);
 }
 
-/** Returns whether the tool operates on a path and is confined by path capabilities. */
-export function isFileTool(tool: string): boolean {
-  return FILE_TOOLS.has(tool);
+/** Returns whether a permission action's resources are paths confined by path capabilities. */
+export function isPathPermissionAction(action: string): boolean {
+  return PATH_PERMISSION_ACTIONS.has(action);
+}
+
+/** Validates a glob or grep pattern so it cannot escape its search root. */
+export function requireSearchPattern(pattern: unknown): string {
+  if (typeof pattern !== "string" || pattern === "") {
+    throw new GuardViolationError("search pattern must be a non-empty string");
+  }
+  if (pattern.includes("\0")) {
+    throw new GuardViolationError("search pattern contains a null byte");
+  }
+  const segments = pattern.split(/[\\/]+/);
+  if (
+    path.posix.isAbsolute(pattern) ||
+    path.win32.isAbsolute(pattern) ||
+    segments.includes("..")
+  ) {
+    throw new GuardViolationError(`search pattern escapes its root: ${pattern}`);
+  }
+  return pattern;
 }
 
 /** Patch is always denied in isolated phase 1. */

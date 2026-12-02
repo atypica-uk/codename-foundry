@@ -9,9 +9,10 @@ import {
   GUARD_MARKER,
   GUARD_PLUGIN_ID,
   gitEnv,
-  isFileTool,
+  isPathPermissionAction,
   isShellDenied,
   isToolDenied,
+  requireSearchPattern,
   resolveShellWorkdir,
   resolveToolPathRoots,
   scrubEnv,
@@ -119,7 +120,9 @@ function createCapabilityReader(stateDirectory: string): (sessionID?: string) =>
   const cache = new Map<string, CachedCapabilityState>();
 
   return (sessionID) => {
-    if (sessionID === undefined || sessionID === "") return { kind: "baseline" };
+    if (sessionID === undefined || sessionID === "") {
+      return { kind: "invalid", message: "a session id is required" };
+    }
     if (!isValidSessionID(sessionID)) {
       return { kind: "invalid", message: `invalid session id: ${JSON.stringify(sessionID)}` };
     }
@@ -247,6 +250,10 @@ function enforceTool(
 
   const input = requireRecord(event.input, "tool input");
 
+  if (event.tool === "glob" || event.tool === "grep") {
+    requireSearchPattern(input.pattern);
+  }
+
   if (event.tool === "shell") {
     if (typeof input.command !== "string") {
       throw new GuardViolationError("shell command must be a string");
@@ -296,7 +303,7 @@ function enforcePermission(
   if (
     capabilities.kind === "caps" &&
     capabilities.state.paths !== undefined &&
-    isFileTool(event.action)
+    isPathPermissionAction(event.action)
   ) {
     if (!Array.isArray(event.resources)) {
       event.effect = "deny";
@@ -359,8 +366,8 @@ export function createGuard(options: GuardOptions = {}): GuardPlugin {
           options.manifestPath ?? process.env.FOUNDRY_MANIFEST ?? DEFAULT_MANIFEST_PATH,
         );
       const readCapabilities = createCapabilityReader(
-        options.stateDirectory ??
-          process.env.FOUNDRY_CONTROL_STATE_DIR ??
+        options.stateDirectory ||
+          process.env.FOUNDRY_CONTROL_STATE_DIR ||
           DEFAULT_CAPABILITY_STATE_DIRECTORY,
       );
       const registrations = await Promise.all([
