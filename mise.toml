@@ -3,7 +3,7 @@ node = "24"
 pnpm = "9"
 
 [tasks.install]
-run = "pnpm install"
+run = "pnpm install && npm --prefix isolated ci --no-audit --no-fund"
 
 [tasks.test]
 run = "pnpm exec vitest run"
@@ -15,13 +15,17 @@ run = "FOUNDRY_INTEGRATION=1 pnpm exec vitest run --config vitest.integration.co
 run = "pnpm exec tsc --noEmit"
 
 [tasks.typecheck-isolated]
-run = "pnpm exec tsc -p isolated/tsconfig.json --noEmit"
+run = "test -d isolated/node_modules || npm --prefix isolated ci --no-audit --no-fund; pnpm exec tsc -p isolated/tsconfig.json --noEmit"
 
 [tasks.build-isolated]
-run = "rm -rf isolated/dist && pnpm exec tsc -p isolated/tsconfig.json && mkdir -p isolated/dist/plugins/guard && cp isolated/src/guard/package.json isolated/dist/guard/package.json && cp isolated/src/plugins/guard/package.json isolated/dist/plugins/guard/package.json && cp isolated/src/plugins/guard/index.js isolated/dist/plugins/guard/index.js"
+run = "test -d isolated/node_modules || npm --prefix isolated ci --no-audit --no-fund; rm -rf isolated/dist && pnpm exec tsc -p isolated/tsconfig.json && mkdir -p isolated/dist/plugins/guard && cp isolated/src/guard/package.json isolated/dist/guard/package.json && cp isolated/src/plugins/guard/package.json isolated/dist/plugins/guard/package.json && cp isolated/src/plugins/guard/index.js isolated/dist/plugins/guard/index.js"
 
 [tasks.build]
 run = "pnpm exec tsup"
+
+[tasks.isolated-image]
+depends = ["build-isolated"]
+run = "docker build -f isolated/Dockerfile isolated -t foundry/isolated:dev"
 
 # Manual smoke test (not CI): builds, then runs the example workflow against a real model.
 [tasks.example]
