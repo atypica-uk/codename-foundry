@@ -43,7 +43,6 @@ export const SERVER_SOCKET_NAME = "server.sock";
 /** The proxy socket name inside the IPC directory. */
 export const PROXY_SOCKET_NAME = "proxy.sock";
 
-const PROXY_NETWORK = "bridge";
 const IPC_DIRECTORY_PREFIX = "foundry-ipc-";
 
 /** The default readiness poll interval. */
@@ -387,14 +386,14 @@ function proxyRunArgs(
     resolved.proxyName,
     ...labelArgs(resolved, ownerPID),
     "--network",
-    PROXY_NETWORK,
+    resolved.networkName,
     "--user",
     `${uid}:${gid}`,
     "--read-only",
     "--tmpfs",
     "/tmp:rw,noexec,nosuid,size=64m",
     "--tmpfs",
-    "/home/foundry:rw,noexec,nosuid,size=64m",
+    "/home/foundry:rw,noexec,nosuid,size=64m,mode=1777",
     "--cap-drop",
     "ALL",
     "--security-opt",
@@ -418,12 +417,16 @@ function proxyLivenessArgs(resolved: ResolvedIsolatedConfig): string[] {
   ];
 }
 
+function networkCreateArgs(resolved: ResolvedIsolatedConfig, ownerPID: number): string[] {
+  return ["network", "create", ...labelArgs(resolved, ownerPID), resolved.networkName];
+}
+
 function agentRunArgs(
   resolved: ResolvedIsolatedConfig,
   ownerPID: number,
   uid: number,
   gid: number,
-  files: { config: string; curated: string; password: string; sockets: string },
+  files: { config: string; curated: string; manifest: string; password: string; sockets: string },
 ): string[] {
   return [
     "run",
@@ -439,15 +442,15 @@ function agentRunArgs(
     "--tmpfs",
     "/tmp:rw,noexec,nosuid,size=256m",
     "--tmpfs",
-    "/home/foundry:rw,noexec,nosuid,size=64m",
+    "/home/foundry:rw,noexec,nosuid,size=64m,mode=1777",
     "--tmpfs",
-    "/home/foundry/.cache:rw,noexec,nosuid,size=64m",
+    "/home/foundry/.cache:rw,noexec,nosuid,size=64m,mode=1777",
     "--tmpfs",
-    "/home/foundry/.config:rw,noexec,nosuid,size=16m",
+    "/home/foundry/.config:rw,noexec,nosuid,size=16m,mode=1777",
     "--tmpfs",
-    "/home/foundry/.local/share:rw,noexec,nosuid,size=64m",
+    "/home/foundry/.local/share:rw,noexec,nosuid,size=64m,mode=1777",
     "--tmpfs",
-    "/home/foundry/.local/state:rw,noexec,nosuid,size=16m",
+    "/home/foundry/.local/state:rw,noexec,nosuid,size=16m,mode=1777",
     "--cap-drop",
     "ALL",
     "--security-opt",
@@ -461,6 +464,8 @@ function agentRunArgs(
     "--mount",
     `type=bind,source=${files.curated},destination=/opt/foundry/config/curated,readonly`,
     "--mount",
+    `type=bind,source=${files.manifest},destination=/opt/foundry/manifest.json,readonly`,
+    "--mount",
     `type=bind,source=${files.password},destination=/opt/foundry/secrets/server-password,readonly`,
     "-e",
     "FOUNDRY_ROLE=agent",
@@ -468,6 +473,8 @@ function agentRunArgs(
     "FOUNDRY_CONFIG=/opt/foundry/config/opencode.json",
     "-e",
     "FOUNDRY_CONFIG_DIR=/opt/foundry/config/curated",
+    "-e",
+    "FOUNDRY_MANIFEST=/opt/foundry/manifest.json",
     "-e",
     "FOUNDRY_PASSWORD_FILE=/opt/foundry/secrets/server-password",
     "-e",
@@ -688,10 +695,12 @@ export async function startContainerSet(
   const socketsDir = path.join(ipcDir, "sockets");
   const configFile = path.join(ipcDir, "opencode.json");
   const curatedDir = path.join(ipcDir, "curated");
+  const manifestFile = path.join(ipcDir, "manifest.json");
   const passwordFile = path.join(ipcDir, "server-password");
   const envFile = path.join(ipcDir, "proxy.env");
 
   let closed: Promise<void> | undefined;
+  let networkCreated = false;
   let removeSignals: (() => void) | undefined;
   let startupComplete = false;
   let markStartupComplete: () => void = () => undefined;
@@ -710,6 +719,10 @@ export async function startContainerSet(
     closed = (async () => {
       await bestEffort(runner, ["rm", "-f", resolved.containerName]);
       await bestEffort(runner, ["rm", "-f", resolved.proxyName]);
+      if (networkCreated) {
+        await bestEffort(runner, ["network", "rm", resolved.networkName]);
+        networkCreated = false;
+      }
       try {
         rmSync(ipcDir, { recursive: true, force: true });
       } catch {
@@ -738,10 +751,17 @@ export async function startContainerSet(
     chmodSync(socketsDir, 0o700);
     mkdirSync(curatedDir, { mode: 0o700 });
     writeFileSync(configFile, configContent, { mode: 0o600 });
+    writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     writeFileSync(passwordFile, resolved.serverPassword, { mode: 0o600 });
     writeFileSync(envFile, generateProxyEnvironment(resolved), { mode: 0o600 });
 
     await ensureImage(runner, resolved.image);
+    await mustRun(
+      runner,
+      networkCreateArgs(resolved, ownerPID),
+      "create the proxy network",
+    );
+    networkCreated = true;
     await mustRun(
       runner,
       proxyRunArgs(resolved, ownerPID, uid, gid, envFile, socketsDir),
@@ -763,6 +783,7 @@ export async function startContainerSet(
       agentRunArgs(resolved, ownerPID, uid, gid, {
         config: configFile,
         curated: curatedDir,
+        manifest: manifestFile,
         password: passwordFile,
         sockets: socketsDir,
       }),

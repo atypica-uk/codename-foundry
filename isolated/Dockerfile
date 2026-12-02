@@ -26,7 +26,7 @@ ARG FOUNDRY_UID=1000
 ARG FOUNDRY_GID=1000
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends git ca-certificates \
+  && apt-get install -y --no-install-recommends git ca-certificates ripgrep \
   && rm -rf /var/lib/apt/lists/* \
   && (getent group "${FOUNDRY_GID}" >/dev/null || groupadd --gid "${FOUNDRY_GID}" foundry) \
   && useradd --uid "${FOUNDRY_UID}" --gid "${FOUNDRY_GID}" --non-unique --create-home --home-dir /home/foundry --shell /usr/sbin/nologin foundry
@@ -37,13 +37,15 @@ COPY --from=build /build/dist/guard /opt/foundry/guard
 COPY --from=build /build/dist/plugins/guard /opt/foundry/plugins/guard
 COPY --from=build /build/dist/server.js /opt/foundry/server.js
 COPY --from=build /build/dist/proxy.js /opt/foundry/proxy.js
+COPY --from=build /build/dist/handshake.js /opt/foundry/handshake.js
 COPY --from=build /build/node_modules /opt/foundry/node_modules
 COPY --from=build /build/package.json /opt/foundry/package.json
 COPY config/curated /opt/foundry/config/curated
 
 RUN test -f /opt/foundry/plugins/guard/index.js \
   && test -f /opt/foundry/guard/index.js \
-  && test -f /opt/foundry/server.js
+  && test -f /opt/foundry/server.js \
+  && command -v rg
 
 ENV FOUNDRY_ROLE=agent \
     HOME=/home/foundry \

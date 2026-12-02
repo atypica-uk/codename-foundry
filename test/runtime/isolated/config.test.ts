@@ -85,7 +85,12 @@ describe("PROVIDER_REGISTRY", () => {
       baseURL: "https://generativelanguage.googleapis.com/v1beta",
       envVar: "GOOGLE_GENERATIVE_AI_API_KEY",
       auth: { type: "query", parameter: "key" },
-      modelPaths: ["/models/*:generateContent", "/models"],
+      modelPaths: [
+        "/models/*:generateContent",
+        "/models/*:streamGenerateContent",
+        "/models/*:countTokens",
+        "/models",
+      ],
     });
     expect(PROVIDER_REGISTRY.mistral).toMatchObject({
       baseURL: "https://api.mistral.ai/v1",

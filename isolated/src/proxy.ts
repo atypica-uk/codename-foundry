@@ -306,6 +306,14 @@ export function validateProxyConfig(config: ProxyConfig): void {
       configError(`route "${providerID}" requires non-empty modelPaths`);
     }
     validateAuth(providerID, value.auth);
+    if (
+      isRecord(value.auth) &&
+      value.auth.type !== "none" &&
+      (typeof config.credentials[providerID] !== "string" ||
+        config.credentials[providerID] === "")
+    ) {
+      configError(`route "${providerID}" requires a credential`);
+    }
   }
   if (
     config.socketPath !== undefined &&
@@ -450,6 +458,9 @@ export function handleProxyRequest(
     sendJSON(response, 502, "Upstream request failed");
   });
   request.on("aborted", () => upstreamRequest.destroy());
+  request.on("close", () => {
+    if (!request.complete) upstreamRequest.destroy();
+  });
   request.pipe(upstreamRequest);
 }
 

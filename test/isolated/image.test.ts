@@ -1,19 +1,20 @@
 import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { request as httpRequest } from "node:http";
 import { connect as netConnect, createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GUARD_PLUGIN_ID } from "../../isolated/src/guard";
+import { performClientHandshake } from "../../isolated/src/handshake";
 import {
   AGENT_PROXY_PORT,
   AGENT_SERVER_PORT,
@@ -95,6 +96,7 @@ describe("agent server entrypoint", () => {
     expect(options.port).toBe(AGENT_SERVER_PORT);
     expect(options.database.path).toBe(DEFAULT_DATABASE_PATH);
     expect(options.models.fetch).toBe(false);
+    expect(options.instructions.claude).toBe(false);
     expect(options.config.project).toBe(false);
     expect(options.config.claude).toBe(false);
     expect(options.config.directory).toBe(CURATED_CONFIG_DIRECTORY);
@@ -162,6 +164,7 @@ describe("relays", () => {
     });
     await new Promise<void>((resolve) => proxyServer.listen(proxySocket, () => resolve()));
     const relays = await startRelayPair({
+      serverPassword: "relay-password",
       serverSocket,
       proxySocket,
       serverPort,
@@ -171,10 +174,18 @@ describe("relays", () => {
     });
 
     try {
-      const throughServer = await roundTrip(
-        netConnect(serverSocket),
-        "server-relay",
-      );
+      const serverClient = await new Promise<import("node:net").Socket>((resolve, reject) => {
+        const socket = netConnect(serverSocket);
+        socket.once("error", reject);
+        socket.once("connect", () => {
+          socket.removeListener("error", reject);
+          resolve(socket);
+        });
+      });
+      await expect(
+        performClientHandshake(serverClient, "relay-password", "relay-challenge"),
+      ).resolves.toBe(true);
+      const throughServer = await roundTrip(serverClient, "server-relay");
       expect(throughServer).toBe("server-relay");
 
       const throughProxy = await roundTrip(
@@ -216,6 +227,8 @@ describe("isolated image", () => {
     expect(dockerfile).toContain("FROM node:24-bookworm-slim");
     expect(dockerfile).toMatch(/npm ci|npm install/);
     expect(dockerfile).toContain("git");
+    expect(dockerfile).toContain("ripgrep");
+    expect(dockerfile).toContain("command -v rg");
   });
 
   it("copies both the guard policy and plugin trees into the image", () => {
@@ -223,6 +236,7 @@ describe("isolated image", () => {
 
     expect(dockerfile).toContain("/build/dist/guard /opt/foundry/guard");
     expect(dockerfile).toContain("/build/dist/plugins/guard /opt/foundry/plugins/guard");
+    expect(dockerfile).toContain("/build/dist/handshake.js /opt/foundry/handshake.js");
     expect(dockerfile).toContain("/opt/foundry/config/curated");
     expect(dockerfile).toContain("ARG FOUNDRY_UID");
     expect(dockerfile).toContain("ARG FOUNDRY_GID");
@@ -258,54 +272,149 @@ describe("isolated image", () => {
   });
 });
 
+async function waitForPath(path: string, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!existsSync(path)) {
+    if (Date.now() >= deadline) throw new Error(`socket did not appear: ${path}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 const integration = process.env.FOUNDRY_ISOLATED_INTEGRATION === "1";
 const describeIntegration = integration ? describe : describe.skip;
+
+function decodeChunked(body: Buffer): string {
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  while (offset < body.length) {
+    const lineEnd = body.indexOf("\r\n", offset);
+    if (lineEnd === -1) break;
+    const size = Number.parseInt(body.subarray(offset, lineEnd).toString("ascii"), 16);
+    if (!Number.isFinite(size) || size === 0) break;
+    const start = lineEnd + 2;
+    chunks.push(body.subarray(start, start + size));
+    offset = start + size + 2;
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function parseRawResponse(raw: Buffer): { status: number; body: unknown } {
+  const headerEnd = raw.indexOf("\r\n\r\n");
+  if (headerEnd === -1) throw new Error("response has no header terminator");
+  const lines = raw.subarray(0, headerEnd).toString("latin1").split("\r\n");
+  const status = Number.parseInt(lines[0]?.split(" ")[1] ?? "0", 10);
+  const headers: Record<string, string> = {};
+  for (const line of lines.slice(1)) {
+    const colon = line.indexOf(":");
+    if (colon !== -1) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+  }
+  let body = raw.subarray(headerEnd + 4);
+  const transfer = headers["transfer-encoding"]?.toLowerCase();
+  const text = transfer === "chunked"
+    ? decodeChunked(body)
+    : (() => {
+        const length = headers["content-length"];
+        if (length !== undefined) body = body.subarray(0, Number(length));
+        return body.toString("utf8");
+      })();
+  try {
+    return { status, body: JSON.parse(text) as unknown };
+  } catch {
+    return { status, body: text };
+  }
+}
+
+function readAll(socket: import("node:net").Socket, label: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.once("error", reject);
+    socket.once("end", () => resolve(Buffer.concat(chunks)));
+    socket.once("close", () => resolve(Buffer.concat(chunks)));
+    socket.setTimeout(10_000, () => {
+      socket.destroy();
+      reject(new Error(`request timed out: ${label}`));
+    });
+  });
+}
 
 function unixJSON(
   socketPath: string,
   path: string,
   headers: Record<string, string>,
+  options: {
+    method?: "GET" | "POST";
+    body?: string;
+    password?: string;
+  } = {},
 ): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {
-    const request = httpRequest({ socketPath, path, method: "GET", headers }, (response) => {
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
-      response.on("end", () => {
-        const text = Buffer.concat(chunks).toString("utf8");
+    const socket = netConnect(socketPath);
+    const fail = (error: Error) => {
+      socket.destroy();
+      reject(error);
+    };
+    socket.once("error", fail);
+    socket.once("connect", () => {
+      socket.removeListener("error", fail);
+      const proceed = async () => {
         try {
-          resolve({ status: response.statusCode ?? 0, body: JSON.parse(text) as unknown });
-        } catch {
-          resolve({ status: response.statusCode ?? 0, body: text });
+          if (
+            options.password !== undefined &&
+            !(await performClientHandshake(socket, options.password))
+          ) {
+            throw new Error("handshake failed");
+          }
+          const requestHeaders: Record<string, string> = {
+            ...headers,
+            host: "localhost",
+            connection: "close",
+          };
+          if (options.body !== undefined) {
+            requestHeaders["content-type"] = "application/json";
+            requestHeaders["content-length"] = String(Buffer.byteLength(options.body));
+          }
+          const request = [
+            `${options.method ?? "GET"} ${path} HTTP/1.1`,
+            ...Object.entries(requestHeaders).map(([name, value]) => `${name}: ${value}`),
+            "",
+            options.body ?? "",
+          ].join("\r\n");
+          socket.write(request);
+          const raw = await readAll(socket, path);
+          resolve(parseRawResponse(raw));
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)));
         }
-      });
+      };
+      void proceed();
     });
-    request.on("error", reject);
-    request.end();
   });
 }
 
 function readinessClient(
   socketPath: string,
   headers: Record<string, string>,
+  password: string,
 ): ReadinessClient {
   const query = "?location%5Bdirectory%5D=%2Fworkspace";
   return {
     agent: {
       list: async () =>
-        (await unixJSON(socketPath, `/api/agent${query}`, headers)).body as LocationList<{
+        (await unixJSON(socketPath, `/api/agent${query}`, headers, { password })).body as LocationList<{
           id: string;
         }>,
     },
     plugin: {
       list: async () =>
-        (await unixJSON(socketPath, `/api/plugin${query}`, headers)).body as LocationList<{
+        (await unixJSON(socketPath, `/api/plugin${query}`, headers, { password })).body as LocationList<{
           id?: string;
           state: { status: "active" | "failed" };
         }>,
     },
     model: {
       list: async () =>
-        (await unixJSON(socketPath, `/api/model${query}`, headers)).body as LocationList<{
+        (await unixJSON(socketPath, `/api/model${query}`, headers, { password })).body as LocationList<{
           providerID: string;
           modelID: string;
         }>,
@@ -355,10 +464,28 @@ describeIntegration("isolated image smoke", () => {
     );
 
     try {
-      const client = readinessClient(container.socketPath, container.headers);
+      await waitForPath(container.socketPath, 30_000);
+      const initialised = await unixJSON(
+        container.socketPath,
+        "/api/session",
+        container.headers,
+        {
+          method: "POST",
+          body: JSON.stringify({ location: { directory: "/workspace" } }),
+          password: resolved.serverPassword,
+        },
+      );
+      expect(initialised.status).toBe(200);
+      const client = readinessClient(
+        container.socketPath,
+        container.headers,
+        resolved.serverPassword,
+      );
       await waitForReadiness(client, manifest, { timeoutMs: 60_000, intervalMs: 250 });
 
-      const info = await unixJSON(container.socketPath, "/api/info", container.headers);
+      const info = await unixJSON(container.socketPath, "/api/info", container.headers, {
+        password: resolved.serverPassword,
+      });
       expect(info.status).toBe(200);
 
       const agentsList = (await client.agent.list({ location: { directory: "/workspace" } })) as LocationList<{
@@ -382,6 +509,59 @@ describeIntegration("isolated image smoke", () => {
       expect(
         models.data?.map((entry) => `${entry.providerID}/${entry.modelID}`),
       ).toEqual(expect.arrayContaining(["openai/gpt-4o"]));
+
+      const rgPath = execFileSync(
+        "docker",
+        ["exec", resolved.containerName, "sh", "-c", "command -v rg"],
+        { encoding: "utf8" },
+      ).trim();
+      expect(rgPath).toMatch(/\/rg$/);
+
+      writeFileSync(join(workspace, "smoke.txt"), "hello from the workspace");
+      const guardScript = [
+        'import plugin from "/opt/foundry/plugins/guard/index.js";',
+        "const hooks = {};",
+        'const context = { location: { directory: "/workspace" }, tool: { hook: async (_name, callback) => { hooks.tool = callback; return { dispose() {} }; } }, permission: { hook: async (_name, callback) => { hooks.permission = callback; return { dispose() {} }; } }, shell: { hook: async (_name, callback) => { hooks.shell = callback; return { dispose() {} }; } } };',
+        "await plugin.setup(context);",
+        'const read = { tool: "read", input: { path: "smoke.txt" }, agent: "smoke" };',
+        "await hooks.tool(read);",
+        'let write = "allowed";',
+        'try { await hooks.tool({ tool: "write", input: { path: "written.txt" }, agent: "smoke" }); } catch { write = "denied"; }',
+        "console.log(JSON.stringify({ read: read.input.path, write }));",
+      ].join("\n");
+      const guardOutput = execFileSync(
+        "docker",
+        ["exec", resolved.containerName, "node", "--input-type=module", "-e", guardScript],
+        { encoding: "utf8" },
+      );
+      const guarded = JSON.parse(guardOutput.trim()) as { read: string; write: string };
+      expect(guarded.read).toBe("/workspace/smoke.txt");
+      expect(guarded.write).toBe("denied");
+
+      const marker = "FOUNDRY_CLAUDE_MARKER_XYZ";
+      execFileSync("docker", [
+        "exec",
+        resolved.containerName,
+        "sh",
+        "-c",
+        `mkdir -p /home/foundry/.claude && printf '%s\\n' '${marker}' > /home/foundry/.claude/CLAUDE.md`,
+      ]);
+      const created = await unixJSON(container.socketPath, "/api/session", container.headers, {
+        method: "POST",
+        body: JSON.stringify({ location: { directory: "/workspace" } }),
+        password: resolved.serverPassword,
+      });
+      expect(created.status).toBe(200);
+      const sessionID = (created.body as { data?: { id?: string } }).data?.id;
+      expect(typeof sessionID).toBe("string");
+      const entries = await unixJSON(
+        container.socketPath,
+        `/api/experimental/session/${sessionID}/instructions/entries`,
+        container.headers,
+        { password: resolved.serverPassword },
+      );
+      expect(entries.status).toBe(200);
+      expect(JSON.stringify(entries.body)).not.toContain(marker);
     } finally {
       await container.close();
       rmSync(workspace, { recursive: true, force: true });

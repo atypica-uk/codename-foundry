@@ -20,6 +20,7 @@ interface CapturedRequest {
 interface Upstream {
   socketPath: string;
   requests: CapturedRequest[];
+  aborted: string[];
   respond: (
     handler: (
       request: CapturedRequest,
@@ -45,6 +46,7 @@ let upstream: Upstream | undefined;
 
 function startUpstream(socketPath: string): Promise<Upstream> {
   const requests: CapturedRequest[] = [];
+  const aborted: string[] = [];
   let handler: (
     request: CapturedRequest,
     write: (chunk: string) => void,
@@ -54,6 +56,7 @@ function startUpstream(socketPath: string): Promise<Upstream> {
   };
   const server = createHttpServer((request, response) => {
     const chunks: Buffer[] = [];
+    request.on("aborted", () => aborted.push(request.url ?? ""));
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       const captured: CapturedRequest = {
@@ -75,6 +78,7 @@ function startUpstream(socketPath: string): Promise<Upstream> {
       resolve({
         socketPath,
         requests,
+        aborted,
         respond: (next) => {
           handler = next;
         },
@@ -142,7 +146,6 @@ function config(overrides: Partial<ProxyConfig> = {}): ProxyConfig {
       openai: "real-openai-key",
       anthropic: "real-anthropic-key",
       google: "real-google-key",
-      googlecount: "real-google-key",
       openrouter: "real-openrouter-key",
       mistral: "real-mistral-key",
     },
@@ -154,9 +157,10 @@ function config(overrides: Partial<ProxyConfig> = {}): ProxyConfig {
       ),
       google: route({ type: "query", parameter: "key" }, [
         "/models/*:generateContent",
+        "/models/*:streamGenerateContent",
+        "/models/*:countTokens",
         "/models",
       ]),
-      googlecount: route({ type: "query", parameter: "key" }, ["/models/*:countTokens"]),
       openrouter: route({ type: "bearer" }, ["/chat/completions", "/models"]),
       mistral: route({ type: "bearer" }, ["/chat/completions", "/models"]),
     },
@@ -299,23 +303,25 @@ describe("proxy authentication and routing", () => {
       write(request.url);
     });
 
-    const generate = await proxyRequest(
-      current.socketPath!,
-      "/google/models/gemini-1.5:generateContent?key=" + TOKEN,
-    );
-    const count = await proxyRequest(
-      current.socketPath!,
-      "/googlecount/models/gemini-1.5:countTokens?key=" + TOKEN,
-    );
+    const requests = [
+      { path: "/google/models/gemini-1.5:generateContent?key=" + TOKEN, pathname: "/models/gemini-1.5:generateContent" },
+      {
+        path: "/google/models/gemini-1.5:streamGenerateContent?key=" + TOKEN + "&alt=sse",
+        pathname: "/models/gemini-1.5:streamGenerateContent",
+      },
+      { path: "/google/models/gemini-1.5:countTokens?key=" + TOKEN, pathname: "/models/gemini-1.5:countTokens" },
+    ];
 
-    expect(generate.status).toBe(200);
-    expect(generate.body).toBe("/models/gemini-1.5:generateContent?key=real-google-key");
-    expect(count.status).toBe(200);
-    expect(count.body).toBe("/models/gemini-1.5:countTokens?key=real-google-key");
-    expect(upstream!.requests.map((request) => request.url)).toEqual([
-      "/models/gemini-1.5:generateContent?key=real-google-key",
-      "/models/gemini-1.5:countTokens?key=real-google-key",
-    ]);
+    for (const entry of requests) {
+      const response = await proxyRequest(current.socketPath!, entry.path);
+      expect(response.status, entry.path).toBe(200);
+      const forwarded = new URL(response.body, "http://upstream");
+      expect(forwarded.pathname).toBe(entry.pathname);
+      expect(forwarded.searchParams.get("key")).toBe("real-google-key");
+    }
+    expect(new URL(upstream!.requests[1].url, "http://upstream").searchParams.get("alt")).toBe(
+      "sse",
+    );
   });
 
   it("accepts the run token as x-api-key and as a query key", async () => {
@@ -354,17 +360,29 @@ describe("proxy allowlist and streaming", () => {
       "/google/models/gemini-1.5:generateContent",
       { headers: { authorization: `Bearer ${TOKEN}` } },
     );
-    const googleDenied = await proxyRequest(
+    const googleStream = await proxyRequest(
+      current.socketPath!,
+      "/google/models/gemini-1.5:streamGenerateContent?alt=sse",
+      { headers: { authorization: `Bearer ${TOKEN}` } },
+    );
+    const googleCount = await proxyRequest(
       current.socketPath!,
       "/google/models/gemini-1.5:countTokens",
+      { headers: { authorization: `Bearer ${TOKEN}` } },
+    );
+    const googleDenied = await proxyRequest(
+      current.socketPath!,
+      "/google/models/gemini-1.5:embedContent",
       { headers: { authorization: `Bearer ${TOKEN}` } },
     );
 
     expect(allowed.status).toBe(200);
     expect(chat.status).toBe(200);
     expect(google.status).toBe(200);
+    expect(googleStream.status).toBe(200);
+    expect(googleCount.status).toBe(200);
     expect(googleDenied.status).toBe(404);
-    expect(upstream!.requests).toHaveLength(3);
+    expect(upstream!.requests).toHaveLength(5);
   });
 
   it("streams the upstream response before it completes", async () => {
@@ -481,5 +499,35 @@ describe("proxy bodies, upstream errors and startup validation", () => {
     (current.routes.openai as unknown as Record<string, unknown>).modelPaths = undefined;
 
     await expect(startProxy(current)).rejects.toThrow(/modelPaths/);
+  });
+
+  it("fails boot when an authenticated route has no credential", async () => {
+    const current = await setup();
+    delete current.credentials.openai;
+
+    await expect(startProxy(current)).rejects.toThrow(/requires a credential/);
+  });
+
+  it("destroys the upstream request when the client closes", async () => {
+    const current = await setup();
+    const request = httpRequest({
+      socketPath: current.socketPath,
+      path: "/openai/chat/completions",
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+    });
+    request.on("error", () => undefined);
+    request.write('{"partial":');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    request.destroy();
+
+    const deadline = Date.now() + 1_000;
+    while (upstream!.aborted.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(upstream!.aborted).toContain("/chat/completions");
   });
 });

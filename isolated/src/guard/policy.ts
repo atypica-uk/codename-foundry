@@ -343,19 +343,27 @@ function commandAt(tokens: string[]): { name: string; args: string[] } | undefin
   return undefined;
 }
 
-function deniesRm(args: string[]): boolean {
+/** The effective cwd, session root and workspace root used to judge shell deletes. */
+export interface ShellDenyContext {
+  cwd?: string;
+  sessionDir?: string;
+  workspaceRoot?: string;
+}
+
+function deniesRm(args: string[], context: ShellDenyContext): boolean {
   const recursive = args.some(
     (argument) => /^-[A-Za-z]*[rR]/.test(argument) || argument === "--recursive",
   );
   if (!recursive) return false;
   if (args.includes("--no-preserve-root")) return true;
 
+  const workspaceRoot = path.resolve(context.workspaceRoot ?? WORKSPACE_ROOT);
+  const sessionDir = path.resolve(context.sessionDir ?? context.cwd ?? workspaceRoot);
+  const cwd = path.resolve(context.cwd ?? sessionDir);
+
   const targets = args.filter((argument) => !argument.startsWith("-"));
   return targets.some((target) => {
     if (
-      target === "/" ||
-      target === "/*" ||
-      target === "/**" ||
       target === "~" ||
       target === "~/*" ||
       target.startsWith("~/") ||
@@ -367,11 +375,13 @@ function deniesRm(args: string[]): boolean {
     ) {
       return true;
     }
-    if (!path.isAbsolute(target)) return false;
-    const normalized = path.normalize(target);
-    if (normalized === "/") return true;
-    if (normalized === WORKSPACE_ROOT) return true;
-    return !isWithin(WORKSPACE_ROOT, normalized);
+    const resolved = path.isAbsolute(target) ? path.normalize(target) : path.resolve(cwd, target);
+    if (resolved === "/") return true;
+    if (resolved === workspaceRoot) return true;
+    if (path.dirname(resolved) === workspaceRoot) return true;
+    if (resolved === sessionDir) return true;
+    if (path.isAbsolute(target) && !isWithin(workspaceRoot, resolved)) return true;
+    return false;
   });
 }
 
@@ -405,7 +415,11 @@ function innerShell(segment: string): string | undefined {
  * Best-effort deny-list for obvious destructive and exfiltration commands.
  * This is not a boundary: shell access is arbitrary code inside the container.
  */
-export function isShellDenied(command: string, depth = 0): boolean {
+export function isShellDenied(
+  command: string,
+  depth = 0,
+  context: ShellDenyContext = {},
+): boolean {
   if (typeof command !== "string" || command.trim() === "") return false;
   if (depth > 8) return false;
   if (/:\(\)\s*\{/.test(command)) return true;
@@ -422,11 +436,13 @@ export function isShellDenied(command: string, depth = 0): boolean {
       ) {
         return true;
       }
-      if (parsed.name === "rm" && deniesRm(parsed.args)) return true;
+      if (parsed.name === "rm" && deniesRm(parsed.args, context)) return true;
       if (parsed.name === "git" && deniesGit(parsed.args)) return true;
     }
     const inner = innerShell(segment);
-    if (inner !== undefined && inner !== command && isShellDenied(inner, depth + 1)) return true;
+    if (inner !== undefined && inner !== command && isShellDenied(inner, depth + 1, context)) {
+      return true;
+    }
   }
   return false;
 }

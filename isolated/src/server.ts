@@ -4,6 +4,10 @@ import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Effect, Fiber } from "effect";
 import { ServerProcess } from "@opencode/server/process";
+import {
+  DEFAULT_HANDSHAKE_TIMEOUT_MS,
+  performServerHandshake,
+} from "./handshake.js";
 import { proxyConfigFromEnvironment, startProxy, type RunningProxy } from "./proxy.js";
 
 /** The loopback port the agent server binds inside the container. */
@@ -34,12 +38,19 @@ export interface RelayPair {
 
 /** Optional relay paths and ports for tests. */
 export interface RelayOptions {
+  serverPassword: string;
   serverSocket?: string;
   proxySocket?: string;
   serverPort?: number;
   proxyPort?: number;
   connectAttempts?: number;
   connectIntervalMs?: number;
+  handshakeTimeoutMs?: number;
+}
+
+interface RelayClientState {
+  closed: boolean;
+  attempt?: Socket;
 }
 
 const DEFAULT_CONNECT_ATTEMPTS = 50;
@@ -61,12 +72,15 @@ async function connectWithRetry(
   socketPath: string,
   attempts: number,
   intervalMs: number,
+  state: RelayClientState,
 ): Promise<Socket> {
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (state.closed) throw new Error(`Relay client closed before connecting to ${socketPath}`);
     try {
       return await new Promise<Socket>((resolve, reject) => {
         const socket = netConnect(socketPath);
+        state.attempt = socket;
         const onError = (error: Error) => {
           socket.destroy();
           reject(error);
@@ -74,6 +88,7 @@ async function connectWithRetry(
         socket.once("error", onError);
         socket.once("connect", () => {
           socket.removeListener("error", onError);
+          if (state.attempt === socket) state.attempt = undefined;
           resolve(socket);
         });
       });
@@ -90,12 +105,15 @@ async function connectTcpWithRetry(
   host: string,
   attempts: number,
   intervalMs: number,
+  state: RelayClientState,
 ): Promise<Socket> {
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (state.closed) throw new Error(`Relay client closed before connecting to ${host}:${port}`);
     try {
       return await new Promise<Socket>((resolve, reject) => {
         const socket = netConnect({ port, host });
+        state.attempt = socket;
         const onError = (error: Error) => {
           socket.destroy();
           reject(error);
@@ -103,6 +121,7 @@ async function connectTcpWithRetry(
         socket.once("error", onError);
         socket.once("connect", () => {
           socket.removeListener("error", onError);
+          if (state.attempt === socket) state.attempt = undefined;
           resolve(socket);
         });
       });
@@ -147,49 +166,93 @@ function closeServer(server: Server, sockets: ReadonlySet<Socket>): Promise<void
   });
 }
 
+function trackClient(client: Socket, sockets: Set<Socket>): RelayClientState {
+  const state: RelayClientState = { closed: false };
+  sockets.add(client);
+  client.once("close", () => sockets.delete(client));
+  client.on("error", () => client.destroy());
+  client.once("close", () => {
+    state.closed = true;
+    state.attempt?.destroy();
+    state.attempt = undefined;
+  });
+  return state;
+}
+
+function relayTo(
+  client: Socket,
+  state: RelayClientState,
+  connect: () => Promise<Socket>,
+  sockets: Set<Socket>,
+): void {
+  connect().then(
+    (upstream) => {
+      if (state.closed) {
+        upstream.destroy();
+        return;
+      }
+      sockets.add(upstream);
+      upstream.once("close", () => sockets.delete(upstream));
+      upstream.on("error", () => {
+        client.destroy();
+        upstream.destroy();
+      });
+      bridge(client, upstream);
+    },
+    () => client.destroy(),
+  );
+}
+
 /**
  * Starts both agent relays: the host-facing Unix server socket forwarding to
  * `127.0.0.1:4096`, and the loopback provider port forwarding to the proxy's
  * Unix socket.
  *
- * Relays start before the agent server so the host may connect as soon as the
- * socket appears; connections retry briefly while the server boots.
+ * The server relay completes the HMAC handshake before piping any bytes. Relays
+ * start before the agent server so the host may connect as soon as the socket
+ * appears; connections retry briefly while the server boots.
  */
-export async function startRelayPair(options: RelayOptions = {}): Promise<RelayPair> {
+export async function startRelayPair(options: RelayOptions): Promise<RelayPair> {
   const serverSocket = options.serverSocket ?? SERVER_SOCKET_PATH;
   const proxySocket = options.proxySocket ?? PROXY_SOCKET_PATH;
   const serverPort = options.serverPort ?? AGENT_SERVER_PORT;
   const proxyPort = options.proxyPort ?? AGENT_PROXY_PORT;
   const attempts = options.connectAttempts ?? DEFAULT_CONNECT_ATTEMPTS;
   const interval = options.connectIntervalMs ?? DEFAULT_CONNECT_INTERVAL_MS;
+  const handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
 
   mkdirSync(dirname(serverSocket), { recursive: true });
   removeSocket(serverSocket);
 
   const sockets = new Set<Socket>();
-  const track = (socket: Socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-  };
 
   const serverRelay = createNetServer((client) => {
-    track(client);
-    connectTcpWithRetry(serverPort, "127.0.0.1", attempts, interval).then(
-      (upstream) => {
-        track(upstream);
-        bridge(client, upstream);
+    const state = trackClient(client, sockets);
+    performServerHandshake(client, options.serverPassword, {
+      timeoutMs: handshakeTimeoutMs,
+    }).then(
+      (authenticated) => {
+        if (!authenticated) {
+          client.destroy();
+          return;
+        }
+        relayTo(
+          client,
+          state,
+          () => connectTcpWithRetry(serverPort, "127.0.0.1", attempts, interval, state),
+          sockets,
+        );
       },
       () => client.destroy(),
     );
   });
   const proxyRelay = createNetServer((client) => {
-    track(client);
-    connectWithRetry(proxySocket, attempts, interval).then(
-      (upstream) => {
-        track(upstream);
-        bridge(client, upstream);
-      },
-      () => client.destroy(),
+    const state = trackClient(client, sockets);
+    relayTo(
+      client,
+      state,
+      () => connectWithRetry(proxySocket, attempts, interval, state),
+      sockets,
     );
   });
 
@@ -248,6 +311,7 @@ export function createAgentServerOptions(env: ServerEnvironment = process.env) {
     port: AGENT_SERVER_PORT,
     database: { path: env.FOUNDRY_DB_PATH ?? DEFAULT_DATABASE_PATH },
     models: { fetch: false },
+    instructions: { claude: false },
     config: {
       project: false,
       claude: false,
@@ -266,8 +330,8 @@ function installStopHandlers(stop: (signal: NodeJS.Signals) => Promise<void>): v
 }
 
 async function runAgent(env: ServerEnvironment): Promise<void> {
-  const relays = await startRelayPair();
   const options = createAgentServerOptions(env);
+  const relays = await startRelayPair({ serverPassword: options.password });
   mkdirSync(dirname(options.database.path), { recursive: true });
   const program = Effect.scoped(
     Effect.gen(function* () {
