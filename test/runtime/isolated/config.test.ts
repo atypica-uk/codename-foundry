@@ -231,9 +231,13 @@ describe("resolveIsolatedConfig", () => {
 
     expect(first.serverPassword.length).toBeGreaterThanOrEqual(32);
     expect(first.proxyToken.length).toBeGreaterThanOrEqual(32);
+    expect(first.controlToken.length).toBeGreaterThanOrEqual(32);
     expect(first.serverPassword).not.toBe(first.proxyToken);
+    expect(first.serverPassword).not.toBe(first.controlToken);
+    expect(first.proxyToken).not.toBe(first.controlToken);
     expect(first.serverPassword).not.toBe(second.serverPassword);
     expect(first.proxyToken).not.toBe(second.proxyToken);
+    expect(first.controlToken).not.toBe(second.controlToken);
   });
 
   it("throws MODEL_UNAVAILABLE when a registry key is missing", () => {

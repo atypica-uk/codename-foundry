@@ -60,6 +60,10 @@ beforeAll(() => {
   );
   mkdirSync(join(imageRoot, "opt/foundry"), { recursive: true });
   copyFileSync(
+    join(buildRoot, "capabilityState.js"),
+    join(imageRoot, "opt/foundry/capabilityState.js"),
+  );
+  copyFileSync(
     join(isolatedRoot, "src/guard/package.json"),
     join(buildRoot, "guard/package.json"),
   );
@@ -237,6 +241,16 @@ describe("isolated image", () => {
     expect(dockerfile).toContain("/build/dist/guard /opt/foundry/guard");
     expect(dockerfile).toContain("/build/dist/plugins/guard /opt/foundry/plugins/guard");
     expect(dockerfile).toContain("/build/dist/handshake.js /opt/foundry/handshake.js");
+    expect(dockerfile).toContain("/build/dist/control.js /opt/foundry/control.js");
+    expect(dockerfile).toContain(
+      "/build/dist/capabilityState.js /opt/foundry/capabilityState.js",
+    );
+    expect(dockerfile).toContain("test -f dist/control.js");
+    expect(dockerfile).toContain("test -f dist/capabilityState.js");
+    expect(dockerfile).toContain("test -f dist/handshake.js");
+    expect(dockerfile).toContain("test -f /opt/foundry/control.js");
+    expect(dockerfile).toContain("test -f /opt/foundry/capabilityState.js");
+    expect(dockerfile).toContain("test -f /opt/foundry/handshake.js");
     expect(dockerfile).toContain("/opt/foundry/config/curated");
     expect(dockerfile).toContain("ARG FOUNDRY_UID");
     expect(dockerfile).toContain("ARG FOUNDRY_GID");

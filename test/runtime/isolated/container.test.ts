@@ -61,6 +61,7 @@ function makeResolved(overrides: Partial<ResolvedIsolatedConfig> = {}): Resolved
     workspace: makeWorkspace(),
     serverPassword: "server-password-secret",
     proxyToken: "proxy-token-secret",
+    controlToken: "control-token-secret",
     routes: {
       openai: {
         baseURL: "https://api.openai.com/v1",
@@ -200,6 +201,7 @@ function options(
     uid: UID,
     gid: GID,
     signals: inertSignals,
+    controlProbe: async () => undefined,
     ...overrides,
   };
 }
@@ -311,6 +313,7 @@ describe("startContainerSet", () => {
     const curatedDir = mountSource(agent.args, "/opt/foundry/config/curated");
     const manifestFile = mountSource(agent.args, "/opt/foundry/manifest.json");
     const passwordFile = mountSource(agent.args, "/opt/foundry/secrets/server-password");
+    const controlTokenFile = mountSource(agent.args, "/opt/foundry/secrets/control-token");
     expect(agentSockets).toBe(socketsDir);
     expect(agent.args).toEqual([
       "run",
@@ -338,6 +341,8 @@ describe("startContainerSet", () => {
       "/home/foundry/.local/share:rw,noexec,nosuid,size=64m,mode=1777",
       "--tmpfs",
       "/home/foundry/.local/state:rw,noexec,nosuid,size=16m,mode=1777",
+      "--tmpfs",
+      `/run/foundry/state:rw,noexec,nosuid,size=8m,mode=0700,uid=${UID},gid=${GID}`,
       "--cap-drop",
       "ALL",
       "--security-opt",
@@ -354,6 +359,8 @@ describe("startContainerSet", () => {
       `type=bind,source=${manifestFile},destination=/opt/foundry/manifest.json,readonly`,
       "--mount",
       `type=bind,source=${passwordFile},destination=/opt/foundry/secrets/server-password,readonly`,
+      "--mount",
+      `type=bind,source=${controlTokenFile},destination=/opt/foundry/secrets/control-token,readonly`,
       "-e",
       "FOUNDRY_ROLE=agent",
       "-e",
@@ -364,6 +371,8 @@ describe("startContainerSet", () => {
       "FOUNDRY_MANIFEST=/opt/foundry/manifest.json",
       "-e",
       "FOUNDRY_PASSWORD_FILE=/opt/foundry/secrets/server-password",
+      "-e",
+      "FOUNDRY_CONTROL_TOKEN_FILE=/opt/foundry/secrets/control-token",
       "-e",
       "HOME=/home/foundry",
       "-e",
@@ -384,7 +393,9 @@ describe("startContainerSet", () => {
     expect(runner.count((args) => args[0] === "port")).toBe(0);
     expect(container.baseURL).toBe("http://unix");
     expect(container.socketPath).toBe(path.join(socketsDir, "server.sock"));
+    expect(container.controlSocketPath).toBe(path.join(socketsDir, "control.sock"));
     expect(container.serverPassword).toBe(resolved.serverPassword);
+    expect(container.controlToken).toBe(resolved.controlToken);
     expect(container.networkName).toBe(resolved.networkName);
     expect(container.headers).toEqual({
       Authorization: `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
@@ -426,6 +437,7 @@ describe("startContainerSet", () => {
     const agentSockets = mountSource(agent.args, "/run/foundry");
     const configFile = mountSource(agent.args, "/opt/foundry/config/opencode.json");
     const passwordFile = mountSource(agent.args, "/opt/foundry/secrets/server-password");
+    const controlTokenFile = mountSource(agent.args, "/opt/foundry/secrets/control-token");
     const curatedDir = mountSource(agent.args, "/opt/foundry/config/curated");
     const manifestFile = mountSource(agent.args, "/opt/foundry/manifest.json");
 
@@ -438,12 +450,15 @@ describe("startContainerSet", () => {
     expect(statSync(manifestFile).mode & 0o777).toBe(0o600);
     expect(readFileSync(passwordFile, "utf8")).toBe(resolved.serverPassword);
     expect(statSync(passwordFile).mode & 0o777).toBe(0o600);
+    expect(readFileSync(controlTokenFile, "utf8")).toBe(resolved.controlToken);
+    expect(statSync(controlTokenFile).mode & 0o777).toBe(0o600);
     expect(statSync(curatedDir).isDirectory()).toBe(true);
 
     const agentArgs = agent.args.join(" ");
     const proxyArgs = proxy.args.join(" ");
     expect(agentArgs).not.toContain("sk-provider-secret");
     expect(agentArgs).not.toContain("server-password-secret");
+    expect(agentArgs).not.toContain("control-token-secret");
     expect(agentArgs).not.toContain("--env-file");
     expect(agentArgs).not.toContain("OPENAI_API_KEY");
     expect(proxyArgs).not.toContain("sk-provider-secret");
@@ -455,6 +470,7 @@ describe("startContainerSet", () => {
       "FOUNDRY_CONFIG_DIR=/opt/foundry/config/curated",
       "FOUNDRY_MANIFEST=/opt/foundry/manifest.json",
       "FOUNDRY_PASSWORD_FILE=/opt/foundry/secrets/server-password",
+      "FOUNDRY_CONTROL_TOKEN_FILE=/opt/foundry/secrets/control-token",
       "HOME=/home/foundry",
       "XDG_CONFIG_HOME=/home/foundry/.config",
       "XDG_DATA_HOME=/home/foundry/.local/share",
@@ -897,6 +913,76 @@ describe("waitForReadiness", () => {
     await container.close();
   });
 
+  it("probes the control health endpoint with its socket and token", async () => {
+    const runner = new RecordingRunner();
+    const resolved = makeResolved();
+    const probed: Array<{ socketPath: string; token: string }> = [];
+    const container = await startContainerSet(
+      resolved,
+      makeManifest(),
+      "{}",
+      options(runner.run, {
+        controlProbe: async (socketPath, controlToken) => {
+          probed.push({ socketPath, token: controlToken });
+        },
+      }),
+    );
+
+    await container.waitReady(makeClient());
+    expect(probed).toEqual([
+      {
+        socketPath: path.join(container.ipcDir, "sockets", "control.sock"),
+        token: resolved.controlToken,
+      },
+    ]);
+    await container.close();
+  });
+
+  it("fails readiness and tears down when control health never passes", async () => {
+    const runner = new RecordingRunner();
+    const clock = { value: 0 };
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, {
+        readiness: fastReadiness(clock),
+        controlProbe: async () => {
+          throw new Error("control is not up");
+        },
+      }),
+    );
+
+    await expect(container.waitReady(makeClient())).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("control health failed"),
+    });
+    expect(runner.count((args) => args[0] === "rm")).toBe(2);
+    expect(existsSync(container.ipcDir)).toBe(false);
+  });
+
+  it("retries control health until the socket answers", async () => {
+    const runner = new RecordingRunner();
+    const clock = { value: 0 };
+    let attempts = 0;
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, {
+        readiness: fastReadiness(clock),
+        controlProbe: async () => {
+          attempts += 1;
+          if (attempts < 3) throw new Error("not yet");
+        },
+      }),
+    );
+
+    await expect(container.waitReady(makeClient())).resolves.toBeUndefined();
+    expect(attempts).toBe(3);
+    await container.close();
+  });
+
   it("accepts a data envelope and retries until every check passes", async () => {
     const runner = new RecordingRunner();
     const clock = { value: 0 };
@@ -1184,7 +1270,9 @@ describe("createExecutor", () => {
     expect(first.baseURL).toBe(second.baseURL);
     expect(first.baseURL).toBe("http://unix");
     expect(first.socketPath).toBe(second.socketPath);
+    expect(first.controlSocketPath).toBe(second.controlSocketPath);
     expect(first.serverPassword).toBe(resolved.serverPassword);
+    expect(first.controlToken).toBe(resolved.controlToken);
     expect(first.networkName).toBe(resolved.networkName);
     expect(first.headers.Authorization).toBe(
       `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,

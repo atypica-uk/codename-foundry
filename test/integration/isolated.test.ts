@@ -816,6 +816,10 @@ describeIntegration("isolated container integration", () => {
           source: join(ipcDir, "server-password"),
           target: "/opt/foundry/secrets/server-password",
         },
+        {
+          source: join(ipcDir, "control-token"),
+          target: "/opt/foundry/secrets/control-token",
+        },
         { source: join(ipcDir, "manifest.json"), target: "/opt/foundry/manifest.json" },
       ];
       expect(new Set(mounts.map((mount) => `${mount.Source}\0${mount.Target}`))).toEqual(

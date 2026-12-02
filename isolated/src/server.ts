@@ -5,6 +5,13 @@ import { pathToFileURL } from "node:url";
 import { Effect, Fiber } from "effect";
 import { ServerProcess } from "@opencode/server/process";
 import {
+  CONTROL_SOCKET_PATH,
+  CONTROL_STATE_DIRECTORY,
+  resolveControlToken,
+  startControlServer,
+  type RunningControlServer,
+} from "./control.js";
+import {
   DEFAULT_HANDSHAKE_TIMEOUT_MS,
   performServerHandshake,
 } from "./handshake.js";
@@ -331,7 +338,18 @@ function installStopHandlers(stop: (signal: NodeJS.Signals) => Promise<void>): v
 
 async function runAgent(env: ServerEnvironment): Promise<void> {
   const options = createAgentServerOptions(env);
-  const relays = await startRelayPair({ serverPassword: options.password });
+  const control: RunningControlServer = await startControlServer({
+    token: resolveControlToken(env),
+    socketPath: env.FOUNDRY_CONTROL_SOCKET ?? CONTROL_SOCKET_PATH,
+    stateDirectory: env.FOUNDRY_CONTROL_STATE_DIR ?? CONTROL_STATE_DIRECTORY,
+  });
+  let relays: RelayPair;
+  try {
+    relays = await startRelayPair({ serverPassword: options.password });
+  } catch (error) {
+    await control.close().catch(() => undefined);
+    throw error;
+  }
   mkdirSync(dirname(options.database.path), { recursive: true });
   const program = Effect.scoped(
     Effect.gen(function* () {
@@ -352,6 +370,7 @@ async function runAgent(env: ServerEnvironment): Promise<void> {
       await Effect.runPromise(Fiber.interrupt(fiber) as Effect.Effect<void, never, never>);
     } finally {
       await relays.close().catch(() => undefined);
+      await control.close().catch(() => undefined);
       console.error(JSON.stringify({ event: "stopped" }));
       process.exit(0);
     }
@@ -369,6 +388,7 @@ async function runAgent(env: ServerEnvironment): Promise<void> {
       }),
     );
     await relays.close().catch(() => undefined);
+    await control.close().catch(() => undefined);
     process.exit(1);
   }
 }

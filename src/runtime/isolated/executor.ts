@@ -43,8 +43,10 @@ export interface Executor {
     baseURL: string;
     headers: Record<string, string>;
     serverPassword: string;
+    controlToken: string;
     ipcDir: string;
     socketPath: string;
+    controlSocketPath: string;
     networkName: string;
     waitReady(client: ReadinessClient): Promise<void>;
   }>;

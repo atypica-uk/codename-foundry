@@ -112,6 +112,8 @@ interface FakeExecutorOptions {
   waitReady?: (client: ReadinessClient) => Promise<void>;
   socketPath?: string;
   serverPassword?: string;
+  controlToken?: string;
+  controlSocketPath?: string;
 }
 
 function createFakeExecutor(options: FakeExecutorOptions = {}) {
@@ -120,8 +122,10 @@ function createFakeExecutor(options: FakeExecutorOptions = {}) {
     baseURL: "http://unix",
     headers: { Authorization: "Basic abc" },
     serverPassword: options.serverPassword ?? "server-password",
+    controlToken: options.controlToken ?? "control-token",
     ipcDir: "/tmp/foundry-ipc",
     socketPath: options.socketPath ?? "/tmp/foundry-ipc/server.sock",
+    controlSocketPath: options.controlSocketPath ?? "/tmp/foundry-ipc/control.sock",
     networkName: "foundry-test",
   };
   let closed = false;

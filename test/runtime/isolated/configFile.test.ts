@@ -32,6 +32,7 @@ const resolved: ResolvedIsolatedConfig = {
   workspace: "/home/luke/project",
   serverPassword: "server-password-secret",
   proxyToken: "proxy-token-secret",
+  controlToken: "control-token-secret",
   routes: {
     anthropic: {
       baseURL: "https://api.anthropic.com/v1",
