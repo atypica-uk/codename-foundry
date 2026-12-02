@@ -135,7 +135,7 @@ function intersectPaths(
 
   const unique = [...new Set(roots)];
   return unique.filter(
-    (root) => !unique.some((other) => other !== root && contains(root, other)),
+    (root) => !unique.some((other) => other !== root && contains(other, root)),
   );
 }
 

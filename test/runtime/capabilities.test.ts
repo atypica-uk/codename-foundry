@@ -145,13 +145,22 @@ describe("intersectCapabilities", () => {
     ).toEqual({ paths: [] });
   });
 
-  it("prunes redundant ancestors when intersecting multiple roots", () => {
+  it("prunes redundant descendants when intersecting multiple roots", () => {
     expect(
       intersectCapabilities(
         { paths: ["/workspace/a", "/workspace/b", "/workspace/c"] },
-        { paths: ["/workspace", "/workspace/b/nested"] },
+        { paths: ["/workspace/b", "/workspace/b/nested", "/workspace"] },
       ),
-    ).toEqual({ paths: ["/workspace/a", "/workspace/b/nested", "/workspace/c"] });
+    ).toEqual({ paths: ["/workspace/a", "/workspace/b", "/workspace/c"] });
+  });
+
+  it("preserves the union of roots that each source allows", () => {
+    expect(
+      intersectCapabilities(
+        { paths: ["/w/a", "/w/b"] },
+        { paths: ["/w/a/nested", "/w"] },
+      ),
+    ).toEqual({ paths: ["/w/a", "/w/b"] });
   });
 
   it("keeps an empty path set empty (deny all)", () => {
