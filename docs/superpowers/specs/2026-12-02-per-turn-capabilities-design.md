@@ -45,8 +45,8 @@ agent's manifest; they never widen it.
 
 ```ts
 interface CapabilitySet {
-  tools?: string[];      // subset of the agent manifest allowlist
-  paths?: string[];      // roots under the run directory; omitted = the run directory
+  tools?: readonly string[];      // subset of the agent manifest allowlist
+  paths?: readonly string[];      // roots under the run directory; omitted = the run directory
   allowShell?: boolean;  // false removes shell even if the manifest allows it
 }
 ```
@@ -98,12 +98,14 @@ host (Foundry)                agent container
 - **The control socket is part of readiness.** `start()`/`waitReady` includes a
   control health probe over the socket + handshake; if it is missing or
   unauthenticated the boot fails with `RUNTIME_BOOT_FAILED`, so the first run
-  does not race it. Subsequent control failures are `RUN_FAILED` before
-  `run.started`.
+  does not race it. A control failure before the prompt is `RUN_FAILED`; it is
+  before `run.started` on the first attempt and after it on a retry.
 - **Path space.** The API accepts absolute host path roots. The host validates
-  each under the run directory and maps it to the container path with the same
-  workspace mapper used for `input.directory` (allowing a non-existent leaf when
-  its nearest existing ancestor is inside). The wire body and the state file
+  each under the run directory with `mapCapabilityRoot(workspace, runDirectory,
+  root)` — nearest-existing-ancestor realpath, run-directory containment,
+  sibling/symlink rejection, and `[]` preserved — and maps it to a container
+  path. `mapWorkspacePath` is not reused (it requires an existing directory and
+  checks the workspace, not the run directory). The wire body and the state file
   contain **container paths only**; the guard realpaths them against
   `/workspace` and `realpathLoose` for create targets.
 - Host calls `PUT /capabilities { sessionID, capabilities }` before the prompt
@@ -115,8 +117,10 @@ host (Foundry)                agent container
 - **No effective caps** means `DELETE` (removing any stale file for the session),
   not writing `{}`. A state file containing `{}` is baseline; `tools: []` /
   `paths: []` deny; malformed or unknown-shape state denies all.
-- Control requests have a short timeout and accept the run's `AbortSignal`; a
-  set timeout is `RUN_FAILED`, a clear timeout is swallowed.
+- Control requests have a short timeout. `set` accepts the run's `AbortSignal`:
+  an abort during set makes the run `aborted`, while a timeout/auth failure is
+  `RUN_FAILED`. `clear` uses a fresh short timeout and never the run signal (so
+  clearing after an abort is not itself aborted); a clear timeout is swallowed.
 - The agent gets a writable tmpfs at `/run/foundry/state`
   (`mode=0700,size=8m`), not shared with the host. Only `sockets/` remains
   shared. The guard reads the state file per tool/permission call; missing =
@@ -131,9 +135,10 @@ host (Foundry)                agent container
   has no session identity, so it keeps only the existing session-independent
   rules (workdir/env/git/deny-list); per-session shell denial happens by denying
   the `shell` tool before it runs.
-- A clear (`DELETE`) is best-effort and never changes a terminal event: the next
-  run always writes a fresh capability state (or an empty one), so a stale file
-  cannot persist across runs. There is no new event for a failed clear.
+- A clear (`DELETE`) is best-effort and never changes a terminal event. Each run
+  writes a fresh per-session file (or deletes it when there are no caps); a stale
+  file for an older session is never read. There is no new event for a failed
+  clear.
 - The control client uses `assertHostSocketPath` and the same HMAC handshake as
   the server socket, with `controlToken`.
 

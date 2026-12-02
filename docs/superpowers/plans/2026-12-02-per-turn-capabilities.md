@@ -16,12 +16,12 @@
 
 - Narrow-only: effective tools = manifest allow ∩ run caps ∩ step caps, minus denies. Empty `tools`/`paths` deny all. `allowShell:false` removes shell; true never adds it.
 - Capability path roots are absolute host paths under the **run directory**; mapped to container paths before crossing the control socket. Omitted = run directory; no widening.
-- Unknown tool names are `INVALID_DESCRIPTOR`; a known tool absent from the manifest is ignored (it is a maximum).
+- Unknown tool names or unknown keys are `INVALID_DESCRIPTOR`; a cap naming only known-but-unavailable tools filters to an empty set, which denies all.
 - Embedded/client reject `capabilities` with `INVALID_DESCRIPTOR` naming isolated mode.
 - Control token is a third per-instance secret, mounted read-only; control socket health is part of readiness (`RUNTIME_BOOT_FAILED`).
 - `tool.execute.before` is the per-session authority; `permission.evaluate` applies path caps where a session exists; `shell.create.before` stays session-independent.
 - Malformed caps state in the guard = deny-all (fail closed).
-- A failed control set fails before `run.started` (`RUN_FAILED`, environment); a failed clear never changes a terminal event.
+- A failed control set fails before `run.started` on the first attempt and after it on a retry (`RUN_FAILED`, environment); a failed clear never changes a terminal event. An abort during set makes the run `aborted`.
 - No comments in `src/`/`isolated/` beyond JSDoc; no new runtime deps.
 - Every task ends with `mise run test && mise run typecheck && mise run typecheck-isolated` green.
 
@@ -45,7 +45,7 @@
 - Test: `test/runtime/capabilities.test.ts`, `test/runtime/foundry.test.ts`, `test/orchestration/run.test.ts`, `test/orchestration/workflow.test.ts`
 
 **Interfaces:**
-- `CapabilitySet { tools?: string[]; paths?: string[]; allowShell?: boolean }`.
+- `CapabilitySet { tools?: readonly string[]; paths?: readonly string[]; allowShell?: boolean }`.
 - `KNOWN_TOOLS` (read/write/edit/glob/grep/shell/patch/cd; network/MCP names rejected).
 - `validateCapabilities(input: unknown): CapabilitySet` — types, non-empty strings, known tools, **unknown keys rejected**, absolute paths, no `..`/NUL; paths are host paths (containment checked later). A cap naming only known-but-unavailable tools filters to an empty set (deny all), never "ignore".
 - `intersectCapabilities(a?: CapabilitySet, b?: CapabilitySet): CapabilitySet | undefined` — tools intersect (empty stays empty); `allowShell` false wins; paths use containment-based roots (nested wins, disjoint → `[]`, undefined = unconstrained).
@@ -74,7 +74,8 @@
 - `capabilityState.ts` is the shared writer/reader schema; session IDs must match `^[A-Za-z0-9_-]+$` before path construction.
 - Agent control server writes `/run/foundry/state/caps/<sessionID>.json` (0600, unique temp + rename) and serves `/health`.
 - `waitReady` includes control `/health`; failure → `RUNTIME_BOOT_FAILED`.
-- Dockerfile copies `dist/control.js`, `dist/capabilityState.js`, `dist/handshake.js` and build-checks them.
+- Dockerfile copies `dist/control.js`, `dist/capabilityState.js`, `dist/handshake.js` and build-checks them; `test/isolated/image.test.ts` also copies `capabilityState.js` into its synthetic image root and asserts the guard entry still loads.
+- Integration mount expectations add the read-only `/opt/foundry/secrets/control-token` mount.
 
 - [ ] Tests: token distinct and assertion updates in `config.test.ts`/`configFile.test.ts`/`wiring.test.ts`; control token mounted read-only; state tmpfs `mode=0700,size=8m`; HMAC/token rejection; malformed body/session ID 400; state atomic/mode; delete; unknown session 204; `{}` vs empty arrays; timeout/abort; health; readiness fails without control; Dockerfile copies and build-checks all modules.
 - [ ] Implement host client/server and args/mounts.
@@ -93,7 +94,7 @@
 - Effective tools = manifest allow ∩ caps.tools; empty caps = none; `allowShell:false` denies `shell`; paths: file tools must resolve under a cap root (or run dir when omitted); `paths: []` denies file tools.
 - Missing state or `{}` = baseline; malformed/unknown = deny-all. `permission.evaluate` narrows only file actions with path-shaped resources; malformed state sets `effect = "deny"`; shell is not constrained by path caps (tested/documented).
 
-- [ ] Tests: per-session tool narrowing/denial; shell denial; path roots, traversal/symlink/sibling; empty arrays; malformed state; two sessions isolated; baseline when absent; permission resource filtering.
+- [ ] Tests: per-session tool narrowing/denial; shell denial; path roots, traversal/symlink/sibling; empty arrays; `{}` baseline; malformed/unknown-shape state and malformed permission resources deny; no negative caching; two sessions isolated; baseline when absent; permission resource filtering; unit-level shell bypass of path caps.
 - [ ] Implement; no changes to session-independent shell rules.
 - [ ] Commit `feat(isolated): enforce per-session capabilities in the guard`.
 
@@ -127,7 +128,7 @@
 
 **Interfaces:** none public.
 
-- [ ] Gated test through `createFoundry` + `runWorkflow` (not a manual client) with the stub provider: same agent, two runs — a `tools: ["read"]` turn denies `write`, then a baseline turn allows it; a workflow step intersects narrower caps; a session created at `/workspace/sub` proves the guard's jail is the run directory; a path-cap turn without `allowShell:false` demonstrates that shell can still write (documented bypass); control auth is required; state is cleaned up.
+- [ ] Gated test through `createFoundry` + `runWorkflow` with a test-only internals hook (`__onIsolatedStart({ resolved, controlSocketPath, controlToken })`) so the stub provider can attach to the created network and bad control auth/state can be inspected. Keep the existing `startContainerSet` boundary test as well; this is additive, not a replacement.
 - [ ] Docs: capability shape, narrow-only, path space, shell/network limits, control token/readiness, per-step workflow usage, failure behavior; threat model updates (agent can tamper with its own state but cannot widen the manifest; control token reachable).
 - [ ] Roadmap: mark H7b done with PRs; move H4 dependency to H10 only if appropriate (H4 can now use per-turn deny defaults); update follow-ups (close any fixed, add new).
 - [ ] Run all checks incl. gated; regenerate docs.
@@ -141,4 +142,4 @@
 
 **Placeholder scan:** No TBD/TODO.
 
-**Review Focus coverage:** widening → Tasks 1/3; empty sets/typos → Task 1/3; path crossing/containment → Tasks 2/3; control auth/readiness → Task 2; retries/stale caps → Task 4; embedded rejection → Task 1; set/clear/guard malformed → Tasks 3/4.
+**Review Focus coverage:** widening → Tasks 1/3; empty sets/typos → Tasks 1/3; path crossing/containment → Task 4 (`mapCapabilityRoot`) and Task 3 (guard); control auth/readiness → Task 2; retries/stale caps → Task 4; embedded rejection → Task 1; set/clear/guard malformed → Tasks 3/4.
