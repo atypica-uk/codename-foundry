@@ -233,4 +233,22 @@ describe("reapOrphans", () => {
     const result = await reapOrphans(runner.run, OWNER_PID, DAY_MS, reaperOptions());
     expect(result.containers).toEqual([]);
   });
+
+  it("does not claim networks whose removal fails", async () => {
+    const runner = new RecordingRunner((args) => {
+      if (args[0] === "network" && args[1] === "ls") {
+        return ok({
+          stdout: networkLine("net-dead-id", "foundry-dead", "dead", "999999"),
+        });
+      }
+      if (args[0] === "network" && args[1] === "rm") {
+        return ok({ code: 1, stderr: "in use" });
+      }
+      return undefined;
+    });
+
+    const result = await reapOrphans(runner.run, OWNER_PID, DAY_MS, reaperOptions());
+    expect(result.networks).toEqual([]);
+    expect(runner.has(["network", "rm", "foundry-dead"])).toBe(true);
+  });
 });

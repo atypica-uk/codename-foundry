@@ -1,9 +1,18 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { FoundryError, isFoundryError } from "../errors";
 import type { ResolvedIsolatedConfig } from "./config";
+import { GUARD_PLUGIN_ID } from "./configFile";
 import type {
   Executor,
   ReadinessClient,
@@ -23,6 +32,18 @@ export const CONTAINER_WORKSPACE = "/workspace";
 
 /** The agent server port inside the container. */
 export const CONTAINER_PORT = 4096;
+
+/** The shared socket directory inside both containers. */
+export const CONTAINER_IPC_DIR = "/run/foundry";
+
+/** The host-facing server socket name inside the IPC directory. */
+export const SERVER_SOCKET_NAME = "server.sock";
+
+/** The proxy socket name inside the IPC directory. */
+export const PROXY_SOCKET_NAME = "proxy.sock";
+
+const PROXY_NETWORK = "bridge";
+const IPC_DIRECTORY_PREFIX = "foundry-ipc-";
 
 /** The default readiness poll interval. */
 export const READINESS_INTERVAL_MS = 100;
@@ -55,10 +76,12 @@ export type ContainerRunner = (
   options?: ContainerRunOptions,
 ) => Promise<ContainerRunResult>;
 
-/** A live container set and its loopback server. */
+/** A live container set and its Unix-socket server. */
 export interface IsolatedContainer {
   baseURL: string;
   headers: Record<string, string>;
+  ipcDir: string;
+  socketPath: string;
   waitReady(client: ReadinessClient): Promise<void>;
   close(): Promise<void>;
 }
@@ -85,6 +108,7 @@ export interface ContainerSetOptions {
   signals?: SignalSource;
   readiness?: ReadinessOptions;
   commandTimeoutMs?: number;
+  ipcRoots?: readonly string[];
 }
 
 const SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
@@ -261,57 +285,132 @@ function instanceID(networkName: string): string {
   return networkName.startsWith(prefix) ? networkName.slice(prefix.length) : networkName;
 }
 
-function networkCreateArgs(resolved: ResolvedIsolatedConfig, ownerPID: number): string[] {
+function realDirectory(candidate: string | undefined): string | undefined {
+  if (candidate === undefined || candidate.trim() === "") return undefined;
+  try {
+    const real = realpathSync(path.resolve(candidate));
+    return statSync(real).isDirectory() ? real : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isInside(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(`${parent}${path.sep}`);
+}
+
+function defaultIpcRoots(): string[] {
+  const roots: Array<string | undefined> = [process.env.XDG_RUNTIME_DIR, process.env.TMPDIR];
+  try {
+    roots.push(tmpdir());
+  } catch {
+    roots.push(undefined);
+  }
+  roots.push("/var/tmp", "/tmp");
+  try {
+    roots.push(homedir());
+  } catch {
+    roots.push(undefined);
+  }
+  return roots.filter((root): root is string => root !== undefined && root.trim() !== "");
+}
+
+function createIpcDirectory(workspace: string, roots: readonly string[]): string {
+  let workspaceReal: string;
+  try {
+    workspaceReal = realpathSync(workspace);
+  } catch (error) {
+    throw bootFailed(
+      `Workspace is not accessible for IPC isolation: ${workspace}`,
+      error,
+    );
+  }
+
+  const seen = new Set<string>();
+  for (const candidate of roots) {
+    const root = realDirectory(candidate);
+    if (root === undefined || seen.has(root)) continue;
+    seen.add(root);
+    if (isInside(root, workspaceReal)) continue;
+
+    let directory: string;
+    try {
+      directory = mkdtempSync(path.join(root, IPC_DIRECTORY_PREFIX));
+    } catch {
+      continue;
+    }
+
+    try {
+      const real = realpathSync(directory);
+      if (isInside(real, workspaceReal)) {
+        rmSync(directory, { recursive: true, force: true });
+        continue;
+      }
+      chmodSync(real, 0o700);
+      return real;
+    } catch {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  throw new FoundryError({
+    code: "INVALID_DESCRIPTOR",
+    message: `No IPC directory outside the workspace is available: ${workspaceReal}`,
+  });
+}
+
+function labelArgs(resolved: ResolvedIsolatedConfig, ownerPID: number): string[] {
   const instance = instanceID(resolved.networkName);
   return [
-    "network",
-    "create",
-    "--driver",
-    "bridge",
-    "--internal",
     "--label",
     `${FOUNDRY_INSTANCE_LABEL}=${instance}`,
     "--label",
     `${FOUNDRY_OWNER_LABEL}=${ownerPID}`,
-    resolved.networkName,
   ];
 }
 
 function proxyRunArgs(
   resolved: ResolvedIsolatedConfig,
   ownerPID: number,
+  uid: number,
+  gid: number,
   envFile: string,
+  socketsDir: string,
 ): string[] {
-  const instance = instanceID(resolved.networkName);
   return [
     "run",
     "-d",
     "--name",
     resolved.proxyName,
-    "--label",
-    `${FOUNDRY_INSTANCE_LABEL}=${instance}`,
-    "--label",
-    `${FOUNDRY_OWNER_LABEL}=${ownerPID}`,
+    ...labelArgs(resolved, ownerPID),
     "--network",
-    resolved.networkName,
-    "--network-alias",
-    "proxy",
+    PROXY_NETWORK,
+    "--user",
+    `${uid}:${gid}`,
     "--read-only",
+    "--tmpfs",
+    "/tmp:rw,noexec,nosuid,size=64m",
+    "--tmpfs",
+    "/home/foundry:rw,noexec,nosuid,size=64m",
     "--cap-drop",
     "ALL",
     "--security-opt",
     "no-new-privileges",
+    "--mount",
+    `type=bind,source=${socketsDir},destination=${CONTAINER_IPC_DIR}`,
     "--env-file",
     envFile,
+    "-e",
+    "HOME=/home/foundry",
     resolved.image,
   ];
 }
 
-function proxyInspectArgs(resolved: ResolvedIsolatedConfig): string[] {
+function proxyLivenessArgs(resolved: ResolvedIsolatedConfig): string[] {
   return [
     "inspect",
     "--format",
-    `{{(index .NetworkSettings.Networks "${resolved.networkName}").IPAddress}}`,
+    "{{.State.Running}}",
     resolved.proxyName,
   ];
 }
@@ -321,27 +420,16 @@ function agentRunArgs(
   ownerPID: number,
   uid: number,
   gid: number,
-  proxyIP: string,
-  files: { config: string; curated: string; password: string },
+  files: { config: string; curated: string; password: string; sockets: string },
 ): string[] {
-  const instance = instanceID(resolved.networkName);
   return [
     "run",
     "-d",
     "--name",
     resolved.containerName,
-    "--label",
-    `${FOUNDRY_INSTANCE_LABEL}=${instance}`,
-    "--label",
-    `${FOUNDRY_OWNER_LABEL}=${ownerPID}`,
+    ...labelArgs(resolved, ownerPID),
     "--network",
-    resolved.networkName,
-    "--add-host",
-    `proxy:${proxyIP}`,
-    "--dns",
-    "0.0.0.0",
-    "-p",
-    `127.0.0.1::${CONTAINER_PORT}`,
+    "none",
     "--user",
     `${uid}:${gid}`,
     "--read-only",
@@ -361,6 +449,8 @@ function agentRunArgs(
     "ALL",
     "--security-opt",
     "no-new-privileges",
+    "--mount",
+    `type=bind,source=${files.sockets},destination=${CONTAINER_IPC_DIR}`,
     "--mount",
     `type=bind,source=${resolved.workspace},destination=${CONTAINER_WORKSPACE}`,
     "--mount",
@@ -408,31 +498,13 @@ async function ensureImage(runner: ContainerRunner, image: string): Promise<void
   }
 }
 
-function parseProxyIP(stdout: string): string {
-  const value = (stdout.split(/\r?\n/)[0] ?? "").trim();
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
-  if (!match) throw bootFailed(`Proxy container has no usable internal IP: ${value}`);
-  for (const octet of match.slice(1)) {
-    const number = Number(octet);
-    if (number < 0 || number > 255) {
-      throw bootFailed(`Proxy container has no usable internal IP: ${value}`);
-    }
-  }
-  return value;
-}
-
-function parseHostPort(stdout: string): number {
-  const value = (stdout.split(/\r?\n/)[0] ?? "").trim();
-  const match = /^(127\.0\.0\.1):(\d+)$/.exec(value);
-  if (!match) throw bootFailed(`Agent port is not published on loopback: ${value}`);
-  const port = Number(match[2]);
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw bootFailed(`Agent port is invalid: ${value}`);
-  }
-  return port;
-}
-
-function proxyEnvironment(resolved: ResolvedIsolatedConfig): string {
+/**
+ * Builds the proxy env-file content from the resolved runtime configuration.
+ *
+ * Provider keys and the proxy token live only in this file, which is never
+ * mounted into the agent container.
+ */
+export function generateProxyEnvironment(resolved: ResolvedIsolatedConfig): string {
   const routes = Object.fromEntries(Object.entries(resolved.routes));
   const credentials = Object.fromEntries(Object.entries(resolved.credentials));
   return [
@@ -459,10 +531,7 @@ function unwrapList<T>(value: ReadinessList<T>): readonly T[] {
 
 function guardIsActive(plugins: readonly ReadinessPlugin[]): boolean {
   return plugins.some(
-    (plugin) =>
-      typeof plugin.id === "string" &&
-      /guard/i.test(plugin.id) &&
-      plugin.state.status === "active",
+    (plugin) => plugin.id === GUARD_PLUGIN_ID && plugin.state.status === "active",
   );
 }
 
@@ -571,10 +640,12 @@ export async function waitForReadiness(
 }
 
 /**
- * Starts the internal network, proxy, agent container and loopback port.
+ * Starts the proxy and agent containers over a Unix-socket IPC directory.
  *
- * The proxy is inspected for its internal IP before the agent starts. Any
- * failure tears the whole set down and throws `RUNTIME_BOOT_FAILED`.
+ * The IPC directory is created mode 0700 outside the workspace; the agent has
+ * no network, and only the shared socket subdirectory is mounted into both
+ * containers. Any failure tears the whole set down and throws
+ * `RUNTIME_BOOT_FAILED`.
  */
 export async function startContainerSet(
   resolved: ResolvedIsolatedConfig,
@@ -592,20 +663,15 @@ export async function startContainerSet(
   const uid = options.uid ?? identity.uid;
   const gid = options.gid ?? identity.gid;
   const signals = options.signals ?? processSignalSource();
-
-  let tempDir: string;
-  try {
-    tempDir = mkdtempSync(path.join(tmpdir(), "foundry-"));
-  } catch (error) {
-    throw bootFailed(
-      `Failed to create the runtime directory: ${error instanceof Error ? error.message : String(error)}`,
-      error,
-    );
-  }
-  const configFile = path.join(tempDir, "opencode.json");
-  const curatedDir = path.join(tempDir, "curated");
-  const passwordFile = path.join(tempDir, "server-password");
-  const envFile = path.join(tempDir, "proxy.env");
+  const ipcDir = createIpcDirectory(
+    resolved.workspace,
+    options.ipcRoots ?? defaultIpcRoots(),
+  );
+  const socketsDir = path.join(ipcDir, "sockets");
+  const configFile = path.join(ipcDir, "opencode.json");
+  const curatedDir = path.join(ipcDir, "curated");
+  const passwordFile = path.join(ipcDir, "server-password");
+  const envFile = path.join(ipcDir, "proxy.env");
 
   let closed: Promise<void> | undefined;
   let removeSignals: (() => void) | undefined;
@@ -623,17 +689,18 @@ export async function startContainerSet(
 
   const close = (): Promise<void> => {
     if (closed !== undefined) return closed;
-    removeSignals?.();
-    removeSignals = undefined;
     closed = (async () => {
       await bestEffort(runner, ["rm", "-f", resolved.containerName]);
       await bestEffort(runner, ["rm", "-f", resolved.proxyName]);
-      await bestEffort(runner, ["network", "rm", resolved.networkName]);
       try {
-        rmSync(tempDir, { recursive: true, force: true });
+        rmSync(ipcDir, { recursive: true, force: true });
       } catch {
+        removeSignals?.();
+        removeSignals = undefined;
         return;
       }
+      removeSignals?.();
+      removeSignals = undefined;
     })();
     return closed;
   };
@@ -644,37 +711,33 @@ export async function startContainerSet(
   );
 
   try {
-    writeFileSync(configFile, configContent, { mode: 0o600 });
+    mkdirSync(socketsDir, { mode: 0o700 });
     mkdirSync(curatedDir, { mode: 0o700 });
+    writeFileSync(configFile, configContent, { mode: 0o600 });
     writeFileSync(passwordFile, resolved.serverPassword, { mode: 0o600 });
-    writeFileSync(envFile, proxyEnvironment(resolved), { mode: 0o600 });
+    writeFileSync(envFile, generateProxyEnvironment(resolved), { mode: 0o600 });
 
     await ensureImage(runner, resolved.image);
-    await mustRun(runner, networkCreateArgs(resolved, ownerPID), "create the internal network");
-    await mustRun(runner, proxyRunArgs(resolved, ownerPID, envFile), "start the proxy container");
     await mustRun(
       runner,
-      ["network", "connect", "bridge", resolved.proxyName],
-      "attach the proxy to the default bridge",
+      proxyRunArgs(resolved, ownerPID, uid, gid, envFile, socketsDir),
+      "start the proxy container",
     );
-    const proxyIP = parseProxyIP(
-      await mustRun(runner, proxyInspectArgs(resolved), "inspect the proxy container"),
-    );
+    const running = (
+      await mustRun(runner, proxyLivenessArgs(resolved), "inspect the proxy container")
+    ).trim();
+    if (running !== "true") {
+      throw bootFailed(`Proxy container "${resolved.proxyName}" is not running`);
+    }
     await mustRun(
       runner,
-      agentRunArgs(resolved, ownerPID, uid, gid, proxyIP, {
+      agentRunArgs(resolved, ownerPID, uid, gid, {
         config: configFile,
         curated: curatedDir,
         password: passwordFile,
+        sockets: socketsDir,
       }),
       "start the agent container",
-    );
-    const port = parseHostPort(
-      await mustRun(
-        runner,
-        ["port", resolved.containerName, String(CONTAINER_PORT)],
-        "discover the agent port",
-      ),
     );
 
     finishStartup();
@@ -689,10 +752,12 @@ export async function startContainerSet(
     };
 
     return {
-      baseURL: `http://127.0.0.1:${port}`,
+      baseURL: "http://unix",
       headers: {
         Authorization: `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
       },
+      ipcDir,
+      socketPath: path.join(socketsDir, SERVER_SOCKET_NAME),
       waitReady,
       close,
     };
@@ -744,6 +809,8 @@ export function createExecutor(
       return {
         baseURL: current.baseURL,
         headers: current.headers,
+        ipcDir: current.ipcDir,
+        socketPath: current.socketPath,
         waitReady: async (client) => {
           try {
             await current.waitReady(client);

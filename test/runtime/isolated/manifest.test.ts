@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { defineAgent } from "../../../src/descriptors/agent";
-import { buildManifest, PHASE1_DENIED_TOOLS } from "../../../src/runtime/isolated/manifest";
+import { FoundryError } from "../../../src/runtime/errors";
+import {
+  buildManifest,
+  PHASE1_DENIED_TOOLS,
+  PHASE1_SAFE_TOOLS,
+} from "../../../src/runtime/isolated/manifest";
 
 const policy = {
   tiers: {
@@ -64,6 +69,36 @@ describe("buildManifest", () => {
 
     expect(entry.tools.allow).toEqual(["read", "edit", "glob"]);
     expect(entry.tools.deny).toEqual(expect.arrayContaining(["patch", "webfetch", "browser"]));
+  });
+
+  it("default-denies unknown tools and every mcp__ tool", () => {
+    const agent = defineAgent({
+      id: "writer",
+      description: "d",
+      system: "s",
+      tools: ["read", "write", "unknown_tool", "mcp__server__search", "mcp__*"],
+    });
+    const entry = buildManifest(policy, [agent]).agents.writer!;
+
+    expect(PHASE1_SAFE_TOOLS).toEqual(["read", "write", "edit", "glob", "grep", "shell"]);
+    expect(entry.tools.allow).toEqual(["read", "write"]);
+    expect(entry.tools.deny).toEqual(
+      expect.arrayContaining(["unknown_tool", "mcp__server__search", "mcp__*"]),
+    );
+    expect(entry.tools.allow).not.toContain("unknown_tool");
+    expect(entry.tools.allow).not.toContain("mcp__server__search");
+  });
+
+  it("rejects a literal wildcard tool allowlist", () => {
+    const agent = defineAgent({
+      id: "writer",
+      description: "d",
+      system: "s",
+      tools: ["read", "*"],
+    });
+
+    expect(() => buildManifest(policy, [agent])).toThrow(FoundryError);
+    expect(() => buildManifest(policy, [agent])).toThrow(/"writer".*wildcard/);
   });
 
   it("keeps agent mode, explicit model and permissions (coercing ask to deny)", () => {

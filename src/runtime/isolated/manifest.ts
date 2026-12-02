@@ -1,6 +1,7 @@
 import type { AgentDescriptor } from "../../descriptors/agent";
 import { resolveModel, type ConcreteModel, type ModelPolicy } from "../../descriptors/model";
 import type { PermissionRule } from "../../descriptors/permission";
+import { FoundryError } from "../errors";
 
 /** Tools that isolated phase 1 always denies, regardless of the agent descriptor. */
 export const PHASE1_DENIED_TOOLS: readonly string[] = [
@@ -19,8 +20,8 @@ export const PHASE1_DENIED_TOOLS: readonly string[] = [
   "pty",
 ];
 
-/** The file, search and shell tools available when an agent does not name its own allowlist. */
-export const PHASE1_DEFAULT_TOOLS: readonly string[] = [
+/** The file, search and shell tools isolated phase 1 permits. */
+export const PHASE1_SAFE_TOOLS: readonly string[] = [
   "read",
   "write",
   "edit",
@@ -28,6 +29,9 @@ export const PHASE1_DEFAULT_TOOLS: readonly string[] = [
   "grep",
   "shell",
 ];
+
+/** The file, search and shell tools available when an agent does not name its own allowlist. */
+export const PHASE1_DEFAULT_TOOLS: readonly string[] = PHASE1_SAFE_TOOLS;
 
 /** An agent's effective tool allowlist and the phase-1 denials that override it. */
 export interface AgentToolAllowlist {
@@ -78,10 +82,28 @@ function normalizePermissions(agent: AgentDescriptor): PermissionRule[] {
 
 function allowlist(agent: AgentDescriptor): AgentToolAllowlist {
   const denied = new Set(PHASE1_DENIED_TOOLS);
+  const safe = new Set(PHASE1_SAFE_TOOLS);
   const requested = agent.tools ?? PHASE1_DEFAULT_TOOLS;
+  if (requested.includes("*")) {
+    throw new FoundryError({
+      code: "INVALID_DESCRIPTOR",
+      message: `Agent "${agent.id}" requests a wildcard tool allowlist, which is denied`,
+    });
+  }
+
+  const allow: string[] = [];
+  const deniedRequests: string[] = [];
+  for (const tool of requested) {
+    if (denied.has(tool) || tool.startsWith("mcp__") || !safe.has(tool)) {
+      deniedRequests.push(tool);
+      continue;
+    }
+    allow.push(tool);
+  }
+
   return {
-    allow: requested.filter((tool) => !denied.has(tool)),
-    deny: [...PHASE1_DENIED_TOOLS],
+    allow,
+    deny: [...new Set([...PHASE1_DENIED_TOOLS, ...deniedRequests])],
   };
 }
 

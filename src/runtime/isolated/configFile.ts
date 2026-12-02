@@ -3,6 +3,9 @@ import type { AgentManifest } from "./manifest";
 
 const GUARD_PLUGIN_PATH = "/opt/foundry/plugins/guard";
 
+/** The stable id the guard plugin exposes to readiness. */
+export const GUARD_PLUGIN_ID = "foundry.guard";
+
 /**
  * Generates the OpenCode configuration content mounted into the agent container.
  *
@@ -19,7 +22,7 @@ export function generateOpenCodeConfig(
     for (const modelID of manifest.models[providerID] ?? []) models[modelID] = {};
     providers[providerID] = {
       settings: {
-        baseURL: `http://proxy:4096/${providerID}`,
+        baseURL: `http://127.0.0.1:4097/${providerID}`,
         apiKey: resolved.proxyToken,
       },
       models,

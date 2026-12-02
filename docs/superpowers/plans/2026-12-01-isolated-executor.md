@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add `runtime: { mode: "isolated" }`: a credential-free container on an internal network, a proxy sidecar holding API keys, repo config/instructions suppressed, guard plugins for confinement and denial, and the existing client path.
+**Goal:** Add `runtime: { mode: "isolated" }`: a credential-free agent container with no network, a proxy sidecar holding API keys, repo config/instructions suppressed, guard plugins for confinement and denial, and the existing client path.
 
-**Architecture:** Config validation and workspace mapping; a container-CLI adapter (internal network, proxy + agent containers, loopback port, readiness, teardown, reaper); a generated OpenCode config and guard plugin inside the image; the host connects with Basic auth. One container set per `Foundry` instance. The container is the boundary; guards are defense-in-depth.
+**Architecture:** Config validation and workspace mapping; a container-CLI adapter (Unix-socket IPC dir, proxy + agent containers, readiness, teardown, reaper); a generated OpenCode config and guard plugin inside the image; the host connects with Basic auth over the Unix socket. One container set per `Foundry` instance. The container is the boundary; guards are defense-in-depth.
 
 **Tech Stack:** TypeScript, Node 24, `@opencode/server`/`@opencode/sdk` 2.4.2, `effect` 4.1, Vitest, mise, Docker CLI.
 
@@ -35,6 +35,12 @@
 - File tools cannot escape `/workspace`; `patch` is denied; shell bypass is documented, not claimed as blocked.
 - Host-vs-container port, uid/mount ownership, tmpfs writability and image build are concrete.
 - Embedded/client behaviour is untouched.
+
+## Implementation Notes
+
+- **Server-start handoffs (Task 4/5):** `config.project:false`, `config.claude:false`, a curated empty `config.directory` (`/opt/foundry/config/curated`), and `models.fetch:false` are `ServerProcess.start` options, not generated-config content. They must be passed explicitly by the server entrypoint and by the isolated host wiring; Task 4's tests must assert all four.
+- **Permissions semantics:** an agent with no `permissions` currently receives `[{ action: "*", resource: "*", effect: "allow" }]` in the isolated manifest. This is existing behavior and is documented rather than changed in this fix round.
+- **IPC layout:** the per-instance IPC root is mode 0700 and outside the workspace. Only its `sockets/` subdirectory is bind-mounted at `/run/foundry` in both containers, so the proxy env-file and provider keys in the IPC root are never reachable from the agent.
 
 ---
 
@@ -111,7 +117,7 @@
 - Proxy: `FOUNDRY_ROLE=proxy`; token check; `/<provider>/...` model-path allowlist; no `..`; hop-by-hop strip; per-provider auth (bearer, `x-api-key`+`anthropic-version`, Google `key=`); stream passthrough; Unix socket only.
 - Dockerfile: `node:24-bookworm-slim`, git + node tooling, installs `@opencode/server@2.4.2`, `effect@4.1.0`, builds `isolated/` (guard policy + plugin) with the isolated tsc/tsup config, copies the built plugin to `/opt/foundry/plugins/guard`, non-root uid/gid build args, entrypoint role switch.
 
-- [ ] Tests: proxy rejects bad token/unknown provider/traversal, strips token, injects each registry auth scheme, enforces the registry model paths, streams; Dockerfile content pins versions, copies the built guard plugin to `/opt/foundry/plugins/guard`, uses non-root; `isolated-image` task exists.
+- [ ] Tests: proxy rejects bad token/unknown provider/traversal on the Unix socket, strips token, injects each registry auth scheme, enforces the registry model paths, streams; the server entrypoint and host wiring assert `config.project:false`, `config.claude:false`, the curated `config.directory` and `models.fetch:false`; Dockerfile content pins versions, copies the built guard plugin to `/opt/foundry/plugins/guard`, uses non-root; `isolated-image` task exists.
 - [ ] Gated smoke (`FOUNDRY_ISOLATED_INTEGRATION=1`): build image, start server with generated config and Basic auth, `/api/info` 200, guard `active`, every configured agent in `agent.list`, every configured model in `model.list`.
 - [ ] Commit `feat(isolated): add runner, proxy and image`.
 

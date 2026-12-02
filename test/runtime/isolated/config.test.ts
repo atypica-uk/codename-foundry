@@ -7,7 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createFoundry } from "../../../src/runtime/foundry";
 import { defineAgent } from "../../../src/descriptors/agent";
@@ -328,6 +328,17 @@ describe("resolveIsolatedConfig", () => {
     );
   });
 
+  it("rejects a literal wildcard tool allowlist", () => {
+    const wildcard = [
+      defineAgent({ id: "a", description: "d", system: "s", tools: ["read", "*"] }),
+    ];
+
+    expectCode(
+      () => resolveIsolatedConfig(options(), singleProviderPolicy("anthropic"), wildcard),
+      "INVALID_DESCRIPTOR",
+    );
+  });
+
   it("accepts the engineer tool list and filters patch from the manifest", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
     const tools = ["read", "write", "edit", "shell", "grep", "glob", "patch"];
@@ -598,6 +609,21 @@ describe("resolveIsolatedConfig", () => {
         "INVALID_DESCRIPTOR",
       );
     }
+  });
+
+  it("treats an empty HOME as unset and still rejects the real home directory", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    vi.stubEnv("HOME", "");
+
+    expectCode(
+      () =>
+        resolveIsolatedConfig(
+          options({ workspace: homedir() }),
+          singleProviderPolicy("anthropic"),
+          agents,
+        ),
+      "INVALID_DESCRIPTOR",
+    );
   });
 
   it("is validated by createFoundry before any runtime work", async () => {

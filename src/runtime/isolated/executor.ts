@@ -42,6 +42,8 @@ export interface Executor {
   start(): Promise<{
     baseURL: string;
     headers: Record<string, string>;
+    ipcDir: string;
+    socketPath: string;
     waitReady(client: ReadinessClient): Promise<void>;
   }>;
   close(): Promise<void>;

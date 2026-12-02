@@ -69,15 +69,15 @@ describe("generateOpenCodeConfig", () => {
     const config = JSON.parse(text) as Record<string, any>;
 
     expect(config.providers.anthropic.settings).toEqual({
-      baseURL: "http://proxy:4096/anthropic",
+      baseURL: "http://127.0.0.1:4097/anthropic",
       apiKey: "proxy-token-secret",
     });
     expect(config.providers.openai.settings).toEqual({
-      baseURL: "http://proxy:4096/openai",
+      baseURL: "http://127.0.0.1:4097/openai",
       apiKey: "proxy-token-secret",
     });
     expect(config.providers.openrouter.settings).toEqual({
-      baseURL: "http://proxy:4096/openrouter",
+      baseURL: "http://127.0.0.1:4097/openrouter",
       apiKey: "proxy-token-secret",
     });
 

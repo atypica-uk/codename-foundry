@@ -159,7 +159,8 @@ function assertBaseURL(providerID: string, value: string): string {
 }
 
 function resolveHome(): string | undefined {
-  const home = process.env.HOME ?? homedir();
+  const configured = process.env.HOME?.trim();
+  const home = configured === undefined || configured === "" ? homedir() : configured;
   if (!home) return undefined;
   try {
     return realpathSync(home);
@@ -294,6 +295,9 @@ export function resolveIsolatedConfig(
   }
   for (const agent of agents) {
     const requested = agent.tools;
+    if (requested?.includes("*")) {
+      invalid(`Agent "${agent.id}" requests a wildcard tool allowlist, which is denied`);
+    }
     if (
       requested?.includes("patch") &&
       !requested.includes("write") &&
