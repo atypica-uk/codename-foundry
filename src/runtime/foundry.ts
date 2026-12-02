@@ -13,8 +13,14 @@ import {
   type RunResult,
 } from "./events";
 import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
-import { createHost, type Host } from "./runtime";
-import { resolveIsolatedConfig } from "./isolated/config";
+import { adaptClientToHost, createClient, createHost, type Host } from "./runtime";
+import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
+import { generateOpenCodeConfig } from "./isolated/configFile";
+import { createExecutor } from "./isolated/container";
+import type { Executor } from "./isolated/executor";
+import { createUnixFetch } from "./isolated/fetch";
+import { buildManifest } from "./isolated/manifest";
+import { mapWorkspacePath } from "./isolated/workspace";
 import { newID } from "./ids";
 
 const HINT_DEADLINE_MS = 250;
@@ -39,6 +45,7 @@ export interface Foundry {
 
 interface FoundryInternals {
   __host?: Host;
+  __executor?: Executor;
 }
 
 interface AttemptState {
@@ -113,8 +120,16 @@ export async function createFoundry(
   const plan = buildBridgePlan(config, agents);
   validateToolReferences(plan);
 
+  let isolated: ResolvedIsolatedConfig | undefined;
+  let isolatedExecutor: Executor | undefined;
   if (config.runtime?.mode === "isolated") {
-    resolveIsolatedConfig(config.runtime, plan.policy, agents, plan.tools);
+    isolated = resolveIsolatedConfig(config.runtime, plan.policy, agents, plan.tools);
+    if (internals.__host === undefined) {
+      const manifest = buildManifest(plan.policy, agents);
+      isolatedExecutor =
+        internals.__executor ??
+        createExecutor(isolated, manifest, generateOpenCodeConfig(isolated, manifest));
+    }
   }
 
   const configuredModels = new Set<string>();
@@ -131,12 +146,36 @@ export async function createFoundry(
 
   const validatedDirectories = new Set<string>();
   let host: Host | undefined = internals.__host;
+  let hostPromise: Promise<Host> | undefined;
   let closed = false;
 
+  async function startIsolatedHost(executor: Executor): Promise<Host> {
+    const started = await executor.start();
+    const client = await createClient({
+      baseURL: started.baseURL,
+      headers: started.headers,
+      fetch: createUnixFetch({
+        socketPath: started.socketPath,
+        password: started.serverPassword,
+      }),
+    });
+    await started.waitReady(client);
+    host = adaptClientToHost(client);
+    return host;
+  }
+
   async function ensureHost(): Promise<Host> {
-    if (!host) {
-      host = await createHost(config.runtime, createBridgePlugin(plan));
+    if (host) return host;
+    if (isolatedExecutor) {
+      if (hostPromise === undefined) {
+        hostPromise = startIsolatedHost(isolatedExecutor).catch((error: unknown) => {
+          hostPromise = undefined;
+          throw error;
+        });
+      }
+      return hostPromise;
     }
+    host = await createHost(config.runtime, createBridgePlugin(plan));
     return host;
   }
 
@@ -447,7 +486,31 @@ export async function createFoundry(
       };
       return;
     }
-    const directory = input.directory ?? process.cwd();
+    const requestedDirectory = input.directory ?? process.cwd();
+    let directory = requestedDirectory;
+    if (isolated) {
+      try {
+        if (input.files !== undefined) {
+          throw new FoundryError({
+            code: "INVALID_DESCRIPTOR",
+            message: "Host attachments are not supported in isolated mode",
+          });
+        }
+        if (input.sessionID !== undefined) {
+          throw new FoundryError({
+            code: "INVALID_DESCRIPTOR",
+            message: "Caller-supplied sessions are not supported in isolated mode",
+          });
+        }
+        directory = mapWorkspacePath(isolated.workspace, requestedDirectory);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid isolated run input"),
+        };
+        return;
+      }
+    }
 
     let runtime: Host;
     try {
@@ -601,6 +664,11 @@ export async function createFoundry(
     async close() {
       if (closed) return;
       closed = true;
+      if (isolatedExecutor) {
+        hostPromise?.catch(() => undefined);
+        await isolatedExecutor.close();
+        return;
+      }
       if (host) await host.close();
     },
   };

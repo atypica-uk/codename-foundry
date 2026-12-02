@@ -45,6 +45,14 @@ interface ClientLike {
     wait(input: { sessionID: string }): Promise<unknown>;
     remove(input: { sessionID: string }): Promise<unknown>;
   };
+  agent: {
+    list(input: { location: { directory: string } }): Promise<{ data: Array<{ id: string }> }>;
+  };
+  plugin: {
+    list(input: { location: { directory: string } }): Promise<{
+      data: Array<{ id?: string; state: { status: "active" | "failed" } }>;
+    }>;
+  };
   model: {
     list(
       input: { location: { directory: string } },
@@ -147,6 +155,20 @@ export function adaptEmbeddedToHost(embedded: EmbeddedLike): Host {
   };
 }
 
+/** Creates an OpenCode client for an external or isolated server. */
+export async function createClient(input: {
+  baseURL: string;
+  headers?: Record<string, string>;
+  fetch?: typeof globalThis.fetch;
+}): Promise<ClientLike> {
+  const { OpenCode } = await import("@opencode/client");
+  return OpenCode.make({
+    baseUrl: input.baseURL,
+    headers: input.headers,
+    fetch: input.fetch,
+  });
+}
+
 export async function createHost(
   options: RuntimeOptions | undefined,
   plugin: BridgePlugin,
@@ -159,13 +181,8 @@ export async function createHost(
       return adaptEmbeddedToHost(host);
     }
     const clientOptions = options && options.mode === "client" ? options : undefined;
-    const clientModule = (await import("@opencode/client")) as unknown as {
-      OpenCode: {
-        make(input: { baseUrl: string; headers?: Record<string, string> }): ClientLike;
-      };
-    };
-    const client = clientModule.OpenCode.make({
-      baseUrl: clientOptions?.baseURL ?? "",
+    const client = await createClient({
+      baseURL: clientOptions?.baseURL ?? "",
       headers: clientOptions?.headers,
     });
     return adaptClientToHost(client);
