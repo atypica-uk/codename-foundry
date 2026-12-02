@@ -14,6 +14,12 @@ run = "FOUNDRY_INTEGRATION=1 pnpm exec vitest run --config vitest.integration.co
 [tasks.typecheck]
 run = "pnpm exec tsc --noEmit"
 
+[tasks.typecheck-isolated]
+run = "pnpm exec tsc -p isolated/tsconfig.json --noEmit"
+
+[tasks.build-isolated]
+run = "rm -rf isolated/dist && pnpm exec tsc -p isolated/tsconfig.json && mkdir -p isolated/dist/plugins/guard && cp isolated/src/guard/package.json isolated/dist/guard/package.json && cp isolated/src/plugins/guard/package.json isolated/dist/plugins/guard/package.json && cp isolated/src/plugins/guard/index.js isolated/dist/plugins/guard/index.js"
+
 [tasks.build]
 run = "pnpm exec tsup"
 
