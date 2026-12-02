@@ -12,6 +12,8 @@ export const WORKSPACE_ROOT = "/workspace";
 
 const SAFE_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "glob", "grep", "shell"]);
 
+const FILE_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "glob", "grep"]);
+
 const NETWORK_COMMANDS: ReadonlySet<string> = new Set([
   "curl",
   "wget",
@@ -131,6 +133,11 @@ export function isToolDenied(tool: string): boolean {
   return !SAFE_TOOLS.has(tool);
 }
 
+/** Returns whether the tool operates on a path and is confined by path capabilities. */
+export function isFileTool(tool: string): boolean {
+  return FILE_TOOLS.has(tool);
+}
+
 /** Patch is always denied in isolated phase 1. */
 export function patchDenied(): boolean {
   return true;
@@ -223,6 +230,66 @@ function resolveWithin(base: string, boundary: string, inputPath: string): strin
     throw new GuardViolationError(`path escapes its allowed root: ${inputPath}`);
   }
   return resolved;
+}
+
+function canonicalCapabilityRoot(
+  session: string,
+  root: string,
+  workspaceRoot: string,
+): string {
+  if (root.length === 0) throw new GuardViolationError("capability path must not be empty");
+  if (root.includes("\0")) {
+    throw new GuardViolationError("capability path contains a null byte");
+  }
+  const absolute = path.isAbsolute(root) ? root : path.resolve(session, root);
+  const resolved = realpathLoose(absolute);
+  if (!isWithin(session, resolved)) {
+    throw new GuardViolationError(`capability path escapes the session directory: ${root}`);
+  }
+  if (!isWithin(workspaceRoot, resolved)) {
+    throw new GuardViolationError(`capability path escapes the workspace root: ${root}`);
+  }
+  return resolved;
+}
+
+function resolveToolPathInRoots(
+  session: string,
+  workspaceRoot: string,
+  roots: readonly string[],
+  inputPath: string,
+): string {
+  if (roots.length === 0) {
+    throw new GuardViolationError("file tools are denied by the session capabilities");
+  }
+  const allowed = roots.map((root) =>
+    canonicalCapabilityRoot(session, root, workspaceRoot),
+  );
+  if (inputPath.length === 0) throw new GuardViolationError("path must not be empty");
+  if (inputPath.includes("\0")) throw new GuardViolationError("path contains a null byte");
+  const raw = path.isAbsolute(inputPath) ? inputPath : `${session}${path.sep}${inputPath}`;
+  const resolved = realpathLoose(raw);
+  if (!allowed.some((root) => isWithin(root, resolved))) {
+    throw new GuardViolationError(`path escapes its allowed root: ${inputPath}`);
+  }
+  return resolved;
+}
+
+/** Resolves a tool input's `path` under one of the capability roots. */
+export function resolveToolPathRoots(
+  sessionDir: string,
+  input: unknown,
+  roots: readonly string[] | undefined,
+  workspaceRoot: string = WORKSPACE_ROOT,
+): string {
+  const root = canonicalDirectory(workspaceRoot, "workspace root");
+  const session = canonicalDirectory(sessionDir, "session directory");
+  if (!isWithin(root, session)) {
+    throw new GuardViolationError("session directory is outside the workspace root");
+  }
+  if (!isRecord(input) || typeof input.path !== "string") {
+    throw new GuardViolationError("a path is required");
+  }
+  return resolveToolPathInRoots(session, root, roots ?? [session], input.path);
 }
 
 /**

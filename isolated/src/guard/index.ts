@@ -1,12 +1,19 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import {
+  capabilityStatePath,
+  isValidSessionID,
+  parseCapabilityState,
+  type CapabilityState,
+} from "../capabilityState.js";
 import {
   GUARD_MARKER,
   GUARD_PLUGIN_ID,
   gitEnv,
+  isFileTool,
   isShellDenied,
   isToolDenied,
   resolveShellWorkdir,
-  resolveToolPath,
+  resolveToolPathRoots,
   scrubEnv,
   WORKSPACE_ROOT,
   GuardViolationError,
@@ -80,10 +87,91 @@ export interface GuardOptions {
   workspaceRoot?: string;
   manifestPath?: string;
   manifest?: GuardManifest;
+  stateDirectory?: string;
 }
 
 /** The default read-only manifest mount path inside the agent image. */
 export const DEFAULT_MANIFEST_PATH = "/opt/foundry/manifest.json";
+
+/** The default capability state root inside the agent container. */
+export const DEFAULT_CAPABILITY_STATE_DIRECTORY = "/run/foundry/state";
+
+interface CachedCapabilityState {
+  mtimeMs: number;
+  size: number;
+  state: CapabilityState;
+}
+
+type CapabilityLookup =
+  | { kind: "baseline" }
+  | { kind: "caps"; state: CapabilityState }
+  | { kind: "invalid"; message: string };
+
+function capabilityError(error: unknown): string {
+  return error instanceof Error ? error.message : "capability state is not readable";
+}
+
+function capabilityLookup(state: CapabilityState): CapabilityLookup {
+  return Object.keys(state).length === 0 ? { kind: "baseline" } : { kind: "caps", state };
+}
+
+function createCapabilityReader(stateDirectory: string): (sessionID?: string) => CapabilityLookup {
+  const cache = new Map<string, CachedCapabilityState>();
+
+  return (sessionID) => {
+    if (sessionID === undefined || sessionID === "") return { kind: "baseline" };
+    if (!isValidSessionID(sessionID)) {
+      return { kind: "invalid", message: `invalid session id: ${JSON.stringify(sessionID)}` };
+    }
+
+    let file: string;
+    try {
+      file = capabilityStatePath(stateDirectory, sessionID);
+    } catch (error) {
+      return { kind: "invalid", message: capabilityError(error) };
+    }
+
+    let info;
+    try {
+      info = statSync(file);
+    } catch (error) {
+      cache.delete(sessionID);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "baseline" };
+      return {
+        kind: "invalid",
+        message: `capability state is not readable: ${capabilityError(error)}`,
+      };
+    }
+
+    const cached = cache.get(sessionID);
+    if (cached !== undefined && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      return capabilityLookup(cached.state);
+    }
+
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      cache.delete(sessionID);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "baseline" };
+      return {
+        kind: "invalid",
+        message: `capability state is not readable: ${capabilityError(error)}`,
+      };
+    }
+
+    let state: CapabilityState;
+    try {
+      state = parseCapabilityState(JSON.parse(text));
+    } catch (error) {
+      cache.delete(sessionID);
+      return { kind: "invalid", message: capabilityError(error) };
+    }
+
+    cache.set(sessionID, { mtimeMs: info.mtimeMs, size: info.size, state });
+    return capabilityLookup(state);
+  };
+}
 
 /** The cleanup function the plugin API accepts from `setup`. */
 export type GuardCleanup = () => Promise<void> | void;
@@ -136,9 +224,27 @@ function enforceTool(
   sessionDir: string,
   workspaceRoot: string,
   manifest: GuardManifest,
+  readCapabilities: (sessionID?: string) => CapabilityLookup,
 ): void {
   enforceAgentAllowlist(event, manifest);
   if (isToolDenied(event.tool)) throw new GuardViolationError(`tool is denied: ${event.tool}`);
+
+  const capabilities = readCapabilities(event.sessionID);
+  if (capabilities.kind === "invalid") {
+    throw new GuardViolationError(
+      `session capability state is invalid: ${capabilities.message}`,
+    );
+  }
+  const state = capabilities.kind === "caps" ? capabilities.state : undefined;
+  if (state?.tools !== undefined && !state.tools.includes(event.tool)) {
+    throw new GuardViolationError(
+      `tool is not allowed by the session capabilities: ${event.tool}`,
+    );
+  }
+  if (state?.allowShell === false && event.tool === "shell") {
+    throw new GuardViolationError("shell is denied by the session capabilities");
+  }
+
   const input = requireRecord(event.input, "tool input");
 
   if (event.tool === "shell") {
@@ -158,17 +264,67 @@ function enforceTool(
 
   event.input = {
     ...input,
-    path: resolveToolPath(sessionDir, input, workspaceRoot),
+    path: resolveToolPathRoots(sessionDir, input, state?.paths, workspaceRoot),
   };
 }
 
-function enforcePermission(event: GuardPermissionEvent): void {
+function isPathShapedResource(resource: string): boolean {
+  if (resource === "*" || resource.includes("://")) return false;
+  return !/[*?[\]{}]/.test(resource);
+}
+
+function enforcePermission(
+  event: GuardPermissionEvent,
+  sessionDir: string,
+  workspaceRoot: string,
+  readCapabilities: (sessionID?: string) => CapabilityLookup,
+): void {
   if (event.effect === "deny") return;
   if (isToolDenied(event.action)) {
     event.effect = "deny";
     event.message = `permission action is denied: ${event.action}`;
     return;
   }
+
+  const capabilities = readCapabilities(event.sessionID);
+  if (capabilities.kind === "invalid") {
+    event.effect = "deny";
+    event.message = `session capability state is invalid: ${capabilities.message}`;
+    return;
+  }
+
+  if (
+    capabilities.kind === "caps" &&
+    capabilities.state.paths !== undefined &&
+    isFileTool(event.action)
+  ) {
+    if (!Array.isArray(event.resources)) {
+      event.effect = "deny";
+      event.message = `permission resources are malformed: ${event.action}`;
+      return;
+    }
+    for (const resource of event.resources) {
+      if (typeof resource !== "string" || resource === "" || resource.includes("\0")) {
+        event.effect = "deny";
+        event.message = `permission resource is malformed: ${event.action}`;
+        return;
+      }
+      if (!isPathShapedResource(resource)) continue;
+      try {
+        resolveToolPathRoots(
+          sessionDir,
+          { path: resource },
+          capabilities.state.paths,
+          workspaceRoot,
+        );
+      } catch {
+        event.effect = "deny";
+        event.message = `permission resource escapes the session capabilities: ${resource}`;
+        return;
+      }
+    }
+  }
+
   if (event.effect === "ask") {
     event.effect = "deny";
     event.message = `permission requires approval and is denied in isolated mode: ${event.action}`;
@@ -202,11 +358,18 @@ export function createGuard(options: GuardOptions = {}): GuardPlugin {
         loadGuardManifest(
           options.manifestPath ?? process.env.FOUNDRY_MANIFEST ?? DEFAULT_MANIFEST_PATH,
         );
+      const readCapabilities = createCapabilityReader(
+        options.stateDirectory ??
+          process.env.FOUNDRY_CONTROL_STATE_DIR ??
+          DEFAULT_CAPABILITY_STATE_DIRECTORY,
+      );
       const registrations = await Promise.all([
         context.tool.hook("execute.before", async (event) =>
-          enforceTool(event, sessionDir, workspaceRoot, manifest),
+          enforceTool(event, sessionDir, workspaceRoot, manifest, readCapabilities),
         ),
-        context.permission.hook("evaluate", async (event) => enforcePermission(event)),
+        context.permission.hook("evaluate", async (event) =>
+          enforcePermission(event, sessionDir, workspaceRoot, readCapabilities),
+        ),
         context.shell.hook("create.before", async (event) =>
           enforceShell(event, sessionDir, workspaceRoot),
         ),
