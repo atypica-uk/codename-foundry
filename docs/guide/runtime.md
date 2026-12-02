@@ -149,6 +149,8 @@ silently weakened:
   `INVALID_DESCRIPTOR` before `run.started`.
 - **Caller-supplied sessions.** `RunInput.sessionID` is rejected for the same
   reason: a session from another container or host is not valid here.
+- **Capabilities outside isolated mode.** Embedded and client mode reject
+  `capabilities` with `INVALID_DESCRIPTOR` rather than silently ignoring it.
 - **Directories outside the workspace**, including symlinked escapes and
   absolute paths elsewhere, fail with `INVALID_DESCRIPTOR`.
 - **Caller-owned transport.** `network` and `token` runtime options are rejected;
@@ -178,12 +180,14 @@ The agent container is the boundary; the transports do not add egress:
   path immediately before connecting and refuses a symlink or non-socket. After
   the handshake it uses HTTP Basic `opencode:<serverPassword>`.
 - The IPC directory is mode `0700`, verified outside the workspace, and holds
-  the generated config, curated config directory, guard manifest, server password
-  and proxy environment file. Only the `sockets/` subdirectory is bind-mounted
-  into both containers, so the proxy env-file is never visible to the agent.
+  the generated config, curated config directory, guard manifest, server
+  password, control token and proxy environment file. Only the `sockets/`
+  subdirectory (server, proxy and control sockets) is bind-mounted into both
+  containers, so the proxy env-file is never visible to the agent.
 - Both containers use a read-only root filesystem, `--cap-drop ALL`,
-  `no-new-privileges` and the host UID/GID; the agent also gets tmpfs for `/tmp`
-  and its home and XDG directories. No host environment is passed to the agent.
+  `no-new-privileges` and the host UID/GID; the agent also gets tmpfs for `/tmp`,
+  its home and XDG directories, and `/run/foundry/state` for per-session
+  capability state. No host environment is passed to the agent.
 
 ### Guards
 
@@ -215,20 +219,114 @@ The guard plugin is defense-in-depth inside the container, not a second sandbox:
   command (for example `find -delete`), and code can invoke tools with its own
   environment. `ripgrep` is installed so `grep` works without network access.
 
+### Per-turn capabilities
+
+An isolated run or workflow step can narrow the agent for that turn with a
+`CapabilitySet`. It is optional and applies only in isolated mode:
+
+```ts
+interface CapabilitySet {
+  tools?: readonly string[];      // subset of the agent manifest
+  paths?: readonly string[];      // absolute host roots under the run directory
+  allowShell?: boolean;           // false removes the shell tool
+}
+```
+
+- **Narrow-only.** Effective tools are the agent manifest allowlist intersected
+  with the run set and, in a workflow, with the workflow baseline and step set.
+  `tools: []` denies every tool. A cap cannot add a tool the manifest or an
+  enclosing workflow baseline removed. `allowShell: false` removes `shell`;
+  `true` never adds it.
+- **Unknown names fail loudly.** An unknown key or tool name is
+  `INVALID_DESCRIPTOR`. A known tool the manifest does not allow simply stays
+  denied; it never falls back to the manifest allowlist.
+- **Path space.** `paths` are absolute **host** roots. Each must resolve inside
+  the run directory (the `directory` of the run or step) through `realpath`, so
+  `..`, sibling prefixes and symlink escapes are rejected before the prompt.
+  They are mapped to container paths for the guard, which re-realpath-checks
+  them. Omitted `paths` means today's run-directory jail; `paths: []` denies all
+  file tools. A path cap cannot widen beyond the run directory.
+- **Shell is not path-constrained.** Path caps apply to file tools (`read`,
+  `write`, `edit`, `glob`, `grep`), not to `shell`. With a path cap and shell
+  still allowed, the agent can write outside the cap through a shell command.
+  For a read-only or single-root turn, also pass `allowShell: false` (or omit
+  `shell` from `tools`). Shell commands OpenCode starts internally
+  (formatter/LSP) have no session identity and are governed only by the existing
+  session-independent shell rules.
+- **No network capability field.** `webfetch`, `websearch`, browser and MCP tools
+  are denied by the phase-1 manifest, so a capability cannot change them. There
+  is no `network` field until a mode allows those tools.
+- **Composition.** `RunInput.capabilities` applies to one run. In a workflow,
+  `WorkflowInput.capabilities` is the baseline for every step, and
+  `StepDescriptor.capabilities` (a set or a function of the step context) is
+  intersected with it after `when` and before `step.started`. A step can narrow
+  the workflow baseline but never replace it with something wider.
+
+```ts
+await foundry.run("engineer", {
+  prompt: "Review this change without modifying it.",
+  capabilities: { tools: ["read", "grep", "glob"], allowShell: false },
+});
+
+const workflow = defineWorkflow({
+  id: "plan-then-build",
+  steps: [
+    {
+      id: "plan",
+      agent: "architect",
+      produces: { name: "plan" },
+      capabilities: { tools: ["read", "grep", "glob"], allowShell: false },
+      prompt: () => "Produce a plan.",
+    },
+    {
+      id: "build",
+      agent: "engineer",
+      produces: { name: "change" },
+      prompt: ({ artifacts }) => `Implement: ${artifacts.plan}`,
+    },
+  ],
+});
+
+await runWorkflow(foundry, workflow, {
+  prompt: "Plan and implement the change.",
+  directory: "/srv/checkout",
+  capabilities: { tools: ["read", "write", "edit"], allowShell: false },
+});
+```
+
+When there are effective capabilities, the host sends the set to the agent
+container over an authenticated control socket before the prompt; a run with no
+capabilities leaves the fresh session at the manifest baseline. A third
+per-instance **control token** is mounted read-only beside the server password,
+and the control socket is part of readiness. The container guard reads a
+per-session state file from a tmpfs and enforces it for that session.
+
+**Failure behavior.** An invalid set (unknown key or tool, relative or escaping
+path, bad step resolver) is `INVALID_DESCRIPTOR` before the prompt. A control
+set or authentication failure is `RUN_FAILED` (`environment`) before
+`run.started` on the first attempt and after it on a retry. Aborting during set
+makes the run aborted. Clearing is best-effort and never changes a terminal
+event; a failed clear does not surface as a run failure. Caps are applied to
+every attempt and replaced per run, so a reused session never keeps stale
+limits. Embedded and client mode reject any capability set with
+`INVALID_DESCRIPTOR` naming isolated mode; they do not silently ignore it.
+
 ### Readiness
 
 After both containers start, Foundry polls the authenticated agent until:
 
 - the guard plugin is `active`;
-- every configured agent is listed; and
-- every configured model is listed (models are not fetched from models.dev).
+- every configured agent is listed;
+- every configured model is listed (models are not fetched from models.dev); and
+- the control socket answers an authenticated health probe with the control
+  token.
 
 The default deadline is 10 seconds. A failure tears the container set down and
 surfaces as `run.failed` with `RUNTIME_BOOT_FAILED` before `run.started`; no
 session or prompt starts. An unable-to-create IPC directory is an
-`INVALID_DESCRIPTOR` failure at the first run rather than a boot failure.
-session is created, and the next run may retry startup. Configuration errors are
-thrown directly by `createFoundry` (`INVALID_DESCRIPTOR` or
+`INVALID_DESCRIPTOR` failure at the first run rather than a boot failure. A
+failed boot tears the set down, and the next run may retry startup. Configuration
+errors are thrown directly by `createFoundry` (`INVALID_DESCRIPTOR` or
 `MODEL_UNAVAILABLE`), before any container work.
 
 ### Honest boundaries
@@ -244,16 +342,23 @@ repository OpenCode configuration and instructions, and general egress. It does
   it is not a security boundary. The agent can run code, change files in the
   workspace, and consume container resources.
 - **The local server API and tokens are reachable.** The agent process can call
-  the loopback server and read the server password and proxy token from its own
-  mounts. The proxy token only reaches configured provider paths; provider keys
-  remain in the proxy.
+  the loopback server and read the server password, proxy token and control token
+  from its own mounts. The proxy token only reaches configured provider paths;
+  provider keys remain in the proxy.
 - **Proxy key scope.** While the run lives, the proxy can use the real provider
   key for any allowed model path under the configured base URL, including on
   custom/unknown routes where the path allowlist is `*` (any path under that
   base URL). There are no per-call credentials or budgets.
-- **No budgets or usage records yet (roadmap H10)** and **no per-turn
-  capabilities yet (roadmap H7b)**. An agent's tool allowlist is fixed for the
-  whole run.
+- **No budgets or usage records yet (roadmap H10).**
+- **Per-turn capabilities are defense-in-depth, not a boundary.** The agent can
+  read its control token and rewrite or delete its own capability state, so a
+  compromised agent can drop its own narrowing and fall back to the agent
+  manifest. It cannot exceed the manifest. Path caps do not constrain `shell`;
+  pair them with `allowShell: false` or omit `shell` for a read-only turn.
+  Per-session capability state lives on a container tmpfs and is not shared with
+  the host; the control token is a read-only file in the host IPC directory
+  mounted into the container. Docker may leave an empty host-side mountpoint
+  directory for the tmpfs, but not the state.
 - **The container runtime is trusted.** Docker/Podman and its daemon are
   privileged, and a caller-supplied image is trusted. A hard kill can leave
   labelled containers, the network and the IPC directory behind; the runtime
@@ -488,10 +593,10 @@ All failures across the foundation normalize to a single `FoundryError` with a
 
 | Code | Meaning |
 | --- | --- |
-| `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …) or the retry config failed validation, or isolated mode rejected an unsupported config or run input (custom tools, a `patch`-only policy, host attachments, a caller session, a directory outside the workspace, or OAuth-shaped credentials). |
+| `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …), the retry config or a `CapabilitySet` failed validation, or isolated mode rejected an unsupported config or run input (custom tools, a `patch`-only policy, host attachments, a caller session, capabilities outside isolated mode, a directory or capability root outside the workspace/run directory, or OAuth-shaped credentials). |
 | `UNKNOWN_AGENT` | A run or step referenced an agent id that isn't registered. |
 | `RUNTIME_BOOT_FAILED` | The OpenCode host failed to start (for example, the embedded SDK failed to initialise, client mode could not reach its server, or the isolated image, containers or readiness checks failed). |
-| `RUN_FAILED` | A run failed during execution. |
+| `RUN_FAILED` | A run failed during execution, including a capability control set/authentication failure (`kind: "environment"`). |
 | `MODEL_UNAVAILABLE` | A configured or resolved model is unavailable: an unknown model at the first-run check, a missing isolated provider key or route, or a failure classified as `model_unavailable`. |
 | `ARTIFACT_VALIDATION_FAILED` | A step's output was not valid structured JSON or did not satisfy its artifact schema; the message names the failing field when schema validation fails. |
 

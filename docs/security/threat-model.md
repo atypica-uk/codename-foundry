@@ -95,10 +95,18 @@ session operations, and receives events.
   workspace, no `ask` permissions, and the denial of network, subagent, question,
   patch and unknown tools. The shell deny-list and forced Git configuration are
   defense-in-depth, **not** a boundary.
+- A run or workflow step may send a narrow-only `CapabilitySet` (`tools`,
+  `paths`, `allowShell`) over an authenticated control socket. The guard reads a
+  per-session state file from the `/run/foundry/state` tmpfs and intersects it
+  with the manifest; a cap can only remove tools or narrow paths. A third
+  per-instance control token is mounted read-only, and control health is part of
+  readiness. The agent can read the token and rewrite its own state, so this is
+  defense-in-depth against a cooperative agent, not a boundary against a
+  compromised one.
 - Startup inspects the local image (it never pulls), starts the proxy and agent,
-  and polls until the guard is active, every configured agent is listed and every
-  configured model is listed. Failure is `RUNTIME_BOOT_FAILED` before
-  `run.started`.
+  and polls until the guard is active, every configured agent and model is
+  listed, and the control socket passes an authenticated health probe. Failure
+  is `RUNTIME_BOOT_FAILED` before `run.started`.
 - `close()` removes the containers, network and IPC directory. A hard kill can
   leave labelled containers, the network and the IPC directory behind; the
   runtime does not reap them automatically.
@@ -109,10 +117,11 @@ egress (models go through the proxy only); and accidental file/network tool use
 through confinement and denial.
 
 **It does not protect:** secrets inside the workspace; arbitrary code run by the
-shell inside the container; the local server API and tokens; the scope of the
-proxy's provider key; the container daemon or a caller-supplied image; orphaned
-IPC directories after `SIGKILL`; budgets and usage records (H10); or per-turn
-capabilities (H7b). Section 7 details these boundaries.
+shell inside the container; the local server API, server password, proxy token
+and control token; the scope of the proxy's provider key; an agent that rewrites
+or deletes its own per-turn capability state; the container daemon or a
+caller-supplied image; orphaned IPC directories after `SIGKILL`; or budgets and
+usage records (H10). Section 7 details these boundaries.
 
 ## 4. Threats
 
@@ -124,9 +133,12 @@ commands, or weaken its own configuration.
 
 **Today:** not prevented in any mode. Isolated mode limits what a successful
 injection can reach: file tools stay under the workspace, network tools and
-MCP are denied, and there is no general egress. It can still read secrets placed
-in the workspace, misuse the shell inside the container, and send workspace
-content to the configured model through the proxy.
+MCP are denied, and there is no general egress. Per-turn capabilities can
+narrow tools and file paths further, but they are defense-in-depth: a
+compromised agent can drop its own narrowing, and path caps do not constrain
+shell. It can still read secrets placed in the workspace, misuse the shell
+inside the container, and send workspace content to the configured model
+through the proxy.
 
 ### T2. Tool side effects
 
@@ -137,7 +149,9 @@ or safe forced Git configuration.
 **Today:** not prevented in embedded/client mode; use a directory you can
 discard and review what the agent changed. Isolated mode confines file tools and
 shell workdirs to the workspace, denies `patch`, and adds a best-effort shell
-deny-list and forced Git configuration. The workspace is still read-write and
+deny-list and forced Git configuration. Per-turn capabilities can narrow file
+tools to a path root, but they do not constrain `shell`; pair a path cap with
+`allowShell: false` for a read-only turn. The workspace is still read-write and
 shell is arbitrary inside the container.
 
 ### T3. Repository-controlled configuration, plugins and MCP servers
@@ -282,7 +296,25 @@ behind; the runtime does not remove them automatically.
 the mitigation. The IPC root is a `foundry-ipc-*` directory at mode `0700` and
 shared only within the same host user; only its `sockets/` subdirectory is
 mounted into the containers. The agent also mounts the workspace, generated
-config, curated config and server-password file, but never the proxy env-file.
+config, curated config, server-password and control-token files, but never the
+proxy env-file.
+
+### T14. Per-turn capability state tampering (isolated)
+
+The capability state file and control token are inside the agent's trust
+boundary. The agent runs as the container user, can read
+`/opt/foundry/secrets/control-token`, and can write or delete
+`/run/foundry/state/caps/<sessionID>.json` (or call the control socket itself).
+Deleting the file makes the guard fall back to the agent manifest; rewriting it
+can only narrow that manifest. The guard is therefore defense-in-depth for a
+cooperative model, not a boundary against a compromised agent.
+
+**Today:** accepted. Narrowing cannot grant a tool or path the manifest denies,
+but it is not enforced against an adversarial agent. Use per-turn capabilities
+to reduce accidental overreach, not as a security control against arbitrary
+code. Capability state files live on a container tmpfs, never on the host; the
+control token is a read-only host IPC mount. Docker may create an empty
+host-side mountpoint directory for the tmpfs, but not the state contents.
 
 ## 5. What Foundry does not protect against
 
@@ -290,16 +322,16 @@ config, curated config and server-password file, but never the proxy env-file.
   credential isolation.
 - Isolated mode does not protect secrets inside the workspace, arbitrary code
   run by the shell inside the container, the local server API or tokens, the
-  proxy's key scope, a compromised container daemon, a malicious image override,
-  or IPC directories orphaned by a hard kill.
+  proxy's key scope, an agent that tampers with its own capability state, a
+  compromised container daemon, a malicious image override, or IPC directories
+  orphaned by a hard kill.
 - In every mode: exfiltration through model providers or allowed tool calls;
   resource exhaustion and spend; incorrect, unsafe or vulnerable code written by
   agents; and leaks in event streams and logs.
 - Running untrusted agent definitions, custom tools or plugins. Isolated mode
   rejects custom tools and repository plugins, but agent markdown is still
   untrusted instructions.
-- Budgets and usage records (H10) and per-turn capabilities (H7b) do not exist
-  yet.
+- Budgets and usage records (H10) do not exist yet.
 
 Permission rules are OpenCode policy, not a security boundary. They are not a
 sandbox, do not default to deny, and cannot be answered by Foundry. The isolated
@@ -343,9 +375,12 @@ Isolated mode:
     a boundary; they reduce accidents only.
 14. Keep the provider route list minimal. While the run lives, the proxy can use
     its key for any allowed model path under the configured base URL.
-15. Remember the remaining gaps: no per-run budgets or usage record (H10), no
-    per-turn capabilities (H7b), and a hard kill can leave IPC directories
-    behind.
+15. Use per-turn capabilities to narrow tools and file paths per run or step,
+    and pair a path cap with `allowShell: false` when a read-only turn is
+    intended. Caps cannot widen the manifest, do not constrain shell, and are
+    not a boundary against an agent that tampers with its own state.
+16. Remember the remaining gaps: no per-run budgets or usage record (H10), and a
+    hard kill can leave IPC directories behind.
 
 ## 7. Isolated mode boundaries
 
@@ -363,6 +398,9 @@ Isolated mode:
 - Host↔agent identity: the Unix-socket HMAC handshake and socket-type check
   prevent redirecting the host to another host socket. A malicious agent can
   still impersonate its own server, which it already controls.
+- Per-turn narrowing for a cooperative agent: capabilities can only remove
+  manifest-granted tools or narrow file paths, and unknown/malformed capability
+  state fails closed.
 
 ### Not protected
 
@@ -371,11 +409,17 @@ Isolated mode:
 - **Shell inside the container.** Arbitrary code is allowed by design; the
   deny-list is best-effort and can be bypassed (for example `find -delete`).
 - **Local server API and tokens.** The agent can call the loopback server and
-  read its own server password and proxy token. The proxy token reaches only
-  allowed provider paths, but the local API is inside the trust boundary.
+  read its own server password, proxy token and control token. The proxy token
+  reaches only allowed provider paths, but the local API is inside the trust
+  boundary.
 - **Proxy key scope.** While the run lives, the proxy can use the real key for
   any allowed model path under the configured base URL; there are no per-call
   capabilities or budgets.
+- **Per-turn capability tampering.** The agent can delete or rewrite its own
+  capability state and fall back to the manifest. A cap cannot exceed the
+  manifest, path caps do not constrain shell, and the control token is readable
+  by the agent. Capability state is a container tmpfs, not host storage; Docker
+  may leave an empty host-side mountpoint directory behind.
 - **Daemon and image trust.** Docker/Podman and a caller-supplied image are
   trusted.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and
@@ -383,7 +427,7 @@ Isolated mode:
   automatically; remove containers/networks by the `foundry.instance` label and
   delete any leftover `foundry-ipc-*` directory (it contains the proxy env-file
   with provider keys) with the container CLI or `rm -rf`.
-- **Budgets and per-turn capabilities.** H10 and H7b remain open.
+- **Budgets.** H10 remains open.
 
 ## 8. Reporting
 

@@ -43,8 +43,9 @@ otherwise.
 - Foundry's own code: descriptors, the bridge plugin, runtime and orchestration,
   loaders and default configurations.
 - The isolated executor: configuration validation, container lifecycle and the
-  orphan reaper helper, the guard plugin, the model proxy, the host↔agent
-  handshake, the transport relays, generated configuration, and the image build.
+  orphan reaper helper, the guard plugin, the per-turn capability control
+  channel and state, the model proxy, the host↔agent handshake, the transport
+  relays, generated configuration, and the image build.
 - The documented defaults themselves, including implicit allow-all permissions
   in embedded mode and the loading of project-scoped OpenCode configuration,
   plugins or MCP servers from the run directory and its ancestors.
@@ -94,18 +95,24 @@ configuration, plugins, MCP servers and Claude instructions are suppressed. A
 guard plugin enforces a per-agent tool allowlist, path confinement under the
 workspace, no `ask` permissions, and denial of network, subagent, question,
 patch and unknown tools; the shell deny-list and forced Git configuration are
-best-effort, not a boundary. Startup inspects the locally built image (it never
-pulls) and fails closed with `RUNTIME_BOOT_FAILED` unless the guard, agents and
-models are ready.
+best-effort, not a boundary. A run or workflow step may also send a narrow-only
+`CapabilitySet` over an authenticated control socket; the guard reads a
+per-session state file from a container tmpfs. A capability can only remove
+tools or narrow file paths, never widen the agent manifest, and a malformed set
+fails closed. Startup inspects the locally built image (it never pulls) and
+fails closed with `RUNTIME_BOOT_FAILED` unless the guard, agents, models and
+control health are ready.
 
 Even in isolated mode, the workspace is writable (including any `.env` or
 `.git/config` secrets), shell is arbitrary code inside the container, the local
-server API and its tokens are reachable by the agent, the proxy key can be used
-for any allowed model path while the run lives, and the container daemon and a
-caller-supplied image are trusted. A hard kill can orphan containers, the network
-and IPC directories, and the runtime does not reap them automatically. There are
-no per-run budgets or usage records (roadmap H10) and no per-turn capabilities
-(roadmap H7b); an agent's allowlist is fixed for the run.
+server API and its tokens (including the control token) are reachable by the
+agent, the proxy key can be used for any allowed model path while the run lives,
+and the container daemon and a caller-supplied image are trusted. A hard kill can
+orphan containers, the network and IPC directories, and the runtime does not reap
+them automatically. Per-turn capabilities are defense-in-depth, not a boundary:
+the agent can read its control token and rewrite or delete its own capability
+state, falling back to the manifest, and path caps do not constrain `shell`. There
+are no per-run budgets or usage records (roadmap H10).
 
 If you need stronger isolation than that, use a disposable host or VM you
 control, keep secrets out of the mounted workspace, build the image from this
