@@ -13,8 +13,14 @@ import {
   type RunResult,
 } from "./events";
 import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
-import { createHost, type Host } from "./runtime";
-import { resolveIsolatedConfig } from "./isolated/config";
+import { adaptClientToHost, createClient, createHost, type Host } from "./runtime";
+import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
+import { generateOpenCodeConfig } from "./isolated/configFile";
+import { createExecutor } from "./isolated/container";
+import type { Executor } from "./isolated/executor";
+import { createUnixFetch } from "./isolated/fetch";
+import { buildManifest, type AgentManifest } from "./isolated/manifest";
+import { mapWorkspacePath } from "./isolated/workspace";
 import { newID } from "./ids";
 
 const HINT_DEADLINE_MS = 250;
@@ -39,6 +45,12 @@ export interface Foundry {
 
 interface FoundryInternals {
   __host?: Host;
+  __createExecutor?: (
+    resolved: ResolvedIsolatedConfig,
+    manifest: AgentManifest,
+    configContent: string,
+  ) => Executor;
+  __unixFetch?: typeof createUnixFetch;
 }
 
 interface AttemptState {
@@ -113,8 +125,24 @@ export async function createFoundry(
   const plan = buildBridgePlan(config, agents);
   validateToolReferences(plan);
 
+  let isolated: ResolvedIsolatedConfig | undefined;
+  let isolatedDeps:
+    | {
+        resolved: ResolvedIsolatedConfig;
+        manifest: AgentManifest;
+        configContent: string;
+      }
+    | undefined;
   if (config.runtime?.mode === "isolated") {
-    resolveIsolatedConfig(config.runtime, plan.policy, agents, plan.tools);
+    isolated = resolveIsolatedConfig(config.runtime, plan.policy, agents, plan.tools);
+    if (internals.__host === undefined) {
+      const manifest = buildManifest(plan.policy, agents);
+      isolatedDeps = {
+        resolved: isolated,
+        manifest,
+        configContent: generateOpenCodeConfig(isolated, manifest),
+      };
+    }
   }
 
   const configuredModels = new Set<string>();
@@ -131,12 +159,64 @@ export async function createFoundry(
 
   const validatedDirectories = new Set<string>();
   let host: Host | undefined = internals.__host;
+  let hostPromise: Promise<Host> | undefined;
+  let activeExecutor: Executor | undefined;
   let closed = false;
 
-  async function ensureHost(): Promise<Host> {
-    if (!host) {
-      host = await createHost(config.runtime, createBridgePlugin(plan));
+  function isolatedClosed(): FoundryError {
+    return new FoundryError({
+      code: "RUNTIME_BOOT_FAILED",
+      message: "Isolated runtime is closed",
+    });
+  }
+
+  async function startIsolatedHost(): Promise<Host> {
+    if (!isolatedDeps) throw isolatedClosed();
+    const { resolved, manifest, configContent } = isolatedDeps;
+    const executor = internals.__createExecutor
+      ? internals.__createExecutor(resolved, manifest, configContent)
+      : createExecutor(resolved, manifest, configContent);
+    activeExecutor = executor;
+    try {
+      const started = await executor.start();
+      if (closed) throw isolatedClosed();
+      const createFetch = internals.__unixFetch ?? createUnixFetch;
+      const client = await createClient({
+        baseURL: started.baseURL,
+        headers: started.headers,
+        fetch: createFetch({
+          socketPath: started.socketPath,
+          password: started.serverPassword,
+        }),
+      }).catch((error: unknown) => {
+        throw normalizeError(error, "RUNTIME_BOOT_FAILED", "Failed to start OpenCode runtime");
+      });
+      if (closed) throw isolatedClosed();
+      await started.waitReady(client);
+      if (closed) throw isolatedClosed();
+      host = adaptClientToHost(client);
+      return host;
+    } catch (error) {
+      try {
+        await executor.close();
+      } catch {}
+      if (activeExecutor === executor) activeExecutor = undefined;
+      throw error;
     }
+  }
+
+  async function ensureHost(): Promise<Host> {
+    if (host) return host;
+    if (isolatedDeps) {
+      if (hostPromise === undefined) {
+        hostPromise = startIsolatedHost().catch((error: unknown) => {
+          hostPromise = undefined;
+          throw error;
+        });
+      }
+      return hostPromise;
+    }
+    host = await createHost(config.runtime, createBridgePlugin(plan));
     return host;
   }
 
@@ -447,7 +527,31 @@ export async function createFoundry(
       };
       return;
     }
-    const directory = input.directory ?? process.cwd();
+    const requestedDirectory = input.directory ?? process.cwd();
+    let directory = requestedDirectory;
+    if (isolated) {
+      try {
+        if (input.files !== undefined && input.files.length > 0) {
+          throw new FoundryError({
+            code: "INVALID_DESCRIPTOR",
+            message: "Host attachments are not supported in isolated mode",
+          });
+        }
+        if (input.sessionID !== undefined) {
+          throw new FoundryError({
+            code: "INVALID_DESCRIPTOR",
+            message: "Caller-supplied sessions are not supported in isolated mode",
+          });
+        }
+        directory = mapWorkspacePath(isolated.workspace, requestedDirectory);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid isolated run input"),
+        };
+        return;
+      }
+    }
 
     let runtime: Host;
     try {
@@ -601,6 +705,19 @@ export async function createFoundry(
     async close() {
       if (closed) return;
       closed = true;
+      if (isolatedDeps) {
+        if (hostPromise) {
+          try {
+            await hostPromise;
+          } catch {
+            hostPromise = undefined;
+          }
+        }
+        const executor = activeExecutor;
+        activeExecutor = undefined;
+        if (executor) await executor.close();
+        return;
+      }
       if (host) await host.close();
     },
   };
