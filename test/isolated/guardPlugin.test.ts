@@ -22,6 +22,18 @@ import { GuardViolationError } from "../../isolated/src/guard/policy";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
+const MANIFEST = {
+  agents: {
+    worker: {
+      tools: { allow: ["read", "write", "edit", "glob", "grep", "shell"] },
+    },
+    readonly: { tools: { allow: ["read"] } },
+    engineer: {
+      tools: { allow: ["read", "write", "edit", "glob", "grep", "shell"] },
+    },
+  },
+};
+
 type Hook = (event: Record<string, unknown>) => void | Promise<void>;
 
 interface HookStore {
@@ -59,7 +71,7 @@ beforeEach(() => {
   mkdirSync(session);
   mkdirSync(outside);
   store = {};
-  guard = createGuard({ workspaceRoot: root });
+  guard = createGuard({ workspaceRoot: root, manifest: MANIFEST });
 });
 
 describe("guard plugin", () => {
@@ -84,13 +96,43 @@ describe("guard plugin", () => {
     await guard.setup(makeContext(session, store));
 
     for (const tool of ["webfetch", "browser", "mcp__github__search", "unknown", "patch", "cd"]) {
-      await expect(store.tool!({ tool, input: {} })).rejects.toThrow(GuardViolationError);
+      await expect(
+        store.tool!({ tool, input: {}, agent: "worker" }),
+      ).rejects.toThrow(GuardViolationError);
     }
+  });
+
+  it("enforces per-agent allowlists and defaults unknown agents to deny", async () => {
+    await guard.setup(makeContext(session, store));
+
+    await expect(
+      store.tool!({ tool: "write", input: { path: "x.txt" }, agent: "readonly" }),
+    ).rejects.toThrow(GuardViolationError);
+    await expect(
+      store.tool!({ tool: "edit", input: { path: "x.txt" }, agent: "readonly" }),
+    ).rejects.toThrow(GuardViolationError);
+    await expect(
+      store.tool!({ tool: "shell", input: { command: "echo hi" }, agent: "readonly" }),
+    ).rejects.toThrow(GuardViolationError);
+    await expect(
+      store.tool!({ tool: "read", input: { path: "x.txt" } }),
+    ).rejects.toThrow(GuardViolationError);
+    await expect(
+      store.tool!({ tool: "read", input: { path: "x.txt" }, agent: "absent" }),
+    ).rejects.toThrow(GuardViolationError);
+
+    const readEvent = { tool: "read", input: { path: "x.txt" }, agent: "readonly" };
+    await store.tool!(readEvent);
+    expect(readEvent.input).toEqual({ path: join(session, "x.txt") });
+
+    const engineerEvent = { tool: "write", input: { path: "x.txt" }, agent: "engineer" };
+    await store.tool!(engineerEvent);
+    expect(engineerEvent.input).toEqual({ path: join(session, "x.txt") });
   });
 
   it("rewrites permitted file paths to their confined real path", async () => {
     await guard.setup(makeContext(session, store));
-    const event = { tool: "read", input: { path: "inside.txt", offset: 1 } };
+    const event = { tool: "read", input: { path: "inside.txt", offset: 1 }, agent: "worker" };
 
     await store.tool!(event);
 
@@ -101,14 +143,14 @@ describe("guard plugin", () => {
     await guard.setup(makeContext(session, store));
     symlinkSync(outside, join(session, "escape"));
 
-    await expect(store.tool!({ tool: "write", input: { path: "../outside" } })).rejects.toThrow(
+    await expect(store.tool!({ tool: "write", input: { path: "../outside" }, agent: "worker" })).rejects.toThrow(
       GuardViolationError,
     );
-    await expect(store.tool!({ tool: "glob", input: {} })).rejects.toThrow(GuardViolationError);
-    await expect(store.tool!({ tool: "grep", input: { pattern: "x" } })).rejects.toThrow(
+    await expect(store.tool!({ tool: "glob", input: {}, agent: "worker" })).rejects.toThrow(GuardViolationError);
+    await expect(store.tool!({ tool: "grep", input: { pattern: "x" }, agent: "worker" })).rejects.toThrow(
       GuardViolationError,
     );
-    await expect(store.tool!({ tool: "edit", input: { path: "escape/secret.txt" } })).rejects.toThrow(
+    await expect(store.tool!({ tool: "edit", input: { path: "escape/secret.txt" }, agent: "worker" })).rejects.toThrow(
       GuardViolationError,
     );
   });
@@ -117,13 +159,13 @@ describe("guard plugin", () => {
     await guard.setup(makeContext(session, store));
 
     await expect(
-      store.tool!({ tool: "shell", input: { command: "curl https://example.com" } }),
+      store.tool!({ tool: "shell", input: { command: "curl https://example.com" }, agent: "worker" }),
     ).rejects.toThrow(GuardViolationError);
     await expect(
-      store.tool!({ tool: "shell", input: { command: "git status", workdir: "/etc" } }),
+      store.tool!({ tool: "shell", input: { command: "git status", workdir: "/etc" }, agent: "worker" }),
     ).rejects.toThrow(GuardViolationError);
 
-    const event = { tool: "shell", input: { command: "git status" } };
+    const event = { tool: "shell", input: { command: "git status" }, agent: "worker" };
     await store.tool!(event);
     expect(event.input).toEqual({ command: "git status", workdir: session });
   });
@@ -138,7 +180,7 @@ describe("guard plugin", () => {
 
     const allowed = { action: "read", effect: "ask", resources: [] };
     await store.permission!(allowed);
-    expect(allowed.effect).toBe("allow");
+    expect(allowed.effect).toBe("deny");
 
     const alreadyDenied = { action: "read", effect: "deny", resources: [] };
     await store.permission!(alreadyDenied);
@@ -196,6 +238,7 @@ describe("guard plugin", () => {
 
 describe("built plugin package", () => {
   let built: string;
+  let previousManifest: string | undefined;
 
   beforeAll(() => {
     built = mkdtempSync(join(tmpdir(), "foundry-guard-build-"));
@@ -223,9 +266,15 @@ describe("built plugin package", () => {
       join(repoRoot, "isolated/src/plugins/guard/index.js"),
       join(built, "plugins/guard/index.js"),
     );
+    const manifestPath = join(built, "manifest.json");
+    writeFileSync(manifestPath, JSON.stringify(MANIFEST));
+    previousManifest = process.env.FOUNDRY_MANIFEST;
+    process.env.FOUNDRY_MANIFEST = manifestPath;
   });
 
   afterAll(() => {
+    if (previousManifest === undefined) delete process.env.FOUNDRY_MANIFEST;
+    else process.env.FOUNDRY_MANIFEST = previousManifest;
     rmSync(built, { recursive: true, force: true });
   });
 

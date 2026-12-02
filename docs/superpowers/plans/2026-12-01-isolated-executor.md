@@ -17,7 +17,7 @@
 - No comments in `src/` except JSDoc; no new npm runtime deps; container CLI is external; `isolated/` is its own package with its own tsconfig.
 - Isolated mode rejects custom tools, `patch`-only policies, OAuth/external credentials, host attachments/sessions, and run directories outside the fixed workspace.
 - API keys only, from `proxy.credentials` or provider env on the host; keys reach only the proxy, via a 0600 env-file, never argv or the agent env.
-- No caller-supplied network. The agent runs with `--network none`; the proxy is on the default network for egress; all host↔server and agent↔proxy traffic uses Unix sockets in a 0700 IPC dir verified outside the workspace.
+- No caller-supplied network. The agent runs with `--network none`; the proxy runs on a per-instance user-defined network for egress; all host↔server and agent↔proxy traffic uses Unix sockets in a 0700 IPC dir verified outside the workspace.
 - Agent container: read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs HOME/XDG, `--user <host uid>:<gid>`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `/workspace` bind mount, IPC `sockets/` bind, no host env, no published ports.
 - The IPC dir holds the server/proxy sockets and secret files; it must be outside the workspace and is deleted on close.
 - Generated config: `config.project:false`, curated empty `config.directory`, `config.claude:false`, `mcp:{}`, `models.fetch:false`, absolute `/opt/foundry/plugins/guard`, no per-agent tools, no top-level tools.
@@ -95,7 +95,7 @@
 
 **Interfaces:**
 - Policy (TypeScript inside `isolated/`, built to JS): `isToolDenied(tool)`, `resolveToolPath(sessionDir, input)`, `isShellDenied(command)`, `scrubEnv(env)`, `gitEnv()`, `patchDenied()`.
-- Plugin (`isolated/src/guard/index.ts`) imports the built policy and registers `tool.execute.before`, `permission.evaluate`, `shell.create.before`; sets a marker and exposes its id for readiness.
+- Plugin (`isolated/src/guard/index.ts`) imports the built policy and registers `tool.execute.before`, `permission.evaluate`, `shell.create.before`; `permission.evaluate` never returns `ask` (any ask becomes deny); `tool.execute.before` enforces the per-agent allowlist from a manifest mounted read-only at `/opt/foundry/manifest.json` (matching the agent id) and rewrites/rejects input.
 - Host tests import `isolated/src/guard/policy.ts` directly (Vitest handles TS); the plugin unit test uses a fake ctx and asserts hook registration and each decision.
 
 - [ ] Tests: policy denials for `patch`, `cd`, subagent/question, webfetch/websearch/browser/MCP; path escape (`..`, absolute, symlink, sibling prefix); shell deny-list, scrub, Git env (no `include.path`, includes `core.hooksPath`/`fsmonitor`/`credential.helper`); plugin registers all three hooks and its id; `typecheck-isolated` covers `isolated/`.
@@ -113,9 +113,9 @@
 
 **Interfaces:**
 - Server entry: `ServerProcess.start` (spike pattern), password/DB/`config.content`/`config.directory` from env/mounts, `models.fetch:false`, SIGTERM fiber interrupt.
-- Relay entry: two listeners in the agent container — Unix `/run/foundry/server.sock` ⇄ `127.0.0.1:4096`, and `127.0.0.1:4097` ⇄ Unix `/run/foundry/proxy.sock` — starting before the server; the proxy entrypoint listens on `/run/foundry/proxy.sock`.
+- Relay entry: two listeners in the agent container — Unix `/run/foundry/server.sock` ⇄ `127.0.0.1:4096`, and `127.0.0.1:4097` ⇄ Unix `/run/foundry/proxy.sock` — starting before the server. The server relay performs the host handshake (`FOUNDRY/1 <challenge>` → `FOUNDRY/1 HMAC-SHA256(serverPassword, challenge)`) before piping any bytes, and rejects a missing/invalid handshake. The proxy entrypoint listens on `/run/foundry/proxy.sock`.
 - Proxy: `FOUNDRY_ROLE=proxy`; token check; `/<provider>/...` model-path allowlist; no `..`; hop-by-hop strip; per-provider auth (bearer, `x-api-key`+`anthropic-version`, Google `key=`); stream passthrough; Unix socket only.
-- Dockerfile: `node:24-bookworm-slim`, git + node tooling, installs `@opencode/server@2.4.2`, `effect@4.1.0`, builds `isolated/` (guard policy + plugin) with the isolated tsc/tsup config, copies the built plugin to `/opt/foundry/plugins/guard`, non-root uid/gid build args, entrypoint role switch.
+- Dockerfile: `node:24-bookworm-slim`, git + **ripgrep** + node tooling, npm-installed `@opencode/server@2.4.2`/`effect@4.1.0`, builds `isolated/` (guard policy + plugin + relays/proxy) with the isolated tsc/tsup config, copies both `dist/guard` and `dist/plugins/guard` to `/opt/foundry/`, non-root uid/gid build args, entrypoint role switch. The proxy runs on a per-instance user-defined network (agent stays `--network none`); teardown removes it.
 
 - [ ] Tests: proxy rejects bad token/unknown provider/traversal on the Unix socket, strips token, injects each registry auth scheme, enforces the registry model paths, streams; the server entrypoint and host wiring assert `config.project:false`, `config.claude:false`, the curated `config.directory` and `models.fetch:false`; Dockerfile content pins versions, **copies both `isolated/dist/guard` and `isolated/dist/plugins/guard`** so the shim resolves, and uses non-root; a test loads the copied `/opt/foundry/plugins/guard` entry and asserts id `foundry.guard`; `isolated-image` task exists.
 - [ ] Gated smoke (`FOUNDRY_ISOLATED_INTEGRATION=1`): build image, start server with generated config and Basic auth, `/api/info` 200, guard `active`, every configured agent in `agent.list`, every configured model in `model.list`.
@@ -130,7 +130,7 @@
 - Test: `test/runtime/foundry.test.ts`, `test/runtime/isolated/wiring.test.ts`
 
 **Interfaces:**
-- `ensureHost` isolated: single-flight `Executor.start()`, build a Unix-socket `fetch` over `<ipc>/server.sock` and pass it to the client with Basic `serverPassword` headers, `waitReady(client)`, cache. `close()` calls executor.close() even when the adapted host's close is a no-op.
+- `ensureHost` isolated: single-flight `Executor.start()`. `Executor.start()` must also return the `serverPassword` (or a ready-made host fetch) plus `ipcDir`/`socketPath`/`networkName`; the host Unix-socket `fetch` calls `assertHostSocketPath` immediately before every connect, performs `performClientHandshake` with the same resolved `serverPassword`, destroys the socket on failure, and then sends HTTP/1.1 with Basic `serverPassword` headers. Pass the fetch to the client, `waitReady(client)`, cache. `close()` calls executor.close() even when the adapted host's close is a no-op.
 - `stream`: validate/map `input.directory` **before** `ensureHost`; reject host attachments and **all** caller-supplied `sessionID` in isolated mode; proceed unchanged otherwise.
 - The Executor resolves the isolated config exactly once; config generation and proxy env use the same resolved object (same tokens).
 
@@ -148,7 +148,7 @@
 
 **Interfaces:** none public.
 
-- [ ] Separate gate `FOUNDRY_ISOLATED_INTEGRATION=1`, Docker probe, pre-built image, 10-minute timeout, stub provider as a container on the default network.
+- [ ] Separate gate `FOUNDRY_ISOLATED_INTEGRATION=1`, Docker probe, pre-built image, 10-minute timeout. The stub provider is a container attached to the **per-instance user-defined network** (`resolved.networkName`, exposed by the executor), not Docker's default bridge, so its name resolves; remove the stub before `close()` so the network can be deleted.
 - [ ] Stub provider choreography (fixed tool-call script): (1) `write` a file in the workspace, (2) `patch` a file (must be denied), (3) `read` `/etc/passwd` (must be denied), (4) `webfetch` a URL (must be denied), (5) final text. Each denial is observed as a tool error, not a crash.
 - [ ] Assert: repo `.opencode` plugin marker absent; repo `AGENTS.md` marker absent by running a Node `node:sqlite` query inside the agent container against the DB (read `instruction_state`/`instruction_blob`, same method as the spike); a `$HOME/.claude/CLAUDE.md` marker is absent; guard `active`; readiness saw every configured agent and model; **run `git status` inside the agent container with the guard's Git env and assert it succeeds**; workspace write persists; agent env/args contain no provider key; the agent has no network interfaces beyond loopback, cannot resolve or reach a public URL or the host gateway, while the proxy route works; teardown removes labelled containers and the IPC dir.
 - [ ] Commit `test(isolated): add gated container integration`.

@@ -203,20 +203,80 @@ describe("isShellDenied", () => {
     }
   });
 
+  it("denies recursive deletes of the workspace root, its children and the session root", () => {
+    const context = { cwd: session, sessionDir: session, workspaceRoot: root };
+    const workspaceContext = { cwd: root, sessionDir: session, workspaceRoot: root };
+    const nestedContext = {
+      cwd: join(session, "sub"),
+      sessionDir: session,
+      workspaceRoot: root,
+    };
+
+    for (const command of [
+      `rm -rf ${root}`,
+      `rm -rf ${root}/*`,
+      `rm -rf ${root}/**`,
+      `rm -rf ${session}`,
+      `rm -rf ${join(root, "other")}`,
+      "rm -rf .",
+      "rm -rf ./",
+      "rm -rf *",
+      "rm -rf **",
+      "rm -rf **/",
+      "rm -rf .*",
+      "rm -rf *.log",
+      "rm -rf **/*",
+      "rm -rf */**",
+      "rm -rf $PWD",
+      "rm -rf ${PWD}",
+      "rm -rf $OLDPWD",
+      "rm -rf $(pwd)",
+      "rm -rf `pwd`",
+      "rm -rf -- -*.log",
+      `rm -rf ${session}/*`,
+      `rm -rf ${session}/**`,
+    ]) {
+      expect(isShellDenied(command, 0, context), command).toBe(true);
+    }
+    expect(isShellDenied("rm -rf *", 0, workspaceContext)).toBe(true);
+    expect(isShellDenied("rm -rf .", 0, workspaceContext)).toBe(true);
+    for (const command of [
+      "rm -rf *",
+      "rm -rf **",
+      "rm -rf **/",
+      "rm -rf .*",
+      "rm -rf *.log",
+      "rm -rf **/*",
+      "rm -rf */**",
+      "rm -rf dist/*",
+      "rm -rf node_modules/*",
+      "rm -rf dist/**",
+    ]) {
+      expect(isShellDenied(command, 0, nestedContext), command).toBe(true);
+    }
+
+    expect(isShellDenied("rm -rf dist", 0, context)).toBe(false);
+    expect(isShellDenied(`rm -rf ${join(session, "dist")}`, 0, context)).toBe(false);
+    expect(isShellDenied("rm -rf dist", 0, nestedContext)).toBe(false);
+    expect(isShellDenied("rm -rf -- foo", 0, nestedContext)).toBe(false);
+    expect(isShellDenied("rm -rf .", 0, nestedContext)).toBe(false);
+  });
+
   it("allows ordinary development commands", () => {
+    const context = { cwd: session, sessionDir: session, workspaceRoot: root };
     for (const command of [
       "git status",
       "git diff --staged",
       "npm test",
       "pnpm exec vitest run",
       "rm -rf node_modules",
-      "rm -rf /workspace/session/dist",
+      `rm -rf ${join(session, "dist")}`,
       "grep -r curl src",
       "echo curl",
       "node -e 'console.log(1)'",
       "",
     ]) {
-      expect(isShellDenied(command), command).toBe(false);
+      expect(isShellDenied(command, 0, context), command).toBe(false);
     }
   });
 });

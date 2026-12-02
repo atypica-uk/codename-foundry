@@ -252,6 +252,15 @@ describe("startContainerSet", () => {
     );
 
     expect(runner.calls[0]!.args).toEqual(["image", "inspect", resolved.image]);
+    expect(runner.calls[1]!.args).toEqual([
+      "network",
+      "create",
+      "--label",
+      "foundry.instance=abc123",
+      "--label",
+      `foundry.owner=${OWNER_PID}`,
+      resolved.networkName,
+    ]);
 
     const proxy = runner.runCall(resolved.proxyName);
     const envFile = valueAfter(proxy.args, "--env-file");
@@ -268,14 +277,14 @@ describe("startContainerSet", () => {
       "--label",
       `foundry.owner=${OWNER_PID}`,
       "--network",
-      "bridge",
+      resolved.networkName,
       "--user",
       `${UID}:${GID}`,
       "--read-only",
       "--tmpfs",
       "/tmp:rw,noexec,nosuid,size=64m",
       "--tmpfs",
-      "/home/foundry:rw,noexec,nosuid,size=64m",
+      "/home/foundry:rw,noexec,nosuid,size=64m,mode=1777",
       "--cap-drop",
       "ALL",
       "--security-opt",
@@ -289,7 +298,7 @@ describe("startContainerSet", () => {
       resolved.image,
     ]);
 
-    expect(runner.calls[2]!.args).toEqual([
+    expect(runner.calls[3]!.args).toEqual([
       "inspect",
       "--format",
       "{{.State.Running}}",
@@ -300,6 +309,7 @@ describe("startContainerSet", () => {
     const agentSockets = mountSource(agent.args, "/run/foundry");
     const configFile = mountSource(agent.args, "/opt/foundry/config/opencode.json");
     const curatedDir = mountSource(agent.args, "/opt/foundry/config/curated");
+    const manifestFile = mountSource(agent.args, "/opt/foundry/manifest.json");
     const passwordFile = mountSource(agent.args, "/opt/foundry/secrets/server-password");
     expect(agentSockets).toBe(socketsDir);
     expect(agent.args).toEqual([
@@ -319,15 +329,15 @@ describe("startContainerSet", () => {
       "--tmpfs",
       "/tmp:rw,noexec,nosuid,size=256m",
       "--tmpfs",
-      "/home/foundry:rw,noexec,nosuid,size=64m",
+      "/home/foundry:rw,noexec,nosuid,size=64m,mode=1777",
       "--tmpfs",
-      "/home/foundry/.cache:rw,noexec,nosuid,size=64m",
+      "/home/foundry/.cache:rw,noexec,nosuid,size=64m,mode=1777",
       "--tmpfs",
-      "/home/foundry/.config:rw,noexec,nosuid,size=16m",
+      "/home/foundry/.config:rw,noexec,nosuid,size=16m,mode=1777",
       "--tmpfs",
-      "/home/foundry/.local/share:rw,noexec,nosuid,size=64m",
+      "/home/foundry/.local/share:rw,noexec,nosuid,size=64m,mode=1777",
       "--tmpfs",
-      "/home/foundry/.local/state:rw,noexec,nosuid,size=16m",
+      "/home/foundry/.local/state:rw,noexec,nosuid,size=16m,mode=1777",
       "--cap-drop",
       "ALL",
       "--security-opt",
@@ -341,6 +351,8 @@ describe("startContainerSet", () => {
       "--mount",
       `type=bind,source=${curatedDir},destination=/opt/foundry/config/curated,readonly`,
       "--mount",
+      `type=bind,source=${manifestFile},destination=/opt/foundry/manifest.json,readonly`,
+      "--mount",
       `type=bind,source=${passwordFile},destination=/opt/foundry/secrets/server-password,readonly`,
       "-e",
       "FOUNDRY_ROLE=agent",
@@ -348,6 +360,8 @@ describe("startContainerSet", () => {
       "FOUNDRY_CONFIG=/opt/foundry/config/opencode.json",
       "-e",
       "FOUNDRY_CONFIG_DIR=/opt/foundry/config/curated",
+      "-e",
+      "FOUNDRY_MANIFEST=/opt/foundry/manifest.json",
       "-e",
       "FOUNDRY_PASSWORD_FILE=/opt/foundry/secrets/server-password",
       "-e",
@@ -366,10 +380,12 @@ describe("startContainerSet", () => {
     expect(agent.args).not.toContain("-p");
     expect(agent.args).not.toContain("--add-host");
     expect(agent.args).not.toContain("--dns");
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(1);
     expect(runner.count((args) => args[0] === "port")).toBe(0);
     expect(container.baseURL).toBe("http://unix");
     expect(container.socketPath).toBe(path.join(socketsDir, "server.sock"));
+    expect(container.serverPassword).toBe(resolved.serverPassword);
+    expect(container.networkName).toBe(resolved.networkName);
     expect(container.headers).toEqual({
       Authorization: `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
     });
@@ -411,12 +427,15 @@ describe("startContainerSet", () => {
     const configFile = mountSource(agent.args, "/opt/foundry/config/opencode.json");
     const passwordFile = mountSource(agent.args, "/opt/foundry/secrets/server-password");
     const curatedDir = mountSource(agent.args, "/opt/foundry/config/curated");
+    const manifestFile = mountSource(agent.args, "/opt/foundry/manifest.json");
 
     expect(path.dirname(envFile)).toBe(container.ipcDir);
     expect(envFile.startsWith(`${agentSockets}${path.sep}`)).toBe(false);
     expect(path.join(agentSockets, "proxy.env")).not.toBe(envFile);
     expect(readFileSync(configFile, "utf8")).toBe(configContent);
     expect(statSync(configFile).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(manifestFile, "utf8"))).toEqual(makeManifest());
+    expect(statSync(manifestFile).mode & 0o777).toBe(0o600);
     expect(readFileSync(passwordFile, "utf8")).toBe(resolved.serverPassword);
     expect(statSync(passwordFile).mode & 0o777).toBe(0o600);
     expect(statSync(curatedDir).isDirectory()).toBe(true);
@@ -434,6 +453,7 @@ describe("startContainerSet", () => {
       "FOUNDRY_ROLE=agent",
       "FOUNDRY_CONFIG=/opt/foundry/config/opencode.json",
       "FOUNDRY_CONFIG_DIR=/opt/foundry/config/curated",
+      "FOUNDRY_MANIFEST=/opt/foundry/manifest.json",
       "FOUNDRY_PASSWORD_FILE=/opt/foundry/secrets/server-password",
       "HOME=/home/foundry",
       "XDG_CONFIG_HOME=/home/foundry/.config",
@@ -522,7 +542,7 @@ describe("startContainerSet", () => {
 
     expect(runner.count((args) => args[0] === "run")).toBe(1);
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
   });
 
   it("fails boot and tears down when the proxy has exited", async () => {
@@ -542,7 +562,7 @@ describe("startContainerSet", () => {
 
     expect(runner.count((args) => args[0] === "run")).toBe(1);
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
   });
 
   it("fails boot and tears down when the proxy runs but its socket never appears", async () => {
@@ -565,7 +585,7 @@ describe("startContainerSet", () => {
 
     expect(runner.count((args) => args[0] === "run")).toBe(1);
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
   });
 
   it("removes the IPC dir when signal installation throws", async () => {
@@ -607,7 +627,7 @@ describe("startContainerSet", () => {
 
     expect(runner.count((args) => args[0] === "run")).toBe(2);
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
   });
 
   it("times out a wedged CLI call with RUNTIME_BOOT_FAILED", async () => {
@@ -658,15 +678,16 @@ describe("startContainerSet", () => {
 
     await container.close();
 
-    const tail = runner.calls.slice(-2).map((call) => call.args);
+    const tail = runner.calls.slice(-3).map((call) => call.args);
     expect(tail).toEqual([
       ["rm", "-f", resolved.containerName],
       ["rm", "-f", resolved.proxyName],
+      ["network", "rm", resolved.networkName],
     ]);
     expect(existsSync(configFile)).toBe(false);
     expect(existsSync(envFile)).toBe(false);
     expect(existsSync(container.ipcDir)).toBe(false);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
   });
 
   it("close removes runtime files even when container removal fails", async () => {
@@ -705,7 +726,7 @@ describe("startContainerSet", () => {
     await container.close();
 
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
   });
 
   it("tears down when a signal arrives during startup", async () => {
@@ -728,7 +749,7 @@ describe("startContainerSet", () => {
     await signalPromise;
 
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
     await container.close();
   });
 
@@ -747,7 +768,7 @@ describe("startContainerSet", () => {
     await signals.emit("SIGTERM");
 
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
     expect(signals.count()).toBe(0);
 
     await container.close();
@@ -1163,6 +1184,11 @@ describe("createExecutor", () => {
     expect(first.baseURL).toBe(second.baseURL);
     expect(first.baseURL).toBe("http://unix");
     expect(first.socketPath).toBe(second.socketPath);
+    expect(first.serverPassword).toBe(resolved.serverPassword);
+    expect(first.networkName).toBe(resolved.networkName);
+    expect(first.headers.Authorization).toBe(
+      `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
+    );
     expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(1);
     expect(runner.count((args) => args[0] === "run")).toBe(2);
     expect(runner.count((args) => args[0] === "port")).toBe(0);
@@ -1243,7 +1269,7 @@ describe("createExecutor", () => {
     const [started] = await Promise.all([startPromise, closePromise]);
     expect(started.baseURL).toBe("http://unix");
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
     expect(existsSync(started.ipcDir)).toBe(false);
 
     await executor.close();
@@ -1282,7 +1308,7 @@ describe("createExecutor", () => {
 
     await expect(executor.start()).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
-    expect(runner.count((args) => args[0] === "network")).toBe(0);
+    expect(runner.count((args) => args[0] === "network")).toBe(2);
     await executor.close();
   });
 });

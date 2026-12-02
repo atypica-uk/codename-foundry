@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   GUARD_MARKER,
   GUARD_PLUGIN_ID,
@@ -69,10 +70,20 @@ export interface GuardHookContext {
   };
 }
 
+/** The per-agent allowlist and denials mounted into the agent container. */
+export interface GuardManifest {
+  agents?: Record<string, { tools?: { allow?: string[]; deny?: string[] } }>;
+}
+
 /** Options for building a guard instance. */
 export interface GuardOptions {
   workspaceRoot?: string;
+  manifestPath?: string;
+  manifest?: GuardManifest;
 }
+
+/** The default read-only manifest mount path inside the agent image. */
+export const DEFAULT_MANIFEST_PATH = "/opt/foundry/manifest.json";
 
 /** The cleanup function the plugin API accepts from `setup`. */
 export type GuardCleanup = () => Promise<void> | void;
@@ -91,7 +102,42 @@ function requireRecord(value: unknown, what: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function enforceTool(event: GuardToolEvent, sessionDir: string, workspaceRoot: string): void {
+/** Loads and validates the per-agent manifest mounted at `path`. */
+export function loadGuardManifest(path: string): GuardManifest {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new GuardViolationError(`guard manifest is not readable: ${path}`);
+  }
+  const record = requireRecord(parsed, "guard manifest");
+  if (record.agents !== undefined) requireRecord(record.agents, "guard manifest agents");
+  return record as GuardManifest;
+}
+
+function enforceAgentAllowlist(event: GuardToolEvent, manifest: GuardManifest): void {
+  if (typeof event.agent !== "string" || event.agent === "") {
+    throw new GuardViolationError("tool call is missing an agent id");
+  }
+  const agent = manifest.agents?.[event.agent];
+  if (agent === undefined) {
+    throw new GuardViolationError(`agent is not present in the guard manifest: ${event.agent}`);
+  }
+  const allow = agent.tools?.allow;
+  if (!Array.isArray(allow) || !allow.includes(event.tool)) {
+    throw new GuardViolationError(
+      `tool is not allowed for agent "${event.agent}": ${event.tool}`,
+    );
+  }
+}
+
+function enforceTool(
+  event: GuardToolEvent,
+  sessionDir: string,
+  workspaceRoot: string,
+  manifest: GuardManifest,
+): void {
+  enforceAgentAllowlist(event, manifest);
   if (isToolDenied(event.tool)) throw new GuardViolationError(`tool is denied: ${event.tool}`);
   const input = requireRecord(event.input, "tool input");
 
@@ -99,12 +145,13 @@ function enforceTool(event: GuardToolEvent, sessionDir: string, workspaceRoot: s
     if (typeof input.command !== "string") {
       throw new GuardViolationError("shell command must be a string");
     }
-    if (isShellDenied(input.command)) {
+    const workdir = resolveShellWorkdir(sessionDir, input.workdir, workspaceRoot);
+    if (isShellDenied(input.command, 0, { cwd: workdir, sessionDir, workspaceRoot })) {
       throw new GuardViolationError(`shell command is denied: ${input.command}`);
     }
     event.input = {
       ...input,
-      workdir: resolveShellWorkdir(sessionDir, input.workdir, workspaceRoot),
+      workdir,
     };
     return;
   }
@@ -122,17 +169,21 @@ function enforcePermission(event: GuardPermissionEvent): void {
     event.message = `permission action is denied: ${event.action}`;
     return;
   }
-  if (event.effect === "ask") event.effect = "allow";
+  if (event.effect === "ask") {
+    event.effect = "deny";
+    event.message = `permission requires approval and is denied in isolated mode: ${event.action}`;
+  }
 }
 
 function enforceShell(event: GuardShellEvent, sessionDir: string, workspaceRoot: string): void {
   if (typeof event.command !== "string") {
     throw new GuardViolationError("shell command must be a string");
   }
-  if (isShellDenied(event.command)) {
+  const cwd = resolveShellWorkdir(sessionDir, event.cwd, workspaceRoot);
+  if (isShellDenied(event.command, 0, { cwd, sessionDir, workspaceRoot })) {
     throw new GuardViolationError(`shell command is denied: ${event.command}`);
   }
-  event.cwd = resolveShellWorkdir(sessionDir, event.cwd, workspaceRoot);
+  event.cwd = cwd;
   event.env = { ...scrubEnv(event.env ?? {}), ...gitEnv() };
 }
 
@@ -146,9 +197,14 @@ export function createGuard(options: GuardOptions = {}): GuardPlugin {
     marker: GUARD_MARKER,
     async setup(context) {
       const sessionDir = context.location.directory;
+      const manifest =
+        options.manifest ??
+        loadGuardManifest(
+          options.manifestPath ?? process.env.FOUNDRY_MANIFEST ?? DEFAULT_MANIFEST_PATH,
+        );
       const registrations = await Promise.all([
         context.tool.hook("execute.before", async (event) =>
-          enforceTool(event, sessionDir, workspaceRoot),
+          enforceTool(event, sessionDir, workspaceRoot, manifest),
         ),
         context.permission.hook("evaluate", async (event) => enforcePermission(event)),
         context.shell.hook("create.before", async (event) =>
