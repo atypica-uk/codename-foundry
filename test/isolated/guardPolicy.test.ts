@@ -227,6 +227,12 @@ describe("isShellDenied", () => {
       "rm -rf *.log",
       "rm -rf **/*",
       "rm -rf */**",
+      "rm -rf $PWD",
+      "rm -rf ${PWD}",
+      "rm -rf $OLDPWD",
+      "rm -rf $(pwd)",
+      "rm -rf `pwd`",
+      "rm -rf -- -*.log",
       `rm -rf ${session}/*`,
       `rm -rf ${session}/**`,
     ]) {
@@ -252,6 +258,7 @@ describe("isShellDenied", () => {
     expect(isShellDenied("rm -rf dist", 0, context)).toBe(false);
     expect(isShellDenied(`rm -rf ${join(session, "dist")}`, 0, context)).toBe(false);
     expect(isShellDenied("rm -rf dist", 0, nestedContext)).toBe(false);
+    expect(isShellDenied("rm -rf -- foo", 0, nestedContext)).toBe(false);
     expect(isShellDenied("rm -rf .", 0, nestedContext)).toBe(false);
   });
 

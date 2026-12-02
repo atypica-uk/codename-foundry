@@ -361,7 +361,14 @@ function deniesRm(args: string[], context: ShellDenyContext): boolean {
   const sessionDir = path.resolve(context.sessionDir ?? context.cwd ?? workspaceRoot);
   const cwd = path.resolve(context.cwd ?? sessionDir);
 
-  const targets = args.filter((argument) => !argument.startsWith("-"));
+  const separator = args.indexOf("--");
+  const targets =
+    separator === -1
+      ? args.filter((argument) => !argument.startsWith("-"))
+      : [
+          ...args.slice(0, separator).filter((argument) => !argument.startsWith("-")),
+          ...args.slice(separator + 1),
+        ];
   return targets.some((target) => {
     if (
       target === "~" ||
@@ -376,6 +383,7 @@ function deniesRm(args: string[], context: ShellDenyContext): boolean {
       return true;
     }
     if (/[*?\[]/.test(target)) return true;
+    if (target.includes("$") || target.includes("`")) return true;
     const resolved = path.isAbsolute(target) ? path.normalize(target) : path.resolve(cwd, target);
     if (resolved === "/") return true;
     if (resolved === workspaceRoot) return true;
@@ -415,9 +423,10 @@ function innerShell(segment: string): string | undefined {
 /**
  * Best-effort deny-list for obvious destructive and exfiltration commands.
  *
- * Recursive `rm` targets containing glob characters are denied deliberately:
- * callers must use explicit paths. This is not a boundary — shell access is
- * arbitrary code inside the container.
+ * Recursive `rm` targets containing glob characters or shell expansion are
+ * denied deliberately: callers must use explicit paths. This is best-effort,
+ * not a boundary — for example `find -delete` is out of scope, and shell access
+ * is arbitrary code inside the container.
  */
 export function isShellDenied(
   command: string,
@@ -428,7 +437,15 @@ export function isShellDenied(
   if (depth > 8) return false;
   if (/:\(\)\s*\{/.test(command)) return true;
 
-  for (const segment of command.split(/[;&|\n()`]+/)) {
+  const backtick = /`([^`]*)`/g;
+  let substitution: RegExpExecArray | null;
+  while ((substitution = backtick.exec(command)) !== null) {
+    if (substitution[1] !== command && isShellDenied(substitution[1], depth + 1, context)) {
+      return true;
+    }
+  }
+
+  for (const segment of command.split(/[;&|\n()]+/)) {
     if (segment.trim() === "") continue;
     const tokens = tokenize(segment);
     const parsed = commandAt(tokens);
