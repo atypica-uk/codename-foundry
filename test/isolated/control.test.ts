@@ -107,6 +107,27 @@ function rawRequest(
   });
 }
 
+function rawRequestWithoutHandshake(socketPath: string): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    const socket = netConnect(socketPath);
+    const chunks: Buffer[] = [];
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("control server did not close an unauthenticated connection"));
+    }, 1_000);
+    const finish = () => {
+      clearTimeout(timer);
+      resolve(Buffer.concat(chunks));
+    };
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.once("error", finish);
+    socket.once("close", finish);
+    socket.once("connect", () => {
+      socket.write("GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+    });
+  });
+}
+
 let root = "";
 const servers: RunningControlServer[] = [];
 
@@ -163,6 +184,14 @@ describe("control server", () => {
       });
       expect(response.status).toBe(401);
     }
+  });
+
+  it("closes a connection that sends HTTP without the handshake", async () => {
+    const { socketPath } = await startServer();
+
+    const received = await rawRequestWithoutHandshake(socketPath);
+
+    expect(received.length).toBe(0);
   });
 
   it("rejects a connection that fails the control-token handshake", async () => {
@@ -306,7 +335,7 @@ describe("control server", () => {
     }
   });
 
-  it("keeps the last fully written file under concurrent writes", async () => {
+  it("leaves one complete state file under concurrent writes", async () => {
     const { socketPath, stateDirectory } = await startServer();
 
     const writes = Array.from({ length: 8 }, (_, index) =>
@@ -385,6 +414,25 @@ describe("control server", () => {
       rmSync(directory, { recursive: true, force: true });
     }
     expect(() => resolveControlToken({})).toThrow();
+  });
+
+  it("fails clearly when the control token file is missing or empty", async () => {
+    root = mkdtempSync(path.join(tmpdir(), "foundry-control-token-"));
+    const missing = path.join(root, "missing-token");
+    const empty = path.join(root, "empty-token");
+    writeFileSync(empty, "\n");
+
+    expect(() => resolveControlToken({ FOUNDRY_CONTROL_TOKEN_FILE: missing })).toThrow(
+      /not readable/,
+    );
+    expect(() => resolveControlToken({ FOUNDRY_CONTROL_TOKEN_FILE: empty })).toThrow(/empty/);
+    await expect(
+      startControlServer({
+        token: "",
+        socketPath: path.join(root, "empty.sock"),
+        stateDirectory: path.join(root, "state"),
+      }),
+    ).rejects.toThrow(/Control token is required/);
   });
 });
 

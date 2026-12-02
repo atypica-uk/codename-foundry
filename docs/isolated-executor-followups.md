@@ -12,7 +12,7 @@ roadmap (or close it here) when it is scheduled or fixed.
 | FUP-4 | The gated test's guard coverage: the positive instruction control uses the API-managed entry path; `patch` denial is direct-hook (the model catalog lacks `patch`), not a real model turn. | H7a Task 6 review | S |
 | FUP-5 | The image lacks `pnpm` and `mise`, so an agent cannot run this repo's native test task in isolation. Add them or document the limitation in the guide. | H7a Task 4/6 reviews | S |
 | FUP-6 | Cold image build timeout is 540 s inside a 600 s test; a slow build leaves little margin. Raise the test timeout or shorten the build. | H7a Task 6 review | S |
-| FUP-7 | Host and image handshake helpers are duplicated (separate builds). Keep them in lockstep with a protocol vector or share a generated source. | H7a Task 5 review | S |
+| FUP-7 | Host and image handshake helpers are duplicated (separate builds), and the control-session ID regex is duplicated between the host control client and the image capability-state schema. Keep them in lockstep with a protocol vector or share a generated source. | H7a Task 5 review; H7b Task 2 review | S |
 | FUP-8 | Custom/unknown provider routes use a `*` model-path allowlist under their base URL, so the proxy token can call any path there. Narrow this or document it more loudly. | H7a Task 7 review | S |
 | FUP-9 | `host.docker.internal` is not configured by the executor; the Ollama example only works if the host resolves it. | H7a Task 7 review | S |
 | FUP-10 | Proxy readiness checks socket existence, not `stat().isSocket()`, and does not bound the Unix socket path length. | H7a Task 4 review | S |

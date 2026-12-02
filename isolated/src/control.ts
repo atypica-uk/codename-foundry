@@ -257,7 +257,17 @@ function listen(server: Server, socketPath: string): Promise<void> {
 /** Resolves the control token from a mounted file or the environment. */
 export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): string {
   const file = env.FOUNDRY_CONTROL_TOKEN_FILE;
-  if (file !== undefined && file !== "") return readFileSync(file, "utf8").trim();
+  if (file !== undefined && file !== "") {
+    let contents: string;
+    try {
+      contents = readFileSync(file, "utf8");
+    } catch (error) {
+      throw new Error(`Control token file is not readable: ${file}`, { cause: error });
+    }
+    const token = contents.trim();
+    if (token === "") throw new Error(`Control token file is empty: ${file}`);
+    return token;
+  }
   const token = env.FOUNDRY_CONTROL_TOKEN;
   if (token === undefined || token === "") {
     throw new Error("FOUNDRY_CONTROL_TOKEN_FILE or FOUNDRY_CONTROL_TOKEN is required");
@@ -276,6 +286,7 @@ export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): strin
 export async function startControlServer(
   options: ControlServerOptions,
 ): Promise<RunningControlServer> {
+  if (options.token.trim() === "") throw new Error("Control token is required");
   const socketPath = options.socketPath ?? CONTROL_SOCKET_PATH;
   const stateDirectory = options.stateDirectory ?? CONTROL_STATE_DIRECTORY;
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? CONTROL_HANDSHAKE_TIMEOUT_MS;

@@ -40,6 +40,7 @@ interface ContainerMount {
   Type: string;
   Source: string;
   Target: string;
+  RW?: boolean;
   ReadOnly?: boolean;
 }
 
@@ -52,6 +53,7 @@ interface ContainerInspect {
   HostConfig: {
     NetworkMode: string;
     Mounts?: ContainerMount[];
+    Tmpfs?: Record<string, string>;
     PortBindings?: Record<string, unknown>;
   };
   Path: string;
@@ -826,6 +828,25 @@ describeIntegration("isolated container integration", () => {
         new Set(expectedMounts.map((mount) => `${mount.source}\0${mount.target}`)),
       );
       expect(mountViolations(mounts, expectedMounts, ipcDir)).toEqual([]);
+      const controlTokenMount = mounts.find(
+        (mount) => mount.Target === "/opt/foundry/secrets/control-token",
+      );
+      expect(controlTokenMount).toBeDefined();
+      const controlTokenWritable =
+        controlTokenMount?.RW ?? !(controlTokenMount?.ReadOnly ?? false);
+      expect(controlTokenWritable).toBe(false);
+      const stateTmpfs = agentInspect.HostConfig.Tmpfs?.["/run/foundry/state"];
+      expect(stateTmpfs).toBeDefined();
+      const stateTmpfsOptions = stateTmpfs?.split(",") ?? [];
+      expect(stateTmpfsOptions).toEqual(
+        expect.arrayContaining(["rw", "noexec", "nosuid", "size=8m", "mode=0700"]),
+      );
+      if (typeof process.getuid === "function") {
+        expect(stateTmpfsOptions).toContain(`uid=${process.getuid()}`);
+      }
+      if (typeof process.getgid === "function") {
+        expect(stateTmpfsOptions).toContain(`gid=${process.getgid()}`);
+      }
       const ancestorMount: ContainerMount = {
         Type: "bind",
         Source: tmpdir(),

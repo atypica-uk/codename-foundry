@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -136,7 +136,7 @@ describe("createControlClient", () => {
     expect(expectRunFailed(error).message).toContain("handshake");
   });
 
-  it("rejects a missing or non-socket control path", async () => {
+  it("rejects a missing control path", async () => {
     const client = createControlClient({
       controlSocketPath: path.join(root, "missing.sock"),
       controlToken: TOKEN,
@@ -145,6 +145,19 @@ describe("createControlClient", () => {
 
     const error = await client.health().catch((value: unknown) => value);
     expect(expectRunFailed(error).message).toContain("Host socket");
+  });
+
+  it("rejects a regular file at the control path", async () => {
+    const file = path.join(root, "not-a-socket");
+    writeFileSync(file, "regular file");
+    const client = createControlClient({
+      controlSocketPath: file,
+      controlToken: TOKEN,
+      timeoutMs: 500,
+    });
+
+    const error = await client.health().catch((value: unknown) => value);
+    expect(expectRunFailed(error).message).toContain("not a socket");
   });
 
   it("rejects an invalid session id without connecting", async () => {
