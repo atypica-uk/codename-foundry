@@ -89,6 +89,7 @@ describe("createUnixFetch", () => {
     expect(seen?.method).toBe("GET");
     expect(seen?.url).toBe("/api/info");
     expect(seen?.headers.authorization).toBe("Basic abc");
+    expect(seen?.headers.host).toBe("unix");
     await server.close();
   });
 
@@ -208,6 +209,17 @@ describe("createUnixFetch", () => {
     const fetch = createUnixFetch({ socketPath: file, password });
 
     await expect(fetch("http://unix/api/info")).rejects.toThrow("is not a socket");
+  });
+
+  it("destroys the socket when the HTTP request cannot be created", async () => {
+    const server = await startServer((_request, response) => response.end("unexpected"));
+    const fetch = createUnixFetch({ socketPath: server.socketPath, password });
+
+    await expect(
+      fetch("http://unix/api/info", { method: "BAD METHOD" }),
+    ).rejects.toThrow();
+    expect(server.connections()).toBe(1);
+    await server.close();
   });
 
   it("rejects an already-aborted signal before connecting", async () => {

@@ -46,6 +46,7 @@ export interface Foundry {
 interface FoundryInternals {
   __host?: Host;
   __executor?: Executor;
+  __unixFetch?: typeof createUnixFetch;
 }
 
 interface AttemptState {
@@ -151,17 +152,31 @@ export async function createFoundry(
 
   async function startIsolatedHost(executor: Executor): Promise<Host> {
     const started = await executor.start();
-    const client = await createClient({
-      baseURL: started.baseURL,
-      headers: started.headers,
-      fetch: createUnixFetch({
-        socketPath: started.socketPath,
-        password: started.serverPassword,
-      }),
-    });
-    await started.waitReady(client);
-    host = adaptClientToHost(client);
-    return host;
+    try {
+      const createFetch = internals.__unixFetch ?? createUnixFetch;
+      const client = await createClient({
+        baseURL: started.baseURL,
+        headers: started.headers,
+        fetch: createFetch({
+          socketPath: started.socketPath,
+          password: started.serverPassword,
+        }),
+      }).catch((error: unknown) => {
+        throw normalizeError(error, "RUNTIME_BOOT_FAILED", "Failed to start OpenCode runtime");
+      });
+      await started.waitReady(client);
+      if (closed) {
+        throw new FoundryError({
+          code: "RUNTIME_BOOT_FAILED",
+          message: "Isolated runtime is closed",
+        });
+      }
+      host = adaptClientToHost(client);
+      return host;
+    } catch (error) {
+      await executor.close().catch(() => undefined);
+      throw error;
+    }
   }
 
   async function ensureHost(): Promise<Host> {
@@ -490,7 +505,7 @@ export async function createFoundry(
     let directory = requestedDirectory;
     if (isolated) {
       try {
-        if (input.files !== undefined) {
+        if (input.files !== undefined && input.files.length > 0) {
           throw new FoundryError({
             code: "INVALID_DESCRIPTOR",
             message: "Host attachments are not supported in isolated mode",
@@ -665,7 +680,13 @@ export async function createFoundry(
       if (closed) return;
       closed = true;
       if (isolatedExecutor) {
-        hostPromise?.catch(() => undefined);
+        if (hostPromise) {
+          try {
+            await hostPromise;
+          } catch {
+            hostPromise = undefined;
+          }
+        }
         await isolatedExecutor.close();
         return;
       }

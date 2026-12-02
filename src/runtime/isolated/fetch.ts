@@ -125,6 +125,7 @@ export function createUnixFetch(options: UnixFetchOptions): typeof fetch {
     if (signal?.aborted) throw abortError();
 
     const headers = new Headers(init?.headers ?? request?.headers);
+    if (!headers.has("host")) headers.set("host", url.host);
     let body: Buffer | undefined;
     if (init?.body !== undefined) body = await bodyToBuffer(init.body);
     else if (request && method !== "GET" && method !== "HEAD") {
@@ -137,13 +138,20 @@ export function createUnixFetch(options: UnixFetchOptions): typeof fetch {
     const socket = await connectHostSocket(options, signal);
 
     return new Promise<Response>((resolve, reject) => {
-      const req = http.request({
-        method,
-        path: `${url.pathname}${url.search}`,
-        headers: Object.fromEntries(headers.entries()),
-        createConnection: () => socket,
-        signal,
-      });
+      let req: http.ClientRequest;
+      try {
+        req = http.request({
+          method,
+          path: `${url.pathname}${url.search}`,
+          headers: Object.fromEntries(headers.entries()),
+          createConnection: () => socket,
+          signal,
+        });
+      } catch (error) {
+        socket.destroy();
+        reject(error);
+        return;
+      }
       req.on("response", (message) => resolve(toResponse(message, method === "HEAD")));
       req.on("error", (error) => {
         socket.destroy();
