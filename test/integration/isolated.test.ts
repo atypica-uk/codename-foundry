@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { resolveIsolatedConfig } from "../../src/runtime/isolated/config";
@@ -62,6 +62,34 @@ interface GatewayProbe {
   port: number;
   hits(): number;
   close(): Promise<void>;
+}
+
+interface ExpectedMount {
+  source: string;
+  target: string;
+}
+
+function isAncestor(parent: string, child: string): boolean {
+  return child !== parent && child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
+}
+
+function mountViolations(
+  mounts: readonly ContainerMount[],
+  expected: readonly ExpectedMount[],
+  ipcRoot: string,
+): string[] {
+  const allowed = new Set(expected.map((mount) => `${mount.source}\0${mount.target}`));
+  const violations: string[] = [];
+  for (const mount of mounts) {
+    if (mount.Source === ipcRoot) violations.push(`IPC root: ${mount.Source}`);
+    if (isAncestor(mount.Source, ipcRoot)) {
+      violations.push(`ancestor of IPC root: ${mount.Source}`);
+    }
+    if (!allowed.has(`${mount.Source}\0${mount.Target}`)) {
+      violations.push(`unexpected mount: ${mount.Source} -> ${mount.Target}`);
+    }
+  }
+  return violations;
 }
 
 interface InstructionTables {
@@ -352,6 +380,8 @@ describeIntegration("isolated container integration", () => {
     const stubName = `foundry-${stubID}-stub`;
     let container: IsolatedContainer | undefined;
     let gatewayProbe: GatewayProbe | undefined;
+    let eventController: AbortController | undefined;
+    let eventSubscription: Promise<void> | undefined;
 
     try {
       const policy = {
@@ -431,6 +461,7 @@ describeIntegration("isolated container integration", () => {
         {
           commandTimeoutMs: 180_000,
           readiness: { timeoutMs: 60_000, intervalMs: 250 },
+          ipcRoots: [tmpdir()],
         },
       );
 
@@ -475,7 +506,8 @@ describeIntegration("isolated container integration", () => {
 
       const events: RawEvent[] = [];
       const controller = new AbortController();
-      const subscription = (async () => {
+      eventController = controller;
+      eventSubscription = (async () => {
         try {
           for await (const event of client.event.subscribe({ signal: controller.signal })) {
             events.push(event);
@@ -529,8 +561,8 @@ describeIntegration("isolated container integration", () => {
         );
         return finalSeen && pathEscapeFailed ? true : undefined;
       });
-      controller.abort();
-      await subscription;
+      eventController?.abort();
+      await eventSubscription;
 
       const startedTools = events
         .filter(
@@ -563,8 +595,20 @@ describeIntegration("isolated container integration", () => {
           ? current
           : undefined;
       });
+      expect(JSON.stringify(tables.instruction_entry)).toContain(positiveMarker);
+      const positiveBlob = tables.instruction_blob.find((row) =>
+        JSON.stringify(row.value).includes(positiveMarker),
+      );
+      expect(positiveBlob).toBeDefined();
+      const state = tables.instruction_state.find((row) => row.session_id === session.id);
+      expect(state).toBeDefined();
+      const rawValues = state?.current_values;
+      const currentValues =
+        typeof rawValues === "string"
+          ? (JSON.parse(rawValues) as Record<string, unknown>)
+          : ((rawValues ?? {}) as Record<string, unknown>);
+      expect(currentValues["api/positive-control"]).toBe(positiveBlob?.hash);
       const storedInstructions = JSON.stringify(tables);
-      expect(storedInstructions).toContain(positiveMarker);
       expect(storedInstructions).not.toContain(agentsMarker);
       expect(storedInstructions).not.toContain(claudeMarker);
       expect(existsSync(join(workspace, pluginMarker))).toBe(false);
@@ -760,16 +804,48 @@ describeIntegration("isolated container integration", () => {
 
       const mounts = agentInspect.HostConfig.Mounts ?? [];
       const ipcDir = container.ipcDir;
-      expect(mounts).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            Source: join(ipcDir, "sockets"),
-            Target: "/run/foundry",
-          }),
-        ]),
+      const expectedMounts: ExpectedMount[] = [
+        { source: resolved.workspace, target: "/workspace" },
+        { source: join(ipcDir, "sockets"), target: "/run/foundry" },
+        {
+          source: join(ipcDir, "opencode.json"),
+          target: "/opt/foundry/config/opencode.json",
+        },
+        { source: join(ipcDir, "curated"), target: "/opt/foundry/config/curated" },
+        {
+          source: join(ipcDir, "server-password"),
+          target: "/opt/foundry/secrets/server-password",
+        },
+        { source: join(ipcDir, "manifest.json"), target: "/opt/foundry/manifest.json" },
+      ];
+      expect(new Set(mounts.map((mount) => `${mount.Source}\0${mount.Target}`))).toEqual(
+        new Set(expectedMounts.map((mount) => `${mount.source}\0${mount.target}`)),
       );
-      expect(mounts.some((mount) => mount.Source === ipcDir)).toBe(false);
-      expect(mounts.some((mount) => mount.Source === join(ipcDir, "proxy.env"))).toBe(false);
+      expect(mountViolations(mounts, expectedMounts, ipcDir)).toEqual([]);
+      const ancestorMount: ContainerMount = {
+        Type: "bind",
+        Source: tmpdir(),
+        Target: "/synthetic-ancestor",
+      };
+      expect(
+        mountViolations([...mounts, ancestorMount], expectedMounts, ipcDir),
+      ).toContain(`ancestor of IPC root: ${tmpdir()}`);
+      const rootMount: ContainerMount = {
+        Type: "bind",
+        Source: ipcDir,
+        Target: "/synthetic-ipc-root",
+      };
+      expect(
+        mountViolations([...mounts, rootMount], expectedMounts, ipcDir),
+      ).toContain(`IPC root: ${ipcDir}`);
+      const secretMount: ContainerMount = {
+        Type: "bind",
+        Source: join(ipcDir, "proxy.env"),
+        Target: "/synthetic-secret",
+      };
+      expect(
+        mountViolations([...mounts, secretMount], expectedMounts, ipcDir),
+      ).toContain(`unexpected mount: ${join(ipcDir, "proxy.env")} -> /synthetic-secret`);
       expect(() =>
         docker(["exec", resolved.containerName, "cat", "/run/foundry/proxy.env"]),
       ).toThrow();
@@ -778,7 +854,7 @@ describeIntegration("isolated container integration", () => {
         resolved.containerName,
         "sh",
         "-c",
-        `rg -l --hidden '${providerKey}' /run/foundry /opt/foundry --glob '!node_modules/**' 2>/dev/null || true`,
+        `rg -l --hidden '${providerKey}' /run/foundry /opt/foundry --glob '!node_modules/**' 2>/dev/null; code=$?; if [ "$code" -eq 1 ]; then exit 0; fi; exit "$code"`,
       ]);
       expect(keySearch.trim()).toBe("");
 
@@ -788,6 +864,8 @@ describeIntegration("isolated container integration", () => {
       expect(labelled("ps", instance)).toEqual([]);
       expect(labelled("network ls", instance)).toEqual([]);
     } finally {
+      eventController?.abort();
+      await eventSubscription?.catch(() => undefined);
       bestEffortDocker(["rm", "-f", stubName]);
       try {
         await gatewayProbe?.close();
