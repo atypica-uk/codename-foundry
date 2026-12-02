@@ -11,6 +11,9 @@ run = "pnpm exec vitest run"
 [tasks.test-integration]
 run = "FOUNDRY_INTEGRATION=1 pnpm exec vitest run --config vitest.integration.config.ts"
 
+[tasks.test-isolated-integration]
+run = "FOUNDRY_ISOLATED_INTEGRATION=1 pnpm exec vitest run --config vitest.integration.config.ts test/integration/isolated.test.ts"
+
 [tasks.typecheck]
 run = "pnpm exec tsc --noEmit"
 

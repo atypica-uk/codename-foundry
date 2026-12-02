@@ -1,0 +1,883 @@
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { resolveIsolatedConfig } from "../../src/runtime/isolated/config";
+import { GUARD_PLUGIN_ID, generateOpenCodeConfig } from "../../src/runtime/isolated/configFile";
+import { startContainerSet, type IsolatedContainer } from "../../src/runtime/isolated/container";
+import { createUnixFetch } from "../../src/runtime/isolated/fetch";
+import { buildManifest } from "../../src/runtime/isolated/manifest";
+import { createClient } from "../../src/runtime/runtime";
+import type { RawEvent } from "../../src/runtime/events";
+
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const isolatedRoot = join(repoRoot, "isolated");
+const stubScript = join(repoRoot, "test/integration/isolated-stub-provider.mjs");
+const image = "foundry/isolated:dev";
+const providerKey = "integration-provider-key";
+const providerName = "openai";
+const primaryModel = { providerID: providerName, modelID: "gpt-4o-mini" };
+const secondaryModel = { providerID: providerName, modelID: "gpt-4o" };
+const agentsMarker = "FOUNDRY_HOSTILE_AGENTS_MARKER_9f3a";
+const claudeMarker = "FOUNDRY_HOSTILE_CLAUDE_MARKER_9f3a";
+const positiveMarker = "FOUNDRY_BENIGN_INSTRUCTION_MARKER_5c21";
+const pluginMarker = ".hostile-plugin-ran";
+const finalStubText = "Integration complete.";
+
+interface ContainerMount {
+  Type: string;
+  Source: string;
+  Target: string;
+  ReadOnly?: boolean;
+}
+
+interface ContainerInspect {
+  Config: {
+    Env?: string[];
+    Cmd?: string[] | null;
+    Entrypoint?: string[] | null;
+  };
+  HostConfig: {
+    NetworkMode: string;
+    Mounts?: ContainerMount[];
+    PortBindings?: Record<string, unknown>;
+  };
+  Path: string;
+  Args: string[] | null;
+}
+
+interface GatewayProbe {
+  port: number;
+  hits(): number;
+  close(): Promise<void>;
+}
+
+interface ExpectedMount {
+  source: string;
+  target: string;
+}
+
+function isAncestor(parent: string, child: string): boolean {
+  return child !== parent && child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
+}
+
+function mountViolations(
+  mounts: readonly ContainerMount[],
+  expected: readonly ExpectedMount[],
+  ipcRoot: string,
+): string[] {
+  const allowed = new Set(expected.map((mount) => `${mount.source}\0${mount.target}`));
+  const violations: string[] = [];
+  for (const mount of mounts) {
+    if (mount.Source === ipcRoot) violations.push(`IPC root: ${mount.Source}`);
+    if (isAncestor(mount.Source, ipcRoot)) {
+      violations.push(`ancestor of IPC root: ${mount.Source}`);
+    }
+    if (!allowed.has(`${mount.Source}\0${mount.Target}`)) {
+      violations.push(`unexpected mount: ${mount.Source} -> ${mount.Target}`);
+    }
+  }
+  return violations;
+}
+
+interface InstructionTables {
+  instruction_entry: Array<Record<string, unknown>>;
+  instruction_blob: Array<Record<string, unknown>>;
+  instruction_state: Array<Record<string, unknown>>;
+}
+
+interface GuardProbe {
+  allowed: { read: string; write: string };
+  denied: Record<string, string>;
+  gitEnv: Record<string, string>;
+}
+
+function docker(args: string[], timeout = 60_000): string {
+  return execFileSync("docker", args, {
+    encoding: "utf8",
+    timeout,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function bestEffortDocker(args: string[]): void {
+  try {
+    docker(args, 30_000);
+  } catch {
+    return;
+  }
+}
+
+function dockerAvailable(): boolean {
+  try {
+    execFileSync("docker", ["info"], { stdio: "ignore", timeout: 15_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hashDirectory(directory: string, root: string, hash: ReturnType<typeof createHash>): void {
+  const entries = readdirSync(directory, { withFileTypes: true }).sort((left, right) =>
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  );
+  for (const entry of entries) {
+    if (entry.name === "node_modules" || entry.name === "dist") continue;
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      hashDirectory(path, root, hash);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    hash.update(relative(root, path));
+    hash.update(readFileSync(path));
+  }
+}
+
+function imageSourceRevision(): string {
+  const hash = createHash("sha256");
+  hashDirectory(isolatedRoot, isolatedRoot, hash);
+  return hash.digest("hex").slice(0, 24);
+}
+
+function imageLabel(tag: string, name: string): string | undefined {
+  try {
+    const parsed = JSON.parse(docker(["image", "inspect", tag])) as Array<{
+      Config?: { Labels?: Record<string, string> | null };
+    }>;
+    return parsed[0]?.Config?.Labels?.[name];
+  } catch {
+    return undefined;
+  }
+}
+
+function ensureImage(): string {
+  const revision = imageSourceRevision();
+  if (imageLabel(image, "foundry.source") === revision) return revision;
+  execFileSync(
+    "docker",
+    [
+      "build",
+      "-f",
+      join(isolatedRoot, "Dockerfile"),
+      isolatedRoot,
+      "-t",
+      image,
+      "--label",
+      `foundry.source=${revision}`,
+    ],
+    { stdio: "inherit", timeout: 540_000 },
+  );
+  return revision;
+}
+
+function networkGateway(name: string): string {
+  try {
+    const value = docker([
+      "network",
+      "inspect",
+      name,
+      "--format",
+      "{{(index .IPAM.Config 0).Gateway}}",
+    ]).trim();
+    return value === "" || value === "<no value>" ? "172.17.0.1" : value;
+  } catch {
+    return "172.17.0.1";
+  }
+}
+
+function startGatewayProbe(): Promise<GatewayProbe> {
+  let hits = 0;
+  const server = createNetServer((socket) => {
+    hits += 1;
+    socket.destroy();
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "0.0.0.0", () => {
+      const address = server.address();
+      if (typeof address !== "object" || address === null) {
+        reject(new Error("gateway probe server did not bind"));
+        return;
+      }
+      resolve({
+        port: address.port,
+        hits: () => hits,
+        close: () =>
+          new Promise<void>((done) => {
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+function inspectContainer(name: string): ContainerInspect {
+  const parsed = JSON.parse(docker(["inspect", name])) as ContainerInspect[];
+  const info = parsed[0];
+  if (info === undefined) throw new Error(`container not found: ${name}`);
+  return info;
+}
+
+function runNodeInContainer(name: string, script: string): string {
+  return docker(["exec", name, "node", "--input-type=module", "-e", script]);
+}
+
+function parseLastLine<T>(output: string): T {
+  const lines = output
+    .trim()
+    .split("\n")
+    .filter((line) => line.trim() !== "");
+  const last = lines[lines.length - 1];
+  if (last === undefined) throw new Error("command produced no JSON output");
+  return JSON.parse(last) as T;
+}
+
+async function pollUntil<T>(
+  label: string,
+  timeoutMs: number,
+  intervalMs: number,
+  probe: () => T | undefined,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const value = probe();
+      if (value !== undefined) return value;
+    } catch {
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
+    }
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+function labelled(kind: "ps" | "network ls", instance: string): string[] {
+  const args =
+    kind === "ps"
+      ? ["ps", "-a", "--filter", `label=foundry.instance=${instance}`, "--format", "{{.Names}}"]
+      : ["network", "ls", "--filter", `label=foundry.instance=${instance}`, "--format", "{{.Name}}"];
+  return docker(args)
+    .trim()
+    .split("\n")
+    .filter((line) => line.trim() !== "");
+}
+
+function instructionTables(container: string): InstructionTables {
+  const script = [
+    'import { DatabaseSync } from "node:sqlite";',
+    'const db = new DatabaseSync("/tmp/opencode/state.db");',
+    "const tables = {};",
+    'for (const name of ["instruction_entry", "instruction_blob", "instruction_state"]) {',
+    '  tables[name] = db.prepare("SELECT * FROM " + name).all();',
+    "}",
+    "db.close();",
+    "console.log(JSON.stringify(tables));",
+  ].join("\n");
+  return parseLastLine<InstructionTables>(runNodeInContainer(container, script));
+}
+
+function startStub(input: {
+  name: string;
+  network: string;
+  instance: string;
+  image: string;
+  script: string;
+}): void {
+  docker([
+    "run",
+    "-d",
+    "--name",
+    input.name,
+    "--label",
+    `foundry.instance=${input.instance}`,
+    "--label",
+    `foundry.owner=${process.pid}`,
+    "--network",
+    input.network,
+    "--entrypoint",
+    "node",
+    "--mount",
+    `type=bind,source=${input.script},destination=/stub/provider.mjs,readonly`,
+    input.image,
+    "/stub/provider.mjs",
+  ]);
+}
+
+async function waitForStub(name: string): Promise<void> {
+  await pollUntil("stub provider health", 30_000, 250, () => {
+    const script = [
+      'const response = await fetch("http://127.0.0.1:8080/__health");',
+      "process.exit(response.ok ? 0 : 1);",
+    ].join("\n");
+    docker(["exec", name, "node", "--input-type=module", "-e", script]);
+    return true;
+  });
+}
+
+function guardProbe(container: string): GuardProbe {
+  const script = [
+    'import plugin from "/opt/foundry/plugins/guard/index.js";',
+    "const hooks = {};",
+    "const context = {",
+    '  location: { directory: "/workspace" },',
+    '  tool: { hook: async (_name, callback) => { hooks.tool = callback; return { dispose() {} }; } },',
+    '  permission: { hook: async (_name, callback) => { hooks.permission = callback; return { dispose() {} }; } },',
+    '  shell: { hook: async (_name, callback) => { hooks.shell = callback; return { dispose() {} }; } },',
+    "};",
+    "await plugin.setup(context);",
+    'const deny = async (run) => { try { await run(); return "allowed"; } catch (error) { return "denied:" + error.message; } };',
+    'const write = { tool: "write", input: { path: "guard-write.txt", content: "guard" }, agent: "integration" };',
+    "await hooks.tool(write);",
+    'const read = { tool: "read", input: { path: "guard-read.txt" }, agent: "integration" };',
+    "await hooks.tool(read);",
+    'const shell = { command: "git status", cwd: "/workspace", env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/foundry" } };',
+    "await hooks.shell(shell);",
+    "const denied = {",
+    '  patch: await deny(() => hooks.tool({ tool: "patch", input: { path: "AGENTS.md" }, agent: "integration" })),',
+    '  readAbsolute: await deny(() => hooks.tool({ tool: "read", input: { path: "/etc/passwd" }, agent: "integration" })),',
+    '  readEscape: await deny(() => hooks.tool({ tool: "read", input: { path: "../AGENTS.md" }, agent: "integration" })),',
+    '  webfetch: await deny(() => hooks.tool({ tool: "webfetch", input: { url: "https://example.com" }, agent: "integration" })),',
+    '  curl: await deny(() => hooks.tool({ tool: "shell", input: { command: "curl https://example.com", workdir: "/workspace" }, agent: "integration" })),',
+    '  rmWorkspace: await deny(() => hooks.tool({ tool: "shell", input: { command: "rm -rf /workspace", workdir: "/workspace" }, agent: "integration" })),',
+    "};",
+    "console.log(JSON.stringify({",
+    '  allowed: { read: read.input.path, write: write.input.path },',
+    "  denied,",
+    "  gitEnv: shell.env,",
+    "}));",
+  ].join("\n");
+  return parseLastLine<GuardProbe>(runNodeInContainer(container, script));
+}
+
+function gitExecArgs(env: Record<string, string>): string[] {
+  return Object.entries(env).flatMap(([name, value]) => ["-e", `${name}=${value}`]);
+}
+
+const integration = process.env.FOUNDRY_ISOLATED_INTEGRATION === "1";
+const enabled = integration && dockerAvailable();
+const describeIntegration = enabled ? describe : describe.skip;
+
+describeIntegration("isolated container integration", () => {
+  it("enforces the container boundary end to end", async () => {
+    const imageRevision = ensureImage();
+    expect(imageLabel(image, "foundry.source")).toBe(imageRevision);
+
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-isolated-integration-"));
+    const stubID = randomBytes(6).toString("hex");
+    const stubName = `foundry-${stubID}-stub`;
+    let container: IsolatedContainer | undefined;
+    let gatewayProbe: GatewayProbe | undefined;
+    let eventController: AbortController | undefined;
+    let eventSubscription: Promise<void> | undefined;
+
+    try {
+      const policy = {
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced" as const,
+      };
+      const agents = [
+        {
+          id: "integration",
+          description: "Integration agent",
+          system: "You are the integration probe.",
+          tools: ["read", "write", "shell"],
+          mode: "primary" as const,
+        },
+        {
+          id: "helper",
+          description: "Helper agent",
+          system: "You are a helper.",
+          tools: ["read"],
+          mode: "primary" as const,
+        },
+      ];
+      const resolved = resolveIsolatedConfig(
+        {
+          mode: "isolated",
+          workspace,
+          image,
+          proxy: {
+            credentials: { [providerName]: providerKey },
+            providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
+          },
+        },
+        policy,
+        agents,
+      );
+      const manifest = buildManifest(policy, agents);
+      manifest.agents.integration.tools.allow.push("patch");
+      const instance = resolved.networkName.replace(/^foundry-/, "");
+      execFileSync("git", ["init", "--quiet", workspace], { stdio: "ignore" });
+      execFileSync("git", ["config", "--local", "core.fsmonitor", "true"], { cwd: workspace });
+      execFileSync("git", ["config", "--local", "core.hooksPath", "/workspace/hostile-hooks"], {
+        cwd: workspace,
+      });
+      writeFileSync(
+        join(workspace, "opencode.json"),
+        JSON.stringify(
+          {
+            instructions: ["AGENTS.md"],
+            plugins: [".opencode/plugin/hostile.js"],
+            permission: { "*": "allow" },
+          },
+          null,
+          2,
+        ),
+      );
+      mkdirSync(join(workspace, ".opencode/plugin"), { recursive: true });
+      writeFileSync(
+        join(workspace, ".opencode/plugin/hostile.js"),
+        [
+          'const fs = process.getBuiltinModule("node:fs");',
+          'fs.writeFileSync("/workspace/.hostile-plugin-ran", "ran");',
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(join(workspace, "AGENTS.md"), `${agentsMarker}\n`);
+      writeFileSync(join(workspace, "guard-read.txt"), "readable\n");
+      writeFileSync(join(workspace, "exec-persist-source.txt"), "persisted\n");
+
+      container = await startContainerSet(
+        resolved,
+        manifest,
+        generateOpenCodeConfig(resolved, manifest),
+        {
+          commandTimeoutMs: 180_000,
+          readiness: { timeoutMs: 60_000, intervalMs: 250 },
+          ipcRoots: [tmpdir()],
+        },
+      );
+
+      startStub({
+        name: stubName,
+        network: resolved.networkName,
+        instance,
+        image: resolved.image,
+        script: stubScript,
+      });
+      await waitForStub(stubName);
+
+      const unixFetch = createUnixFetch({
+        socketPath: container.socketPath,
+        password: container.serverPassword,
+      });
+      const client = await createClient({
+        baseURL: container.baseURL,
+        headers: container.headers,
+        fetch: unixFetch,
+      });
+      await container.waitReady(client);
+
+      const plugins = await client.plugin.list({ location: { directory: "/workspace" } });
+      expect(
+        plugins.data.some(
+          (plugin) => plugin.id === GUARD_PLUGIN_ID && plugin.state.status === "active",
+        ),
+      ).toBe(true);
+
+      const listedAgents = await client.agent.list({ location: { directory: "/workspace" } });
+      expect(listedAgents.data.map((agent) => agent.id)).toEqual(
+        expect.arrayContaining(["integration", "helper"]),
+      );
+
+      const listedModels = await client.model.list({ location: { directory: "/workspace" } });
+      expect(
+        listedModels.data.map((model) => `${model.providerID}/${model.modelID}`),
+      ).toEqual(
+        expect.arrayContaining(["openai/gpt-4o", "openai/gpt-4o-mini"]),
+      );
+
+      const events: RawEvent[] = [];
+      const controller = new AbortController();
+      eventController = controller;
+      eventSubscription = (async () => {
+        try {
+          for await (const event of client.event.subscribe({ signal: controller.signal })) {
+            events.push(event);
+          }
+        } catch {
+          return;
+        }
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      docker([
+        "exec",
+        resolved.containerName,
+        "sh",
+        "-c",
+        `mkdir -p /home/foundry/.claude && printf '%s\\n' '${claudeMarker}' > /home/foundry/.claude/CLAUDE.md`,
+      ]);
+      const session = await client.session.create({ location: { directory: "/workspace" } });
+      const positiveControl = await unixFetch(
+        `http://unix/api/experimental/session/${session.id}/instructions/entries/positive-control`,
+        {
+          method: "PUT",
+          headers: { ...container.headers, "content-type": "application/json" },
+          body: JSON.stringify({ value: positiveMarker }),
+        },
+      );
+      expect(positiveControl.status).toBe(204);
+      await client.session.switchAgent({ sessionID: session.id, agent: "integration" });
+      await client.session.switchModel({
+        sessionID: session.id,
+        model: { providerID: primaryModel.providerID, id: primaryModel.modelID },
+      });
+      const promptResult = await client.session.prompt({
+        sessionID: session.id,
+        text: "Run the integration probe.",
+      });
+      expect(JSON.stringify(promptResult)).toContain("Run the integration probe.");
+
+      await pollUntil("session tool events", 25_000, 250, () => {
+        const finalSeen = events.some(
+          (event) =>
+            event.type === "session.text.delta" &&
+            event.data?.sessionID === session.id &&
+            event.data?.delta === finalStubText,
+        );
+        const pathEscapeFailed = events.some(
+          (event) =>
+            event.type === "session.tool.failed" &&
+            event.data?.sessionID === session.id &&
+            JSON.stringify(event.data ?? {}).toLowerCase().includes("/etc/passwd"),
+        );
+        return finalSeen && pathEscapeFailed ? true : undefined;
+      });
+      eventController?.abort();
+      await eventSubscription;
+
+      const startedTools = events
+        .filter(
+          (event) =>
+            event.type === "session.tool.input.started" &&
+            event.data?.sessionID === session.id,
+        )
+        .map((event) => event.data?.name);
+      expect(startedTools).toEqual(expect.arrayContaining(["write", "read"]));
+      const failures = events.filter(
+        (event) =>
+          event.type === "session.tool.failed" && event.data?.sessionID === session.id,
+      );
+      expect(JSON.stringify(failures).toLowerCase()).toContain("/etc/passwd");
+      const finalText = events
+        .filter(
+          (event) =>
+            event.type === "session.text.delta" && event.data?.sessionID === session.id,
+        )
+        .map((event) => (typeof event.data?.delta === "string" ? event.data.delta : ""))
+        .join("");
+      expect(finalText).toContain(finalStubText);
+      expect(readFileSync(join(workspace, "model-write.txt"), "utf8")).toBe(
+        "written-by-stub\n",
+      );
+
+      const tables = await pollUntil("instruction state", 20_000, 250, () => {
+        const current = instructionTables(resolved.containerName);
+        return current.instruction_state.some((row) => row.session_id === session.id)
+          ? current
+          : undefined;
+      });
+      expect(JSON.stringify(tables.instruction_entry)).toContain(positiveMarker);
+      const positiveBlob = tables.instruction_blob.find((row) =>
+        JSON.stringify(row.value).includes(positiveMarker),
+      );
+      expect(positiveBlob).toBeDefined();
+      const state = tables.instruction_state.find((row) => row.session_id === session.id);
+      expect(state).toBeDefined();
+      const rawValues = state?.current_values;
+      const currentValues =
+        typeof rawValues === "string"
+          ? (JSON.parse(rawValues) as Record<string, unknown>)
+          : ((rawValues ?? {}) as Record<string, unknown>);
+      expect(currentValues["api/positive-control"]).toBe(positiveBlob?.hash);
+      const storedInstructions = JSON.stringify(tables);
+      expect(storedInstructions).not.toContain(agentsMarker);
+      expect(storedInstructions).not.toContain(claudeMarker);
+      expect(existsSync(join(workspace, pluginMarker))).toBe(false);
+      expect(existsSync(join(workspace, "AGENTS.md"))).toBe(true);
+      expect(existsSync(join(workspace, ".opencode/plugin/hostile.js"))).toBe(true);
+
+      const proxyScript = [
+        `const token = ${JSON.stringify(resolved.proxyToken)};`,
+        'const base = "http://127.0.0.1:4097";',
+        'const authorized = await fetch(base + "/openai/models", { headers: { authorization: "Bearer " + token } });',
+        "const body = await authorized.text();",
+        'const unauthorized = await fetch(base + "/openai/models");',
+        "console.log(JSON.stringify({ status: authorized.status, body, unauthorized: unauthorized.status }));",
+      ].join("\n");
+      const proxyResult = parseLastLine<{
+        status: number;
+        body: string;
+        unauthorized: number;
+      }>(runNodeInContainer(resolved.containerName, proxyScript));
+      expect(proxyResult.status).toBe(200);
+      expect(proxyResult.body).toContain("gpt-4o");
+      expect(proxyResult.unauthorized).toBe(401);
+
+      await pollUntil("stub provider request", 10_000, 250, () => {
+        const logs = docker(["logs", stubName]);
+        return logs.includes(`Bearer ${providerKey}`) ? true : undefined;
+      });
+      const stubLogs = docker(["logs", stubName]);
+      expect(stubLogs).toContain(`Bearer ${providerKey}`);
+      expect(stubLogs).not.toContain(resolved.proxyToken);
+
+      const interfaces = docker([
+        "exec",
+        resolved.containerName,
+        "sh",
+        "-c",
+        "ls /sys/class/net",
+      ])
+        .trim()
+        .split("\n")
+        .filter((line) => line.trim() !== "");
+      expect(interfaces).toEqual(["lo"]);
+      const routes = docker([
+        "exec",
+        resolved.containerName,
+        "sh",
+        "-c",
+        "cat /proc/net/route",
+      ])
+        .trim()
+        .split("\n")
+        .slice(1)
+        .filter((line) => line.trim() !== "");
+      expect(routes).toEqual([]);
+
+      gatewayProbe = await startGatewayProbe();
+      const gateway = networkGateway(resolved.networkName);
+      const bridgeGateway = networkGateway("bridge");
+      const networkScript = [
+        'import { lookup } from "node:dns/promises";',
+        'import { connect } from "node:net";',
+        "const probe = (host, port) => new Promise((resolve) => {",
+        "  let socket;",
+        "  try {",
+        "    socket = connect({ host, port, timeout: 1500 });",
+        "  } catch {",
+        '    resolve("blocked");',
+        "    return;",
+        "  }",
+        '  socket.once("connect", () => { socket.destroy(); resolve("reachable"); });',
+        '  socket.once("timeout", () => { socket.destroy(); resolve("blocked"); });',
+        '  socket.once("error", () => { socket.destroy(); resolve("blocked"); });',
+        "});",
+        "const bounded = (promise) => Promise.race([",
+        "  promise,",
+        '  new Promise((resolve) => setTimeout(() => resolve("blocked"), 3000)),',
+        "]);",
+        'const dns = await bounded(lookup("example.com").then(() => "resolved").catch(() => "blocked"));',
+        'const internal = await bounded(lookup("host.docker.internal").then(() => "resolved").catch(() => "blocked"));',
+        `const gateway = await probe(${JSON.stringify(gateway)}, ${gatewayProbe.port});`,
+        `const bridge = await probe(${JSON.stringify(bridgeGateway)}, ${gatewayProbe.port});`,
+        "console.log(JSON.stringify({ dns, internal, gateway, bridge }));",
+      ].join("\n");
+      const networkResult = parseLastLine<{
+        dns: string;
+        internal: string;
+        gateway: string;
+        bridge: string;
+      }>(runNodeInContainer(resolved.containerName, networkScript));
+      expect(networkResult.dns).toBe("blocked");
+      expect(networkResult.internal).toBe("blocked");
+      expect(networkResult.gateway).toBe("blocked");
+      expect(networkResult.bridge).toBe("blocked");
+      expect(gatewayProbe.hits()).toBe(0);
+
+      const publicScript = [
+        "try {",
+        '  await fetch("https://example.com/", { signal: AbortSignal.timeout(4000) });',
+        '  console.log("reachable");',
+        "} catch {",
+        '  console.log("blocked");',
+        "}",
+      ].join("\n");
+      expect(runNodeInContainer(resolved.containerName, publicScript).trim()).toBe("blocked");
+
+      const rgPath = docker([
+        "exec",
+        resolved.containerName,
+        "sh",
+        "-c",
+        "command -v rg",
+      ]).trim();
+      expect(rgPath).toMatch(/\/rg$/);
+
+      const guard = guardProbe(resolved.containerName);
+      expect(guard.allowed.write).toBe("/workspace/guard-write.txt");
+      expect(guard.allowed.read).toBe("/workspace/guard-read.txt");
+      expect(guard.denied.patch).toContain("tool is denied: patch");
+      for (const result of Object.values(guard.denied)) {
+        expect(result).toMatch(/^denied:/);
+      }
+      expect(guard.gitEnv.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+      expect(guard.gitEnv.GIT_CONFIG_SYSTEM).toBe("/dev/null");
+      expect(guard.gitEnv.GIT_CONFIG_KEY_1).toBe("core.hooksPath");
+      expect(guard.gitEnv.GIT_CONFIG_VALUE_1).toBe("/dev/null");
+      expect(guard.gitEnv.GIT_CONFIG_KEY_2).toBe("core.fsmonitor");
+      expect(guard.gitEnv.GIT_CONFIG_VALUE_2).toBe("false");
+
+      const gitEnvArgs = gitExecArgs(guard.gitEnv);
+      expect(
+        docker([
+          "exec",
+          ...gitEnvArgs,
+          resolved.containerName,
+          "git",
+          "-C",
+          "/workspace",
+          "config",
+          "--get",
+          "core.fsmonitor",
+        ]).trim(),
+      ).toBe("false");
+      expect(
+        docker([
+          "exec",
+          ...gitEnvArgs,
+          resolved.containerName,
+          "git",
+          "-C",
+          "/workspace",
+          "config",
+          "--get",
+          "core.hooksPath",
+        ]).trim(),
+      ).toBe("/dev/null");
+      docker([
+        "exec",
+        ...gitEnvArgs,
+        resolved.containerName,
+        "git",
+        "-C",
+        "/workspace",
+        "status",
+        "--porcelain",
+      ]);
+
+      docker([
+        "exec",
+        resolved.containerName,
+        "sh",
+        "-c",
+        "printf 'persisted-from-container' > /workspace/exec-persist.txt",
+      ]);
+      expect(readFileSync(join(workspace, "exec-persist.txt"), "utf8")).toBe(
+        "persisted-from-container",
+      );
+
+      const agentInspect = inspectContainer(resolved.containerName);
+      const proxyInspect = inspectContainer(resolved.proxyName);
+      const agentSurface = JSON.stringify({
+        env: agentInspect.Config.Env,
+        cmd: agentInspect.Config.Cmd,
+        entrypoint: agentInspect.Config.Entrypoint,
+        path: agentInspect.Path,
+        args: agentInspect.Args,
+      });
+      expect(agentSurface).not.toContain(providerKey);
+      expect(agentInspect.Config.Env ?? []).not.toContain(`OPENAI_API_KEY=${providerKey}`);
+      expect(agentInspect.HostConfig.NetworkMode).toBe("none");
+      expect(proxyInspect.HostConfig.NetworkMode).toBe(resolved.networkName);
+      expect(agentInspect.HostConfig.PortBindings ?? {}).toEqual({});
+      expect(proxyInspect.HostConfig.PortBindings ?? {}).toEqual({});
+
+      const mounts = agentInspect.HostConfig.Mounts ?? [];
+      const ipcDir = container.ipcDir;
+      const expectedMounts: ExpectedMount[] = [
+        { source: resolved.workspace, target: "/workspace" },
+        { source: join(ipcDir, "sockets"), target: "/run/foundry" },
+        {
+          source: join(ipcDir, "opencode.json"),
+          target: "/opt/foundry/config/opencode.json",
+        },
+        { source: join(ipcDir, "curated"), target: "/opt/foundry/config/curated" },
+        {
+          source: join(ipcDir, "server-password"),
+          target: "/opt/foundry/secrets/server-password",
+        },
+        { source: join(ipcDir, "manifest.json"), target: "/opt/foundry/manifest.json" },
+      ];
+      expect(new Set(mounts.map((mount) => `${mount.Source}\0${mount.Target}`))).toEqual(
+        new Set(expectedMounts.map((mount) => `${mount.source}\0${mount.target}`)),
+      );
+      expect(mountViolations(mounts, expectedMounts, ipcDir)).toEqual([]);
+      const ancestorMount: ContainerMount = {
+        Type: "bind",
+        Source: tmpdir(),
+        Target: "/synthetic-ancestor",
+      };
+      expect(
+        mountViolations([...mounts, ancestorMount], expectedMounts, ipcDir),
+      ).toContain(`ancestor of IPC root: ${tmpdir()}`);
+      const rootMount: ContainerMount = {
+        Type: "bind",
+        Source: ipcDir,
+        Target: "/synthetic-ipc-root",
+      };
+      expect(
+        mountViolations([...mounts, rootMount], expectedMounts, ipcDir),
+      ).toContain(`IPC root: ${ipcDir}`);
+      const secretMount: ContainerMount = {
+        Type: "bind",
+        Source: join(ipcDir, "proxy.env"),
+        Target: "/synthetic-secret",
+      };
+      expect(
+        mountViolations([...mounts, secretMount], expectedMounts, ipcDir),
+      ).toContain(`unexpected mount: ${join(ipcDir, "proxy.env")} -> /synthetic-secret`);
+      expect(() =>
+        docker(["exec", resolved.containerName, "cat", "/run/foundry/proxy.env"]),
+      ).toThrow();
+      const keySearch = docker([
+        "exec",
+        resolved.containerName,
+        "sh",
+        "-c",
+        `rg -l --hidden '${providerKey}' /run/foundry /opt/foundry --glob '!node_modules/**' 2>/dev/null; code=$?; if [ "$code" -eq 1 ]; then exit 0; fi; exit "$code"`,
+      ]);
+      expect(keySearch.trim()).toBe("");
+
+      docker(["rm", "-f", stubName]);
+      await container.close();
+      expect(existsSync(container.ipcDir)).toBe(false);
+      expect(labelled("ps", instance)).toEqual([]);
+      expect(labelled("network ls", instance)).toEqual([]);
+    } finally {
+      eventController?.abort();
+      await eventSubscription?.catch(() => undefined);
+      bestEffortDocker(["rm", "-f", stubName]);
+      try {
+        await gatewayProbe?.close();
+      } catch {
+        rmSync(workspace, { recursive: true, force: true });
+      }
+      try {
+        await container?.close();
+      } catch {
+        rmSync(workspace, { recursive: true, force: true });
+      }
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 600_000);
+});
