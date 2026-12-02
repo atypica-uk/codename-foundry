@@ -21,6 +21,7 @@ interface Upstream {
   socketPath: string;
   requests: CapturedRequest[];
   aborted: string[];
+  closed: string[];
   respond: (
     handler: (
       request: CapturedRequest,
@@ -47,6 +48,7 @@ let upstream: Upstream | undefined;
 function startUpstream(socketPath: string): Promise<Upstream> {
   const requests: CapturedRequest[] = [];
   const aborted: string[] = [];
+  const closed: string[] = [];
   let handler: (
     request: CapturedRequest,
     write: (chunk: string) => void,
@@ -57,6 +59,7 @@ function startUpstream(socketPath: string): Promise<Upstream> {
   const server = createHttpServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("aborted", () => aborted.push(request.url ?? ""));
+    response.on("close", () => closed.push(request.url ?? ""));
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       const captured: CapturedRequest = {
@@ -79,6 +82,7 @@ function startUpstream(socketPath: string): Promise<Upstream> {
         socketPath,
         requests,
         aborted,
+        closed,
         respond: (next) => {
           handler = next;
         },
@@ -529,5 +533,34 @@ describe("proxy bodies, upstream errors and startup validation", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     expect(upstream!.aborted).toContain("/chat/completions");
+  });
+
+  it("destroys the upstream when the client closes after a complete request", async () => {
+    const current = await setup();
+    upstream!.respond(() => undefined);
+    const request = httpRequest({
+      socketPath: current.socketPath,
+      path: "/openai/chat/completions",
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+    });
+    request.on("error", () => undefined);
+    request.end(JSON.stringify({ complete: true }));
+
+    const deadline = Date.now() + 1_000;
+    while (upstream!.requests.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(upstream!.requests).toHaveLength(1);
+    request.destroy();
+
+    const closeDeadline = Date.now() + 1_000;
+    while (upstream!.closed.length === 0 && Date.now() < closeDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(upstream!.closed).toContain("/chat/completions");
   });
 });

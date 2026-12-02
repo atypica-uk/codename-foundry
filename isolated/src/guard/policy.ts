@@ -381,6 +381,20 @@ function deniesRm(args: string[], context: ShellDenyContext): boolean {
     if (path.dirname(resolved) === workspaceRoot) return true;
     if (resolved === sessionDir) return true;
     if (path.isAbsolute(target) && !isWithin(workspaceRoot, resolved)) return true;
+
+    const glob = /(^|\/)\*(\/|$)/.test(target) || target.endsWith("/**");
+    if (glob) {
+      const base = path.dirname(resolved);
+      if (
+        base === workspaceRoot ||
+        isWithin(sessionDir, base) ||
+        path.dirname(base) === workspaceRoot
+      ) {
+        return true;
+      }
+    }
+    const dot = target === "." || target === "./" || target === "./.";
+    if (dot && (resolved === workspaceRoot || isWithin(sessionDir, resolved))) return true;
     return false;
   });
 }

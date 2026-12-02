@@ -157,14 +157,34 @@ describe("host handshake", () => {
     await closed(socket);
   });
 
-  it("rejects a wrong password on the host side", async () => {
+  it("rejects a wrong password on the host side and closes the socket", async () => {
     await startRelays();
     const socket = await connect(serverSocket);
 
     await expect(
       performClientHandshake(socket, "wrong-password", "challenge-123", { timeoutMs: 500 }),
     ).resolves.toBe(false);
-    socket.destroy();
+    expect(socket.destroyed).toBe(true);
+  });
+
+  it("closes the socket when the proof never arrives", async () => {
+    const connections = new Set<import("node:net").Socket>();
+    const silent = createNetServer((socket) => {
+      connections.add(socket);
+      socket.on("close", () => connections.delete(socket));
+    });
+    const socketPath = join(root, "silent.sock");
+    await new Promise<void>((resolve) => silent.listen(socketPath, () => resolve()));
+    try {
+      const socket = await connect(socketPath);
+      await expect(
+        performClientHandshake(socket, PASSWORD, "challenge-timeout", { timeoutMs: 30 }),
+      ).resolves.toBe(false);
+      expect(socket.destroyed).toBe(true);
+    } finally {
+      for (const connection of connections) connection.destroy();
+      await closeServer(silent);
+    }
   });
 
   it("closes when no handshake arrives", async () => {
@@ -240,6 +260,32 @@ describe("host handshake", () => {
       second.write(`${"x".repeat(2_000)}\n`);
       await closed(second);
       expect(oversized).toBe("denied");
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it("rejects an overlong line even when it ends with a newline", async () => {
+    const server = createNetServer((socket) => {
+      void performServerHandshake(socket, PASSWORD, {
+        timeoutMs: 200,
+        maxBytes: 8,
+      }).then((ok) => {
+        socket.end(ok ? "ok" : "denied");
+      });
+    });
+    const socketPath = join(root, "bounded.sock");
+    await new Promise<void>((resolve) => server.listen(socketPath, () => resolve()));
+
+    try {
+      const socket = await connect(socketPath);
+      let reply = "";
+      socket.on("data", (chunk) => {
+        reply += chunk.toString();
+      });
+      socket.write("FOUNDRY/1 challenge\n");
+      await closed(socket);
+      expect(reply).toBe("denied");
     } finally {
       await closeServer(server);
     }

@@ -80,8 +80,10 @@ export type ContainerRunner = (
 export interface IsolatedContainer {
   baseURL: string;
   headers: Record<string, string>;
+  serverPassword: string;
   ipcDir: string;
   socketPath: string;
+  networkName: string;
   waitReady(client: ReadinessClient): Promise<void>;
   close(): Promise<void>;
 }
@@ -806,8 +808,10 @@ export async function startContainerSet(
       headers: {
         Authorization: `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
       },
+      serverPassword: resolved.serverPassword,
       ipcDir,
       socketPath: path.join(socketsDir, SERVER_SOCKET_NAME),
+      networkName: resolved.networkName,
       waitReady,
       close,
     };
@@ -859,8 +863,10 @@ export function createExecutor(
       return {
         baseURL: current.baseURL,
         headers: current.headers,
+        serverPassword: current.serverPassword,
         ipcDir: current.ipcDir,
         socketPath: current.socketPath,
+        networkName: current.networkName,
         waitReady: async (client) => {
           try {
             await current.waitReady(client);

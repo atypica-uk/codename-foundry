@@ -384,6 +384,8 @@ describe("startContainerSet", () => {
     expect(runner.count((args) => args[0] === "port")).toBe(0);
     expect(container.baseURL).toBe("http://unix");
     expect(container.socketPath).toBe(path.join(socketsDir, "server.sock"));
+    expect(container.serverPassword).toBe(resolved.serverPassword);
+    expect(container.networkName).toBe(resolved.networkName);
     expect(container.headers).toEqual({
       Authorization: `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
     });
@@ -1182,6 +1184,11 @@ describe("createExecutor", () => {
     expect(first.baseURL).toBe(second.baseURL);
     expect(first.baseURL).toBe("http://unix");
     expect(first.socketPath).toBe(second.socketPath);
+    expect(first.serverPassword).toBe(resolved.serverPassword);
+    expect(first.networkName).toBe(resolved.networkName);
+    expect(first.headers.Authorization).toBe(
+      `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
+    );
     expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(1);
     expect(runner.count((args) => args[0] === "run")).toBe(2);
     expect(runner.count((args) => args[0] === "port")).toBe(0);

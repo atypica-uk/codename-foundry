@@ -54,6 +54,7 @@ function readLine(buffer: Buffer, maxBytes: number): ReadLineResult | undefined 
     if (buffer.length > maxBytes) throw new Error("handshake line is too long");
     return undefined;
   }
+  if (marker > maxBytes) throw new Error("handshake line is too long");
   const line = buffer
     .subarray(0, marker)
     .toString("utf8")
@@ -157,6 +158,7 @@ export function performClientHandshake(
       if (settled) return;
       settled = true;
       cleanup();
+      if (!ok) socket.destroy();
       resolve(ok);
     };
 

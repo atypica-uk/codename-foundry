@@ -461,6 +461,9 @@ export function handleProxyRequest(
   request.on("close", () => {
     if (!request.complete) upstreamRequest.destroy();
   });
+  response.on("close", () => {
+    if (!response.writableEnded) upstreamRequest.destroy();
+  });
   request.pipe(upstreamRequest);
 }
 

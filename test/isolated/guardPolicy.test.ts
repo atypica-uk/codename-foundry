@@ -206,6 +206,11 @@ describe("isShellDenied", () => {
   it("denies recursive deletes of the workspace root, its children and the session root", () => {
     const context = { cwd: session, sessionDir: session, workspaceRoot: root };
     const workspaceContext = { cwd: root, sessionDir: session, workspaceRoot: root };
+    const nestedContext = {
+      cwd: join(session, "sub"),
+      sessionDir: session,
+      workspaceRoot: root,
+    };
 
     for (const command of [
       `rm -rf ${root}`,
@@ -216,11 +221,16 @@ describe("isShellDenied", () => {
       "rm -rf .",
       "rm -rf ./",
       `rm -rf ${session}`,
+      "rm -rf *",
+      `rm -rf ${session}/*`,
+      `rm -rf ${session}/**`,
     ]) {
       expect(isShellDenied(command, 0, context), command).toBe(true);
     }
     expect(isShellDenied("rm -rf *", 0, workspaceContext)).toBe(true);
     expect(isShellDenied("rm -rf .", 0, workspaceContext)).toBe(true);
+    expect(isShellDenied("rm -rf *", 0, nestedContext)).toBe(true);
+    expect(isShellDenied("rm -rf .", 0, nestedContext)).toBe(true);
 
     expect(isShellDenied("rm -rf dist", 0, context)).toBe(false);
     expect(isShellDenied(`rm -rf ${join(session, "dist")}`, 0, context)).toBe(false);
