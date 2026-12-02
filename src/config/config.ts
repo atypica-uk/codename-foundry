@@ -3,10 +3,23 @@ import type { ModelPolicy } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
 import type { RetryConfig } from "../runtime/resilience";
 
-/** How the foundation connects to OpenCode: an embedded in-process host, or a client to an external server. */
+/** Options for the credential-free container runtime; the agent has no network and uses an executor-owned Unix-socket IPC directory. */
+export interface IsolatedRuntimeOptions {
+  mode: "isolated";
+  image?: string;
+  containerCommand?: string;
+  workspace?: string;
+  proxy?: {
+    providerBaseURLs?: Record<string, string>;
+    credentials?: Record<string, string>;
+  };
+}
+
+/** How the foundation connects to OpenCode: an embedded in-process host, a client to an external server, or an isolated container. */
 export type RuntimeOptions =
   | { mode: "embedded" }
-  | { mode: "client"; baseURL: string; headers?: Record<string, string> };
+  | { mode: "client"; baseURL: string; headers?: Record<string, string> }
+  | IsolatedRuntimeOptions;
 
 /** Agents as inline descriptors or a directory of markdown agents. */
 export type AgentsConfig = AgentDescriptor[] | string;

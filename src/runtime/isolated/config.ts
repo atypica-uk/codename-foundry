@@ -1,0 +1,424 @@
+import { randomBytes } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import path from "node:path";
+import type { IsolatedRuntimeOptions } from "../../config/config";
+import type { AgentDescriptor } from "../../descriptors/agent";
+import type { ModelPolicy } from "../../descriptors/model";
+import type { ToolDescriptor } from "../../descriptors/tool";
+import { FoundryError } from "../errors";
+
+export type { IsolatedRuntimeOptions };
+
+/** The default locally built image; the executor never pulls an unpublished tag. */
+export const DEFAULT_ISOLATED_IMAGE = "foundry/isolated:dev";
+
+/** The default container command. */
+export const DEFAULT_CONTAINER_COMMAND = "docker";
+
+/** How the proxy attaches credentials to an upstream provider request. */
+export type ProviderAuth =
+  | { type: "bearer" }
+  | { type: "header"; header: string; headers?: Record<string, string> }
+  | { type: "query"; parameter: string }
+  | { type: "none" };
+
+/** One provider's upstream URL, credential source, auth scheme and allowed model paths. */
+export interface ProviderRegistryEntry {
+  baseURL: string;
+  envVar: string;
+  auth: ProviderAuth;
+  modelPaths: string[];
+}
+
+/** The upstream providers the proxy can reach without an explicit override. */
+export const PROVIDER_REGISTRY: Record<string, ProviderRegistryEntry> = Object.assign(
+  Object.create(null) as Record<string, ProviderRegistryEntry>,
+  {
+    openai: {
+      baseURL: "https://api.openai.com/v1",
+      envVar: "OPENAI_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/responses", "/models"],
+    },
+    anthropic: {
+      baseURL: "https://api.anthropic.com/v1",
+      envVar: "ANTHROPIC_API_KEY",
+      auth: {
+        type: "header",
+        header: "x-api-key",
+        headers: { "anthropic-version": "2023-06-01" },
+      },
+      modelPaths: ["/messages", "/models"],
+    },
+    openrouter: {
+      baseURL: "https://openrouter.ai/api/v1",
+      envVar: "OPENROUTER_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/models"],
+    },
+    google: {
+      baseURL: "https://generativelanguage.googleapis.com/v1beta",
+      envVar: "GOOGLE_GENERATIVE_AI_API_KEY",
+      auth: { type: "query", parameter: "key" },
+      modelPaths: ["/models/*:generateContent", "/models"],
+    },
+    mistral: {
+      baseURL: "https://api.mistral.ai/v1",
+      envVar: "MISTRAL_API_KEY",
+      auth: { type: "bearer" },
+      modelPaths: ["/chat/completions", "/models"],
+    },
+  } satisfies Record<string, ProviderRegistryEntry>,
+);
+
+/** A resolved provider route used by the proxy. */
+export interface ResolvedProviderRoute {
+  baseURL: string;
+  auth: ProviderAuth;
+  modelPaths: string[];
+}
+
+/** The fully resolved isolated runtime configuration, with per-instance secrets and names. */
+export interface ResolvedIsolatedConfig {
+  image: string;
+  command: string;
+  workspace: string;
+  serverPassword: string;
+  proxyToken: string;
+  routes: Record<string, ResolvedProviderRoute>;
+  credentials: Record<string, string>;
+  containerName: string;
+  proxyName: string;
+  networkName: string;
+}
+
+function invalid(message: string, cause?: unknown): never {
+  throw new FoundryError({
+    code: "INVALID_DESCRIPTOR",
+    message,
+    ...(cause === undefined ? {} : { cause }),
+  });
+}
+
+function unavailable(message: string): never {
+  throw new FoundryError({
+    code: "MODEL_UNAVAILABLE",
+    message,
+    kind: "model_unavailable",
+  });
+}
+
+function isOAuthShaped(value: string): boolean {
+  const trimmed = value.trim();
+  if (/^oauth2?:/i.test(trimmed)) return true;
+  if (!trimmed.startsWith("{")) return false;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const record = parsed as Record<string, unknown>;
+    return ["access_token", "refresh_token", "token_type", "client_id", "oauth"].some(
+      (key) => key in record,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function assertCredential(providerID: string, value: unknown): string {
+  if (typeof value !== "string" || value.trim() === "") {
+    invalid(`Provider "${providerID}" credential must be a non-empty API key`);
+  }
+  if (isOAuthShaped(value)) {
+    invalid(
+      `Provider "${providerID}" uses an OAuth or external credential; isolated mode supports API keys only`,
+    );
+  }
+  return value;
+}
+
+function assertBaseURL(providerID: string, value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch (error) {
+    invalid(`Provider "${providerID}" base URL is not a valid URL`, error);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    invalid(`Provider "${providerID}" base URL must use http or https`);
+  }
+  if (url.username !== "" || url.password !== "") {
+    invalid(
+      `Provider "${providerID}" base URL contains embedded credentials; use proxy.credentials`,
+    );
+  }
+  if (url.search !== "" || url.hash !== "") {
+    invalid(`Provider "${providerID}" base URL must not contain a query or fragment`);
+  }
+  return value;
+}
+
+function systemHome(): string | undefined {
+  try {
+    const home = userInfo().homedir;
+    if (home) return home;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function resolveHome(): string | undefined {
+  const configured = process.env.HOME?.trim();
+  let home: string | undefined;
+  if (configured === undefined || configured === "") {
+    home = systemHome();
+    if (home === undefined) {
+      try {
+        home = homedir();
+      } catch {
+        home = undefined;
+      }
+    }
+  } else {
+    home = configured;
+  }
+  if (!home) return undefined;
+  try {
+    return realpathSync(home);
+  } catch {
+    return path.resolve(home);
+  }
+}
+
+function resolveWorkspace(candidate: string): string {
+  if (!path.isAbsolute(candidate)) {
+    invalid(`Workspace must be an absolute path: ${candidate}`);
+  }
+  const resolved = path.resolve(candidate);
+  let stats;
+  try {
+    stats = lstatSync(resolved);
+  } catch (error) {
+    invalid(`Workspace does not exist: ${candidate}`, error);
+  }
+  if (stats.isSymbolicLink()) {
+    invalid(`Workspace must not be a symlink: ${candidate}`);
+  }
+  if (!stats.isDirectory()) {
+    invalid(`Workspace is not a directory: ${candidate}`);
+  }
+
+  let canonical: string;
+  try {
+    canonical = realpathSync(resolved);
+  } catch (error) {
+    invalid(`Workspace is not accessible: ${candidate}`, error);
+  }
+  if (canonical === path.parse(canonical).root) {
+    invalid("Workspace must not be the filesystem root");
+  }
+
+  const home = resolveHome();
+  if (home !== undefined) {
+    if (canonical === home) invalid("Workspace must not be the home directory");
+    if (home.startsWith(`${canonical}${path.sep}`)) {
+      invalid("Workspace must not be an ancestor of the home directory");
+    }
+  }
+
+  return canonical;
+}
+
+function credentialFor(
+  providerID: string,
+  explicit: Record<string, string>,
+  envVar: string | undefined,
+): string {
+  if (Object.hasOwn(explicit, providerID)) {
+    return assertCredential(providerID, explicit[providerID]);
+  }
+  const fromEnv = envVar === undefined ? undefined : process.env[envVar];
+  if (typeof fromEnv !== "string" || fromEnv.trim() === "") {
+    unavailable(`No API key configured for provider "${providerID}"`);
+  }
+  return assertCredential(providerID, fromEnv);
+}
+
+function collectModels(
+  policy: ModelPolicy,
+  agents: readonly AgentDescriptor[],
+): Record<string, string[]> {
+  const models: Record<string, string[]> = Object.create(null);
+  const add = (providerID: string, modelID: string) => {
+    const list = models[providerID] ?? [];
+    if (!list.includes(modelID)) list.push(modelID);
+    models[providerID] = list;
+  };
+  for (const tier of Object.values(policy.tiers)) {
+    for (const model of Array.isArray(tier) ? tier : [tier]) add(model.providerID, model.modelID);
+  }
+  for (const agent of agents) {
+    if (agent.model && "providerID" in agent.model) add(agent.model.providerID, agent.model.modelID);
+  }
+  return models;
+}
+
+function assertOptionsShape(options: IsolatedRuntimeOptions): void {
+  const record = options as unknown as Record<string, unknown>;
+  if (Object.hasOwn(record, "network")) {
+    invalid("Isolated mode always uses a no-network agent and an executor-owned IPC directory");
+  }
+  if (Object.hasOwn(record, "token")) {
+    invalid("Isolated mode generates its own server password and proxy token");
+  }
+  const proxy = record.proxy as Record<string, unknown> | undefined;
+  if (proxy && typeof proxy === "object") {
+    if (Object.hasOwn(proxy, "network")) {
+      invalid("Isolated mode always uses a no-network agent and an executor-owned IPC directory");
+    }
+    if (Object.hasOwn(proxy, "token")) {
+      invalid("Isolated mode generates its own proxy token");
+    }
+  }
+}
+
+function assertStringOption(name: string, value: unknown, fallback: string): string {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string" || value.trim() === "") {
+    invalid(`Isolated runtime option "${name}" must be a non-empty string`);
+  }
+  return value;
+}
+
+function overrideURL(overrides: Record<string, unknown>, providerID: string): string | undefined {
+  if (!Object.hasOwn(overrides, providerID)) return undefined;
+  const value = overrides[providerID];
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * Resolves and validates isolated runtime options against the model policy and agents.
+ *
+ * Rejects custom tools, agents whose only mutation tool is `patch`, OAuth-shaped
+ * credentials, caller-supplied network or token fields, and unusable
+ * workspaces. Missing provider keys and routes fail as `MODEL_UNAVAILABLE`.
+ */
+export function resolveIsolatedConfig(
+  options: IsolatedRuntimeOptions,
+  policy: ModelPolicy,
+  agents: readonly AgentDescriptor[],
+  tools: readonly ToolDescriptor[] = [],
+): ResolvedIsolatedConfig {
+  assertOptionsShape(options);
+
+  if (tools.length > 0) {
+    invalid("Custom tools are not supported in isolated mode");
+  }
+  for (const agent of agents) {
+    const requested = agent.tools;
+    if (requested?.includes("*")) {
+      invalid(`Agent "${agent.id}" requests a wildcard tool allowlist, which is denied`);
+    }
+    if (
+      requested?.includes("patch") &&
+      !requested.includes("write") &&
+      !requested.includes("edit")
+    ) {
+      invalid(
+        `Agent "${agent.id}" requests patch without write or edit; patch is denied in isolated mode`,
+      );
+    }
+  }
+
+  const workspace = resolveWorkspace(
+    assertStringOption("workspace", options.workspace, process.cwd()),
+  );
+  const image = assertStringOption("image", options.image, DEFAULT_ISOLATED_IMAGE);
+  const command = assertStringOption(
+    "containerCommand",
+    options.containerCommand,
+    DEFAULT_CONTAINER_COMMAND,
+  );
+
+  const explicitCredentials = (options.proxy?.credentials ?? {}) as Record<string, unknown>;
+  for (const [providerID, value] of Object.entries(explicitCredentials)) {
+    assertCredential(providerID, value);
+  }
+
+  const overrides = (options.proxy?.providerBaseURLs ?? {}) as Record<string, unknown>;
+  for (const [providerID, value] of Object.entries(overrides)) {
+    if (typeof value !== "string" || value.trim() === "") {
+      invalid(`Provider "${providerID}" base URL must be a non-empty string`);
+    }
+    assertBaseURL(providerID, value);
+  }
+
+  const credentials: Record<string, string> = Object.create(null);
+  const routes: Record<string, ResolvedProviderRoute> = Object.create(null);
+  const models = collectModels(policy, agents);
+
+  for (const providerID of Object.keys(models)) {
+    const registry = Object.hasOwn(PROVIDER_REGISTRY, providerID)
+      ? PROVIDER_REGISTRY[providerID]
+      : undefined;
+    const override = overrideURL(overrides, providerID);
+
+    if (registry) {
+      const baseURL = override === undefined ? registry.baseURL : assertBaseURL(providerID, override);
+      const key = credentialFor(providerID, explicitCredentials as Record<string, string>, registry.envVar);
+      credentials[providerID] = key;
+      routes[providerID] = {
+        baseURL,
+        auth: registry.auth,
+        modelPaths: [...registry.modelPaths],
+      };
+      continue;
+    }
+
+    if (providerID === "ollama") {
+      if (override === undefined) {
+        unavailable('Provider "ollama" requires an explicit proxy.providerBaseURLs.ollama route');
+      }
+      routes[providerID] = {
+        baseURL: assertBaseURL(providerID, override),
+        auth: { type: "none" },
+        modelPaths: ["*"],
+      };
+      if (Object.hasOwn(explicitCredentials, providerID)) {
+        credentials[providerID] = assertCredential(
+          providerID,
+          explicitCredentials[providerID],
+        );
+      }
+      continue;
+    }
+
+    if (override === undefined) {
+      unavailable(
+        `Provider "${providerID}" is not in the registry and requires proxy.providerBaseURLs`,
+      );
+    }
+    const key = credentialFor(providerID, explicitCredentials as Record<string, string>, undefined);
+    credentials[providerID] = key;
+    routes[providerID] = {
+      baseURL: assertBaseURL(providerID, override),
+      auth: { type: "bearer" },
+      modelPaths: ["*"],
+    };
+  }
+
+  const instanceID = randomBytes(6).toString("hex");
+  return {
+    image,
+    command,
+    workspace,
+    serverPassword: randomBytes(32).toString("base64url"),
+    proxyToken: randomBytes(32).toString("base64url"),
+    routes,
+    credentials,
+    containerName: `foundry-${instanceID}-agent`,
+    proxyName: `foundry-${instanceID}-proxy`,
+    networkName: `foundry-${instanceID}`,
+  };
+}

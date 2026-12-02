@@ -26,6 +26,7 @@ export {
   defineConfig,
   type FoundryConfig,
   type RuntimeOptions,
+  type IsolatedRuntimeOptions,
   type AgentsConfig,
 } from "./config/config";
 

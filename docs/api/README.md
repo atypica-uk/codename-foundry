@@ -16,6 +16,7 @@
 - [Foundry](interfaces/Foundry.md)
 - [FoundryConfig](interfaces/FoundryConfig.md)
 - [FoundryErrorOptions](interfaces/FoundryErrorOptions.md)
+- [IsolatedRuntimeOptions](interfaces/IsolatedRuntimeOptions.md)
 - [LoopDescriptor](interfaces/LoopDescriptor.md)
 - [ParallelDescriptor](interfaces/ParallelDescriptor.md)
 - [RetryConfig](interfaces/RetryConfig.md)
