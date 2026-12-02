@@ -76,7 +76,7 @@ const foundry = await createFoundry({
     proxy: {
       credentials: { anthropic: process.env.ANTHROPIC_API_KEY! },
       // Ollama and unlisted providers need a reachable route:
-      // providerBaseURLs: { ollama: "http://host.docker.internal:11434" },
+      // providerBaseURLs: { ollama: "http://host.docker.internal:11434" }, // only if the host resolves it
     },
   },
 });
@@ -93,7 +93,8 @@ const foundry = await createFoundry({
   `foundry.close()`, and on `SIGINT`/`SIGTERM`. A hard kill (`SIGKILL`, crash or
   host reboot) can leave labelled containers, the network and the IPC directory
   behind; the runtime does not automatically reap them. Clean up leftovers by
-  their `foundry.instance` label with the container CLI.
+  their `foundry.instance` label with the container CLI, and delete any
+  `foundry-ipc-*` directory left by a SIGKILL (it contains `proxy.env`).
 - **Image.** Build the default image with `mise run isolated-image`, which builds
   `foundry/isolated:dev` from `isolated/`. The executor only inspects the local
   image; it never pulls. A missing image fails with `RUNTIME_BOOT_FAILED` and an
@@ -153,7 +154,9 @@ silently weakened:
 - **Caller-owned transport.** `network` and `token` runtime options are rejected;
   the executor always creates its own per-instance network, server password and
   proxy token.
-- Requested tools outside the safe set are denied in the guard manifest rather
+- Requested tools outside the safe set are denied at execution (the generated
+  OpenCode config does not grant a per-agent tool list; the guard enforces the
+  manifest allowlist in `tool.execute.before`), rather
   than loaded; unknown tools are denied at execution.
 
 ### Transport and containers
@@ -222,6 +225,8 @@ After both containers start, Foundry polls the authenticated agent until:
 
 The default deadline is 10 seconds. A failure tears the container set down and
 surfaces as `run.failed` with `RUNTIME_BOOT_FAILED` before `run.started`; no
+session or prompt starts. An unable-to-create IPC directory is an
+`INVALID_DESCRIPTOR` failure at the first run rather than a boot failure.
 session is created, and the next run may retry startup. Configuration errors are
 thrown directly by `createFoundry` (`INVALID_DESCRIPTOR` or
 `MODEL_UNAVAILABLE`), before any container work.
@@ -244,6 +249,8 @@ repository OpenCode configuration and instructions, and general egress. It does
   remain in the proxy.
 - **Proxy key scope.** While the run lives, the proxy can use the real provider
   key for any allowed model path under the configured base URL, including on
+  custom/unknown routes where the path allowlist is `*` (any path under that
+  base URL).
   behalf of a malicious agent. There are no per-call credentials or budgets.
 - **No budgets or usage records yet (roadmap H10)** and **no per-turn
   capabilities yet (roadmap H7b)**. An agent's tool allowlist is fixed for the

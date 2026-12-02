@@ -279,8 +279,10 @@ boundary. A `SIGKILL` can leave labelled containers, networks or IPC directories
 behind; the runtime does not remove them automatically.
 
 **Today:** operator trust and manual cleanup by the `foundry.instance` label are
-the mitigation. The IPC directory is mode `0700` and shared only within the same
-host user; only its `sockets/` subdirectory is mounted into the containers.
+the mitigation. The IPC root is a `foundry-ipc-*` directory at mode `0700` and
+shared only within the same host user; only its `sockets/` subdirectory is
+mounted into the containers. The agent also mounts the workspace, generated
+config, curated config and server-password file, but never the proxy env-file.
 
 ## 5. What Foundry does not protect against
 
@@ -351,7 +353,8 @@ Isolated mode:
 
 - Host files outside the workspace, and host environment and credentials not
   placed in the workspace.
-- Provider API keys: they live only in the proxy container; the agent gets a
+- Provider API keys: they live in the proxy's mode-0600 env-file and its
+  container environment; the agent gets a
   separate proxy token.
 - Repository OpenCode config, plugins, MCP servers and Claude instruction
   loading.
@@ -377,7 +380,9 @@ Isolated mode:
   trusted.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and
   the IPC directory (mode `0700`) can remain. The runtime does not reap them
-  automatically; remove them by the `foundry.instance` label.
+  automatically; remove containers/networks by the `foundry.instance` label and
+  delete any leftover `foundry-ipc-*` directory (it contains the proxy env-file
+  with provider keys) with the container CLI or `rm -rf`.
 - **Budgets and per-turn capabilities.** H10 and H7b remain open.
 
 ## 8. Reporting

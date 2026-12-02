@@ -54,7 +54,7 @@ credentials, or reach the network except through the proxy.
 ```
 host process
 ├─ Foundry runtime
-│  ├─ container lifecycle + orphan reaper (docker/podman CLI)
+│  ├─ container lifecycle (orphan reaper helper exists but is not invoked at startup)
 │  ├─ IPC dir (0700, outside the workspace): server.sock, proxy.sock
 │  └─ OpenCode client ──unix server.sock──► agent container
 │
@@ -105,7 +105,7 @@ type RuntimeOptions =
   | {
       mode: "isolated";
       image?: string;                 // default: foundry/isolated:dev (built locally)
-      containerCommand?: string;      // default: docker, then podman
+      containerCommand?: string;      // default: docker (Podman follow-up)
       workspace?: string;             // default: process.cwd()
       proxy?: {
         providerBaseURLs?: Record<string, string>;
