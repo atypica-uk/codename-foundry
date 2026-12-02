@@ -222,6 +222,9 @@ describe("isShellDenied", () => {
       "rm -rf ./",
       `rm -rf ${session}`,
       "rm -rf *",
+      "rm -rf **",
+      "rm -rf **/",
+      "rm -rf .*",
       `rm -rf ${session}/*`,
       `rm -rf ${session}/**`,
     ]) {
@@ -229,11 +232,15 @@ describe("isShellDenied", () => {
     }
     expect(isShellDenied("rm -rf *", 0, workspaceContext)).toBe(true);
     expect(isShellDenied("rm -rf .", 0, workspaceContext)).toBe(true);
-    expect(isShellDenied("rm -rf *", 0, nestedContext)).toBe(true);
-    expect(isShellDenied("rm -rf .", 0, nestedContext)).toBe(true);
+    for (const command of ["rm -rf *", "rm -rf **", "rm -rf **/", "rm -rf .*", "rm -rf ."]) {
+      expect(isShellDenied(command, 0, nestedContext), command).toBe(true);
+    }
 
     expect(isShellDenied("rm -rf dist", 0, context)).toBe(false);
     expect(isShellDenied(`rm -rf ${join(session, "dist")}`, 0, context)).toBe(false);
+    expect(isShellDenied("rm -rf dist/*", 0, nestedContext)).toBe(false);
+    expect(isShellDenied("rm -rf node_modules/*", 0, nestedContext)).toBe(false);
+    expect(isShellDenied("rm -rf dist/**", 0, nestedContext)).toBe(false);
   });
 
   it("allows ordinary development commands", () => {
