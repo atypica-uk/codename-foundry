@@ -18,7 +18,7 @@
 - Isolated mode rejects custom tools, `patch`-only policies, OAuth/external credentials, host attachments/sessions, and run directories outside the fixed workspace.
 - API keys only, from `proxy.credentials` or provider env on the host; keys reach only the proxy, via a 0600 env-file, never argv or the agent env.
 - No caller-supplied network. The agent runs with `--network none`; the proxy is on the default network for egress; all host↔server and agent↔proxy traffic uses Unix sockets in a 0700 IPC dir verified outside the workspace.
-- Agent container: read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs HOME/XDG, `--user <host uid>:<gid>`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `/workspace` bind mount, IPC dir bind, no host env, no published ports.
+- Agent container: read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs HOME/XDG, `--user <host uid>:<gid>`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `/workspace` bind mount, IPC `sockets/` bind, no host env, no published ports.
 - The IPC dir holds the server/proxy sockets and secret files; it must be outside the workspace and is deleted on close.
 - Generated config: `config.project:false`, curated empty `config.directory`, `config.claude:false`, `mcp:{}`, `models.fetch:false`, absolute `/opt/foundry/plugins/guard`, no per-agent tools, no top-level tools.
 - Readiness is fail-closed: guard `active`, all agents listed, all configured models in `model.list` (10 s → `RUNTIME_BOOT_FAILED`).
@@ -80,7 +80,7 @@
 - `waitReady(client)` polls 100 ms/10 s: guard `active`, agents present, models present.
 - `reapOrphans(runner, ownerPID, olderThanMs)` removes labelled resources only when the owner PID is dead.
 
-- [ ] Tests (recording fake): exact args for proxy/agent (`--network none`; IPC dir bind; workspace bind; read-only rootfs/tmpfs/flags/uid; no published port, no add-host/dns; proxy env-file keys, agent env without); IPC dir outside the workspace (fail closed if not); readiness success/timeout/guard-failed; teardown on success, error, timeout, signal; idempotent close; reaper removes dead-owner resources only and never live-owner ones; proxy liveness (an exited proxy fails boot).
+- [ ] Tests (recording fake): exact args for proxy/agent (`--network none`; IPC `sockets/` bind; workspace bind; read-only rootfs/tmpfs/flags/uid; no published port, no add-host/dns; proxy env-file keys, agent env without); IPC dir outside the workspace (fail closed if not); readiness success/timeout/guard-failed; teardown on success, error, timeout, signal; idempotent close; reaper removes dead-owner resources only and never live-owner ones; proxy liveness (an exited proxy fails boot).
 - [ ] Implement; single-flight start; teardown in `finally`.
 - [ ] Commit `feat(runtime): add isolated container lifecycle and reaper`.
 

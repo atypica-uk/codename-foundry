@@ -60,7 +60,7 @@ host process
 │
 container runtime
 ├─ no network for the agent (--network none)
-├─ IPC dir bind-mounted at /run/foundry in both containers
+├─ sockets/ subdir bind-mounted at /run/foundry in both containers
 ├─ agent container: @opencode/server + relays + guard plugin
 │  │    ├─ unix /run/foundry/server.sock ⇄ 127.0.0.1:4096 (host client)
 │  │    ├─ 127.0.0.1:4097 ⇄ unix /run/foundry/proxy.sock (model proxy)
@@ -145,11 +145,11 @@ Docker/podman arguments:
 
 - `--name foundry-<id>-agent|proxy`, `--label foundry.instance=<id>`,
   `--label foundry.owner=<pid>`;
-- agent: `--network none`, IPC dir bind at `/run/foundry`, workspace
+- agent: `--network none`, IPC `sockets/` subdir bind at `/run/foundry`, workspace
   bind mount at `/workspace`, read-only rootfs, tmpfs `/tmp` (256 MB), tmpfs
   `/home/foundry` and XDG dirs, `--user <host uid>:<host gid>`,
   `--cap-drop ALL`, `--security-opt no-new-privileges`, no host environment;
-- proxy: default network (egress only), IPC dir bind at `/run/foundry`,
+- proxy: default network (egress only), IPC `sockets/` subdir bind at `/run/foundry`,
   read-only rootfs with a writable tmpfs for its socket dir if needed;
   credentials via a mode-0600 env-file, never argv;
 - config file and curated config dir mounted read-only outside the workspace.
