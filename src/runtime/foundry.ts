@@ -59,6 +59,11 @@ interface FoundryInternals {
   ) => Executor;
   __unixFetch?: typeof createUnixFetch;
   __createControlClient?: (options: ControlClientOptions) => ControlClient;
+  __onIsolatedStart?: (info: {
+    resolved: ResolvedIsolatedConfig;
+    controlSocketPath: string;
+    controlToken: string;
+  }) => void | Promise<void>;
 }
 
 interface AttemptState {
@@ -208,6 +213,14 @@ export async function createFoundry(
     activeExecutor = executor;
     try {
       const started = await executor.start();
+      if (closed) throw isolatedClosed();
+      if (internals.__onIsolatedStart) {
+        await internals.__onIsolatedStart({
+          resolved,
+          controlSocketPath: started.controlSocketPath,
+          controlToken: started.controlToken,
+        });
+      }
       if (closed) throw isolatedClosed();
       const createFetch = internals.__unixFetch ?? createUnixFetch;
       const client = await createClient({

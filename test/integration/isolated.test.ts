@@ -11,12 +11,19 @@ import {
 } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { defineAgent } from "../../src/descriptors/agent";
+import { defineModelPolicy } from "../../src/descriptors/model";
+import { defineWorkflow } from "../../src/orchestration/workflow";
+import { runWorkflow } from "../../src/orchestration/run";
+import type { CapabilitySet } from "../../src/runtime/capabilities";
+import { createFoundry } from "../../src/runtime/foundry";
 import { resolveIsolatedConfig } from "../../src/runtime/isolated/config";
 import { GUARD_PLUGIN_ID, generateOpenCodeConfig } from "../../src/runtime/isolated/configFile";
 import { startContainerSet, type IsolatedContainer } from "../../src/runtime/isolated/container";
+import { createControlClient } from "../../src/runtime/isolated/controlClient";
 import { createUnixFetch } from "../../src/runtime/isolated/fetch";
 import { buildManifest } from "../../src/runtime/isolated/manifest";
 import { createClient } from "../../src/runtime/runtime";
@@ -25,6 +32,10 @@ import type { RawEvent } from "../../src/runtime/events";
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const isolatedRoot = join(repoRoot, "isolated");
 const stubScript = join(repoRoot, "test/integration/isolated-stub-provider.mjs");
+const capabilitiesStubScript = join(
+  repoRoot,
+  "test/integration/isolated-capabilities-stub-provider.mjs",
+);
 const image = "foundry/isolated:dev";
 const providerKey = "integration-provider-key";
 const providerName = "openai";
@@ -289,6 +300,20 @@ function instructionTables(container: string): InstructionTables {
     "console.log(JSON.stringify(tables));",
   ].join("\n");
   return parseLastLine<InstructionTables>(runNodeInContainer(container, script));
+}
+
+function capabilityStateFiles(container: string): string[] {
+  const output = docker([
+    "exec",
+    container,
+    "sh",
+    "-c",
+    "find /run/foundry/state/caps -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null || true",
+  ]);
+  return output
+    .trim()
+    .split("\n")
+    .filter((line) => line.trim() !== "");
 }
 
 function startStub(input: {
@@ -901,6 +926,217 @@ describeIntegration("isolated container integration", () => {
         await container?.close();
       } catch {
         rmSync(workspace, { recursive: true, force: true });
+      }
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 600_000);
+
+  it("enforces per-turn capabilities through createFoundry and runWorkflow", async () => {
+    ensureImage();
+
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-capabilities-integration-"));
+    const subdirectory = join(workspace, "sub");
+    mkdirSync(join(subdirectory, "allowed"), { recursive: true });
+    mkdirSync(join(subdirectory, "denied"), { recursive: true });
+
+    const stubID = randomBytes(6).toString("hex");
+    const stubName = `foundry-${stubID}-capabilities-stub`;
+    let instance = "";
+    let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+    let isolatedInfo:
+      | {
+          resolved: ReturnType<typeof resolveIsolatedConfig>;
+          controlSocketPath: string;
+          controlToken: string;
+          ipcDir: string;
+        }
+      | undefined;
+
+    try {
+      const policy = defineModelPolicy({
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced",
+      });
+      const agent = defineAgent({
+        id: "caps",
+        description: "Capabilities integration agent",
+        system: "You are the capabilities integration probe.",
+        tools: ["read", "write", "shell", "glob", "grep", "edit"],
+        mode: "primary",
+      });
+
+      foundry = await createFoundry(
+        {
+          modelPolicy: policy,
+          agents: [agent],
+          runtime: {
+            mode: "isolated",
+            workspace,
+            image,
+            proxy: {
+              credentials: { [providerName]: providerKey },
+              providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
+            },
+          },
+        },
+        {
+          __onIsolatedStart: async ({ resolved, controlSocketPath, controlToken }) => {
+            instance = resolved.networkName.replace(/^foundry-/, "");
+            isolatedInfo = {
+              resolved,
+              controlSocketPath,
+              controlToken,
+              ipcDir: dirname(dirname(controlSocketPath)),
+            };
+            startStub({
+              name: stubName,
+              network: resolved.networkName,
+              instance,
+              image: resolved.image,
+              script: capabilitiesStubScript,
+            });
+            await waitForStub(stubName);
+          },
+        },
+      );
+
+      const baseline: CapabilitySet = { tools: ["read", "write", "shell"] };
+      const baselineFlow = defineWorkflow({
+        id: "capabilities-baseline",
+        steps: [
+          {
+            id: "readonly",
+            agent: "caps",
+            produces: { name: "readonly" },
+            capabilities: { tools: ["read"] },
+            prompt: () => "CAPS_STEP=readonly",
+          },
+          {
+            id: "baseline",
+            agent: "caps",
+            produces: { name: "baseline" },
+            prompt: () => "CAPS_STEP=baseline",
+          },
+        ],
+      });
+      const baselineResult = await runWorkflow(foundry, baselineFlow, {
+        prompt: "capabilities baseline",
+        directory: workspace,
+        capabilities: baseline,
+      });
+
+      expect(String(baselineResult.artifacts.readonly)).toContain(
+        "CAPS_FINAL step=readonly results=1 denied=true",
+      );
+      expect(String(baselineResult.artifacts.baseline)).toContain(
+        "CAPS_FINAL step=baseline results=1 denied=false",
+      );
+      expect(existsSync(join(workspace, "caps-readonly-write.txt"))).toBe(false);
+      expect(readFileSync(join(workspace, "caps-baseline-write.txt"), "utf8")).toBe(
+        "written-by-caps-stub\n",
+      );
+
+      const intersectFlow = defineWorkflow({
+        id: "capabilities-intersect",
+        steps: [
+          {
+            id: "intersect",
+            agent: "caps",
+            produces: { name: "intersect" },
+            capabilities: { tools: ["read", "write"] },
+            prompt: () => "CAPS_STEP=intersect",
+          },
+        ],
+      });
+      const intersectResult = await runWorkflow(foundry, intersectFlow, {
+        prompt: "capabilities intersect",
+        directory: workspace,
+        capabilities: { tools: ["read"] },
+      });
+
+      expect(String(intersectResult.artifacts.intersect)).toContain(
+        "CAPS_FINAL step=intersect results=1 denied=true",
+      );
+      expect(existsSync(join(workspace, "caps-intersect-write.txt"))).toBe(false);
+
+      const jailedFlow = defineWorkflow({
+        id: "capabilities-jail",
+        steps: [
+          {
+            id: "jail",
+            agent: "caps",
+            produces: { name: "jail" },
+            prompt: () => "CAPS_STEP=jail",
+          },
+          {
+            id: "path",
+            agent: "caps",
+            produces: { name: "path" },
+            capabilities: {
+              tools: ["read", "write", "shell"],
+              paths: [join(subdirectory, "allowed")],
+            },
+            prompt: () => "CAPS_STEP=path",
+          },
+        ],
+      });
+      const jailedResult = await runWorkflow(foundry, jailedFlow, {
+        prompt: "capabilities jail and path roots",
+        directory: subdirectory,
+      });
+
+      expect(String(jailedResult.artifacts.jail)).toContain(
+        "CAPS_FINAL step=jail results=2 denied=true",
+      );
+      expect(readFileSync(join(subdirectory, "inside-caps.txt"), "utf8")).toBe(
+        "written-by-caps-stub\n",
+      );
+      expect(existsSync(join(workspace, "outside-caps.txt"))).toBe(false);
+      expect(existsSync(join(workspace, "inside-caps.txt"))).toBe(false);
+
+      expect(String(jailedResult.artifacts.path)).toContain(
+        "CAPS_FINAL step=path results=3 denied=true",
+      );
+      expect(readFileSync(join(subdirectory, "allowed", "caps-allowed.txt"), "utf8")).toBe(
+        "written-by-caps-stub\n",
+      );
+      expect(existsSync(join(subdirectory, "denied", "caps-denied.txt"))).toBe(false);
+      expect(readFileSync(join(subdirectory, "denied", "caps-shell.txt"), "utf8")).toBe(
+        "shell-bypass",
+      );
+
+      if (isolatedInfo === undefined) throw new Error("isolated runtime was not started");
+      expect(capabilityStateFiles(isolatedInfo.resolved.containerName)).toEqual([]);
+
+      const wrongToken = createControlClient({
+        controlSocketPath: isolatedInfo.controlSocketPath,
+        controlToken: `${isolatedInfo.controlToken}-wrong`,
+      });
+      await expect(wrongToken.health()).rejects.toThrow();
+      const authenticated = createControlClient({
+        controlSocketPath: isolatedInfo.controlSocketPath,
+        controlToken: isolatedInfo.controlToken,
+      });
+      await authenticated.health();
+
+      const ipcDir = isolatedInfo.ipcDir;
+      bestEffortDocker(["rm", "-f", stubName]);
+      await foundry.close();
+      foundry = undefined;
+      expect(existsSync(ipcDir)).toBe(false);
+      expect(labelled("ps", instance)).toEqual([]);
+      expect(labelled("network ls", instance)).toEqual([]);
+    } finally {
+      bestEffortDocker(["rm", "-f", stubName]);
+      try {
+        await foundry?.close();
+      } catch {}
+      if (isolatedInfo !== undefined && existsSync(isolatedInfo.ipcDir)) {
+        rmSync(isolatedInfo.ipcDir, { recursive: true, force: true });
       }
       rmSync(workspace, { recursive: true, force: true });
     }
