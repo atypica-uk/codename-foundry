@@ -1,4 +1,5 @@
 import { FoundryError } from "../runtime/errors";
+import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment } from "../runtime/events";
 import type { ArtifactSpec } from "./artifacts";
 
@@ -8,6 +9,8 @@ export interface WorkflowInput {
   directory?: string;
   files?: Attachment[];
   signal?: AbortSignal;
+  /** Narrow every step's capabilities; step capabilities are intersected with this baseline. */
+  capabilities?: CapabilitySet;
 }
 
 /** Context passed to step prompts and predicates: the workflow input and latest artifacts. */
@@ -27,6 +30,8 @@ export interface StepDescriptor {
   produces: ArtifactSpec;
   prompt: (ctx: WorkflowContext) => string;
   when?: (ctx: WorkflowContext) => boolean;
+  /** Narrow this step's capabilities; resolved after `when` and intersected with the workflow baseline. */
+  capabilities?: CapabilitySet | ((ctx: WorkflowContext) => CapabilitySet);
 }
 
 /** A loop node: repeats its steps until `until` returns true (bounded by `maxIterations`). */
@@ -91,6 +96,15 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     if (typeof step.prompt !== "function") invalid(`Step "${step.id}" requires a prompt function`);
     if (step.when !== undefined && typeof step.when !== "function") {
       invalid(`Step "${step.id}" when must be a function`);
+    }
+    if (
+      step.capabilities !== undefined &&
+      typeof step.capabilities !== "function" &&
+      (typeof step.capabilities !== "object" ||
+        step.capabilities === null ||
+        Array.isArray(step.capabilities))
+    ) {
+      invalid(`Step "${step.id}" capabilities must be a capability set or a function`);
     }
     if (!step.produces || typeof step.produces.name !== "string" || step.produces.name.length === 0) {
       invalid(`Step "${step.id}" requires produces.name`);

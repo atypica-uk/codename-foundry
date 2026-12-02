@@ -91,6 +91,7 @@ export interface ResolvedIsolatedConfig {
   workspace: string;
   serverPassword: string;
   proxyToken: string;
+  controlToken: string;
   routes: Record<string, ResolvedProviderRoute>;
   credentials: Record<string, string>;
   containerName: string;
@@ -420,6 +421,7 @@ export function resolveIsolatedConfig(
     workspace,
     serverPassword: randomBytes(32).toString("base64url"),
     proxyToken: randomBytes(32).toString("base64url"),
+    controlToken: randomBytes(32).toString("base64url"),
     routes,
     credentials,
     containerName: `foundry-${instanceID}-agent`,

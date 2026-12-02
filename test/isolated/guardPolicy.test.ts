@@ -18,6 +18,7 @@ import {
   patchDenied,
   resolveShellWorkdir,
   resolveToolPath,
+  resolveToolPathRoots,
   scrubEnv,
 } from "../../isolated/src/guard/policy";
 import { GUARD_PLUGIN_ID as CONFIG_GUARD_PLUGIN_ID } from "../../src/runtime/isolated/configFile";
@@ -153,6 +154,90 @@ describe("resolveToolPath", () => {
     expect(() => resolveToolPath(session, { path: "inside.txt" }, otherRoot)).toThrow(
       GuardViolationError,
     );
+  });
+});
+
+describe("resolveToolPathRoots", () => {
+  let sub: string;
+
+  beforeEach(() => {
+    sub = join(session, "sub");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "file.txt"), "file");
+  });
+
+  it("defaults to the session directory when roots are omitted", () => {
+    expect(resolveToolPathRoots(session, { path: "inside.txt" }, undefined, root)).toBe(
+      join(session, "inside.txt"),
+    );
+    expect(resolveToolPathRoots(session, { path: "sub/file.txt" }, undefined, root)).toBe(
+      join(sub, "file.txt"),
+    );
+  });
+
+  it("confines file paths to the capability roots", () => {
+    expect(resolveToolPathRoots(session, { path: "sub/file.txt" }, [sub], root)).toBe(
+      join(sub, "file.txt"),
+    );
+    expect(resolveToolPathRoots(session, { path: join(sub, "new.txt") }, [sub], root)).toBe(
+      join(sub, "new.txt"),
+    );
+    expect(() => resolveToolPathRoots(session, { path: "inside.txt" }, [sub], root)).toThrow(
+      GuardViolationError,
+    );
+  });
+
+  it("rejects traversal, sibling prefixes and nested escapes", () => {
+    writeFileSync(join(session, "root.txt"), "root");
+    mkdirSync(join(session, "sub-evil"));
+    writeFileSync(join(session, "sub-evil/file.txt"), "evil");
+
+    for (const path of [
+      "root.txt",
+      "../outside/secret.txt",
+      "sub-evil/file.txt",
+      join(session, "sub-evil/file.txt"),
+      "sub/../root.txt",
+      "/etc/passwd",
+    ]) {
+      expect(() => resolveToolPathRoots(session, { path }, [sub], root), path).toThrow(
+        GuardViolationError,
+      );
+    }
+  });
+
+  it("rejects symlinks that leave the capability root", () => {
+    symlinkSync(join(session, "inside.txt"), join(sub, "alias.txt"));
+    symlinkSync(outside, join(sub, "escape"));
+
+    expect(() => resolveToolPathRoots(session, { path: "sub/alias.txt" }, [sub], root)).toThrow(
+      GuardViolationError,
+    );
+    expect(() => resolveToolPathRoots(session, { path: "sub/escape/secret.txt" }, [sub], root)).toThrow(
+      GuardViolationError,
+    );
+  });
+
+  it("denies every file path when the roots are empty", () => {
+    expect(() => resolveToolPathRoots(session, { path: "sub/file.txt" }, [], root)).toThrow(
+      GuardViolationError,
+    );
+  });
+
+  it("rejects roots outside the session directory", () => {
+    expect(() => resolveToolPathRoots(session, { path: "sub/file.txt" }, [outside], root)).toThrow(
+      GuardViolationError,
+    );
+    expect(() =>
+      resolveToolPathRoots(session, { path: "sub/file.txt" }, [join(root, "session-evil")], root),
+    ).toThrow(GuardViolationError);
+  });
+
+  it("rejects a symlink root that points outside the session", () => {
+    symlinkSync(outside, join(session, "escape"));
+    expect(() =>
+      resolveToolPathRoots(session, { path: "sub/file.txt" }, [join(session, "escape")], root),
+    ).toThrow(GuardViolationError);
   });
 });
 

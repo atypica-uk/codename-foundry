@@ -13,6 +13,7 @@
 
 - [ArtifactSpec](interfaces/ArtifactSpec.md)
 - [Attachment](interfaces/Attachment.md)
+- [CapabilitySet](interfaces/CapabilitySet.md)
 - [Foundry](interfaces/Foundry.md)
 - [FoundryConfig](interfaces/FoundryConfig.md)
 - [FoundryErrorOptions](interfaces/FoundryErrorOptions.md)
@@ -56,6 +57,7 @@
 ## Variables
 
 - [DEFAULT\_RETRY](variables/DEFAULT_RETRY.md)
+- [KNOWN\_TOOLS](variables/KNOWN_TOOLS.md)
 - [VERSION](variables/VERSION.md)
 
 ## Functions
@@ -67,6 +69,7 @@
 - [defineModelPolicy](functions/defineModelPolicy.md)
 - [defineTool](functions/defineTool.md)
 - [defineWorkflow](functions/defineWorkflow.md)
+- [intersectCapabilities](functions/intersectCapabilities.md)
 - [isFoundryError](functions/isFoundryError.md)
 - [loadAgents](functions/loadAgents.md)
 - [resolveModel](functions/resolveModel.md)
@@ -75,3 +78,4 @@
 - [retryDelayMs](functions/retryDelayMs.md)
 - [runWorkflow](functions/runWorkflow.md)
 - [streamWorkflow](functions/streamWorkflow.md)
+- [validateCapabilities](functions/validateCapabilities.md)

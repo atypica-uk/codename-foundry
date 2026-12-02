@@ -114,7 +114,9 @@ OpenCode host's built-in tool names are:
 | `websearch` | Search the web. |
 
 When an agent lists `tools`, the runtime removes every other tool from that
-agent's context, so the allowlist is the agent's entire capability surface:
+agent's context, so the allowlist is the agent's entire capability surface; in
+isolated mode, per-turn capabilities can narrow it further for a run or step
+(see [Runtime](runtime.md#per-turn-capabilities)):
 
 ```ts
 const reader = defineAgent({

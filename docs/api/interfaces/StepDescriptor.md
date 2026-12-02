@@ -16,6 +16,14 @@ A single agent step: consumes/produces artifacts, builds a prompt, optionally sk
 
 ***
 
+### capabilities?
+
+> `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md) \| (`ctx`) => [`CapabilitySet`](CapabilitySet.md)
+
+Narrow this step's capabilities; resolved after `when` and intersected with the workflow baseline.
+
+***
+
 ### consumes?
 
 > `optional` **consumes**: `string`[]

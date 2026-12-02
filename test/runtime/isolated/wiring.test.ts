@@ -8,9 +8,16 @@ import { performServerHandshake } from "../../../isolated/src/handshake";
 import { createFoundry } from "../../../src/runtime/foundry";
 import { defineAgent } from "../../../src/descriptors/agent";
 import type { FoundryConfig } from "../../../src/config/config";
+import { runWorkflow } from "../../../src/orchestration/run";
+import { defineWorkflow } from "../../../src/orchestration/workflow";
+import type { CapabilitySet } from "../../../src/runtime/capabilities";
 import { FoundryError } from "../../../src/runtime/errors";
 import type { FoundryEvent, RunInput } from "../../../src/runtime/events";
 import { waitForReadiness } from "../../../src/runtime/isolated/container";
+import type {
+  ControlClient,
+  ControlClientOptions,
+} from "../../../src/runtime/isolated/controlClient";
 import type { Executor, ReadinessClient } from "../../../src/runtime/isolated/executor";
 import { createUnixFetch, type UnixFetchOptions } from "../../../src/runtime/isolated/fetch";
 import { buildManifest } from "../../../src/runtime/isolated/manifest";
@@ -40,6 +47,9 @@ interface ClientOptions {
 interface FakeClientOptions {
   failAgentListTimes?: number;
   onAgentList?: () => void;
+  timeline?: string[];
+  events?: ReadonlyArray<ReadonlyArray<Record<string, unknown>>>;
+  onPrompt?: () => void;
 }
 
 function createFakeClient(options: FakeClientOptions = {}) {
@@ -59,6 +69,8 @@ function createFakeClient(options: FakeClientOptions = {}) {
       },
       prompt: async (input: { sessionID: string; text: string }) => {
         calls.prompts.push(input.text);
+        options.timeline?.push("prompt");
+        options.onPrompt?.();
       },
       switchAgent: async (_input: { sessionID: string; agent: string }) => {},
       switchModel: async (_input: {
@@ -94,10 +106,13 @@ function createFakeClient(options: FakeClientOptions = {}) {
     },
     event: {
       subscribe: (_input?: { signal?: AbortSignal }) => {
+        const index = calls.subscribed;
         calls.subscribed += 1;
+        const script = options.events?.[index] ??
+          options.events?.at(-1) ?? [{ type: "session.execution.succeeded", data: {} }];
         return {
           async *[Symbol.asyncIterator]() {
-            yield { type: "session.execution.succeeded", data: {} };
+            for (const event of script) yield event;
           },
         };
       },
@@ -112,6 +127,8 @@ interface FakeExecutorOptions {
   waitReady?: (client: ReadinessClient) => Promise<void>;
   socketPath?: string;
   serverPassword?: string;
+  controlToken?: string;
+  controlSocketPath?: string;
 }
 
 function createFakeExecutor(options: FakeExecutorOptions = {}) {
@@ -120,8 +137,10 @@ function createFakeExecutor(options: FakeExecutorOptions = {}) {
     baseURL: "http://unix",
     headers: { Authorization: "Basic abc" },
     serverPassword: options.serverPassword ?? "server-password",
+    controlToken: options.controlToken ?? "control-token",
     ipcDir: "/tmp/foundry-ipc",
     socketPath: options.socketPath ?? "/tmp/foundry-ipc/server.sock",
+    controlSocketPath: options.controlSocketPath ?? "/tmp/foundry-ipc/control.sock",
     networkName: "foundry-test",
   };
   let closed = false;
@@ -182,8 +201,47 @@ function serve(client: unknown, onMake?: (input: ClientOptions) => void): void {
   });
 }
 
+interface FakeControlOptions {
+  timeline?: string[];
+  onSet?: (
+    sessionID: string,
+    capabilities: CapabilitySet,
+    signal: AbortSignal | undefined,
+    call: number,
+  ) => void | Promise<void>;
+  onClear?: (
+    sessionID: string,
+    signal: AbortSignal | undefined,
+    call: number,
+  ) => void | Promise<void>;
+}
+
+function createFakeControl(options: FakeControlOptions = {}) {
+  const sets: Array<{ sessionID: string; capabilities: CapabilitySet }> = [];
+  const setSignals: Array<AbortSignal | undefined> = [];
+  const clears: string[] = [];
+  const clearSignals: Array<AbortSignal | undefined> = [];
+  const client: ControlClient = {
+    health: async () => {},
+    async setCapabilities(sessionID, capabilities, signal) {
+      sets.push({ sessionID, capabilities });
+      setSignals.push(signal);
+      options.timeline?.push("set");
+      await options.onSet?.(sessionID, capabilities, signal, sets.length);
+    },
+    async clearCapabilities(sessionID, signal) {
+      clears.push(sessionID);
+      clearSignals.push(signal);
+      options.timeline?.push("clear");
+      await options.onClear?.(sessionID, signal, clears.length);
+    },
+  };
+  return { client, sets, setSignals, clears, clearSignals };
+}
+
 interface BootInternals {
   __unixFetch?: typeof createUnixFetch;
+  __createControlClient?: (options: ControlClientOptions) => ControlClient;
 }
 
 type ExecutorSource = Executor | (() => Executor);
@@ -606,6 +664,369 @@ describe("createFoundry (isolated)", () => {
     expect(calls.start).toBe(0);
     expect(options).toHaveLength(0);
     expect(clientCalls.create).toHaveLength(0);
+  });
+});
+
+describe("createFoundry capabilities (isolated)", () => {
+  async function makeCapabilityFoundry(
+    control: ReturnType<typeof createFakeControl>,
+    clientOptions: FakeClientOptions = {},
+    overrides: Partial<FoundryConfig> = {},
+  ) {
+    const { client, calls } = createFakeClient(clientOptions);
+    serve(client);
+    const { executor, calls: executorCalls } = createFakeExecutor();
+    const foundry = await makeFoundry(executor, overrides, {
+      __createControlClient: () => control.client,
+    });
+    return { foundry, clientCalls: calls, executorCalls };
+  }
+
+  it("maps roots, sets before the prompt and clears after success", async () => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const runDirectory = path.join(workspace, "packages", "core");
+    mkdirSync(runDirectory, { recursive: true });
+    const { foundry } = await makeCapabilityFoundry(control, { timeline });
+
+    const result = await foundry.run("architect", {
+      prompt: "read",
+      directory: runDirectory,
+      capabilities: {
+        tools: ["read"],
+        paths: [path.join(runDirectory, "src")],
+        allowShell: false,
+      },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(control.sets).toEqual([
+      {
+        sessionID: "ses_1",
+        capabilities: {
+          tools: ["read"],
+          paths: ["/workspace/packages/core/src"],
+          allowShell: false,
+        },
+      },
+    ]);
+    expect(control.clears).toEqual(["ses_1"]);
+    expect(control.setSignals).toEqual([undefined]);
+    expect(control.clearSignals).toEqual([undefined]);
+    expect(timeline).toEqual(["set", "prompt", "clear"]);
+  });
+
+  it("ignores a clear failure without changing the terminal event", async () => {
+    const timeline: string[] = [];
+    const control = createFakeControl({
+      timeline,
+      onClear: () => {
+        throw new Error("control clear failed");
+      },
+    });
+    const { foundry } = await makeCapabilityFoundry(control, { timeline });
+
+    const result = await foundry.run("architect", {
+      prompt: "read",
+      directory: workspace,
+      capabilities: { tools: ["read"] },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(control.clears).toEqual(["ses_1"]);
+    expect(timeline).toEqual(["set", "prompt", "clear"]);
+  });
+
+  it("clears after a failed attempt", async () => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const { foundry } = await makeCapabilityFoundry(
+      control,
+      {
+        timeline,
+        events: [
+          [
+            {
+              type: "session.execution.failed",
+              data: { sessionID: "ses_1", error: { message: "boom" } },
+            },
+          ],
+        ],
+      },
+      { retry: { attempts: 1 } },
+    );
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        directory: workspace,
+        capabilities: { tools: ["read"] },
+      }),
+    );
+
+    expect(events.at(-1)?.type).toBe("run.failed");
+    expect(control.clears).toEqual(["ses_1"]);
+    expect(timeline).toEqual(["set", "prompt", "clear"]);
+  });
+
+  it("treats an abort during set as an aborted run without clearing", async () => {
+    const controller = new AbortController();
+    const control = createFakeControl({
+      onSet: () => {
+        controller.abort();
+        throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      },
+    });
+    const { foundry, clientCalls } = await makeCapabilityFoundry(control);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        directory: workspace,
+        signal: controller.signal,
+        capabilities: { tools: ["read"] },
+      }),
+    );
+
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.completed");
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.status).toBe("aborted");
+    expect(clientCalls.prompts).toEqual([]);
+    expect(control.setSignals).toEqual([controller.signal]);
+    expect(control.clears).toEqual([]);
+    expect(control.clearSignals).toEqual([]);
+  });
+
+  it("clears capabilities when a run aborts", async () => {
+    const controller = new AbortController();
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const { foundry } = await makeCapabilityFoundry(control, {
+      timeline,
+      events: [[]],
+      onPrompt: () => controller.abort(),
+    });
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        directory: workspace,
+        signal: controller.signal,
+        capabilities: { tools: ["read"] },
+      }),
+    );
+
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.completed");
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.status).toBe("aborted");
+    expect(control.setSignals).toEqual([controller.signal]);
+    expect(control.clearSignals).toEqual([undefined]);
+    expect(timeline).toEqual(["set", "prompt", "clear"]);
+  });
+
+  it("sets capabilities again on each retry with a fresh session", async () => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const { foundry } = await makeCapabilityFoundry(
+      control,
+      {
+        timeline,
+        events: [
+          [
+            {
+              type: "session.execution.failed",
+              data: {
+                sessionID: "ses_1",
+                error: { type: "provider.timeout", message: "fetch failed" },
+              },
+            },
+          ],
+          [{ type: "session.execution.succeeded", data: {} }],
+        ],
+      },
+      { retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 } },
+    );
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        directory: workspace,
+        capabilities: { tools: ["read"] },
+      }),
+    );
+
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.completed");
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.sessionID).toBe("ses_2");
+    expect(events.filter((event) => event.type === "run.started")).toHaveLength(1);
+    expect(control.sets.map((entry) => entry.sessionID)).toEqual(["ses_1", "ses_2"]);
+    expect(control.clears).toEqual(["ses_1", "ses_2"]);
+    expect(timeline).toEqual(["set", "prompt", "clear", "set", "prompt", "clear"]);
+  });
+
+  it("fails before run.started when the first set fails", async () => {
+    const control = createFakeControl({
+      onSet: (_sessionID, _capabilities, _signal, call) => {
+        if (call === 1) throw new Error("control unavailable");
+      },
+    });
+    const { foundry } = await makeCapabilityFoundry(control);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        directory: workspace,
+        capabilities: { tools: ["read"] },
+      }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+    const error = terminalError(events);
+    expect(error.code).toBe("RUN_FAILED");
+    expect(error.kind).toBe("environment");
+    expect(control.clears).toEqual([]);
+    expect(control.clearSignals).toEqual([]);
+  });
+
+  it("fails after run.started when a retry set fails", async () => {
+    const control = createFakeControl({
+      onSet: (_sessionID, _capabilities, _signal, call) => {
+        if (call === 2) throw new Error("control unavailable");
+      },
+    });
+    const { foundry } = await makeCapabilityFoundry(
+      control,
+      {
+        events: [
+          [
+            {
+              type: "session.execution.failed",
+              data: {
+                sessionID: "ses_1",
+                error: { type: "provider.timeout", message: "fetch failed" },
+              },
+            },
+          ],
+        ],
+      },
+      { retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 } },
+    );
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        directory: workspace,
+        capabilities: { tools: ["read"] },
+      }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual([
+      "run.started",
+      "run.retrying",
+      "run.failed",
+    ]);
+    const error = terminalError(events);
+    expect(error.code).toBe("RUN_FAILED");
+    expect(error.kind).toBe("environment");
+    expect(control.sets.map((entry) => entry.sessionID)).toEqual(["ses_1", "ses_2"]);
+    expect(control.clears).toEqual(["ses_1"]);
+    expect(control.clearSignals).toEqual([undefined]);
+  });
+
+  it.each<[string, CapabilitySet | undefined]>([
+    ["no capability set", undefined],
+    ["an empty capability set", {}],
+  ])("makes no control calls with %s", async (_label, capabilities) => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const { foundry } = await makeCapabilityFoundry(control, { timeline });
+
+    const result = await foundry.run("architect", {
+      prompt: "x",
+      directory: workspace,
+      capabilities,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(control.sets).toEqual([]);
+    expect(control.clears).toEqual([]);
+    expect(timeline).toEqual(["prompt"]);
+  });
+
+  it.each<[string, CapabilitySet]>([
+    ["tools: []", { tools: [] }],
+    ["paths: []", { paths: [] }],
+  ])("PUTs %s instead of deleting", async (_label, capabilities) => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const { foundry } = await makeCapabilityFoundry(control, { timeline });
+
+    const result = await foundry.run("architect", {
+      prompt: "x",
+      directory: workspace,
+      capabilities,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(control.sets).toEqual([{ sessionID: "ses_1", capabilities }]);
+    expect(control.clears).toEqual(["ses_1"]);
+    expect(timeline).toEqual(["set", "prompt", "clear"]);
+  });
+
+  it("applies capabilities from a workflow step", async () => {
+    const control = createFakeControl();
+    const { foundry } = await makeCapabilityFoundry(control);
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "plan",
+          agent: "architect",
+          produces: { name: "plan" },
+          prompt: () => "plan",
+          capabilities: { tools: ["read"], allowShell: false },
+        },
+      ],
+    });
+
+    const result = await runWorkflow(foundry, workflow, {
+      prompt: "go",
+      directory: workspace,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(control.sets).toEqual([
+      { sessionID: "ses_1", capabilities: { tools: ["read"], allowShell: false } },
+    ]);
+  });
+
+  it("rejects a capability root outside the run directory before starting", async () => {
+    const control = createFakeControl();
+    const outside = path.join(root, "outside");
+    mkdirSync(outside);
+    const { client } = createFakeClient();
+    serve(client);
+    const { executor, calls } = createFakeExecutor();
+    const foundry = await makeFoundry(executor, {}, {
+      __createControlClient: () => control.client,
+    });
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        directory: workspace,
+        capabilities: { paths: [outside] },
+      }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+    expect(terminalError(events).code).toBe("INVALID_DESCRIPTOR");
+    expect(calls.start).toBe(0);
+    expect(control.sets).toEqual([]);
+    expect(control.clears).toEqual([]);
   });
 });
 

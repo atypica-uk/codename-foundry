@@ -4,6 +4,7 @@ import { resolveModels, type ConcreteModel } from "../descriptors/model";
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
 import { loadAgents } from "../loader/loadAgents";
+import { validateCapabilities, type CapabilitySet } from "./capabilities";
 import { FoundryError, normalizeError } from "./errors";
 import {
   createEventTranslator,
@@ -16,7 +17,13 @@ import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience
 import { adaptClientToHost, createClient, createHost, type Host } from "./runtime";
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
 import { generateOpenCodeConfig } from "./isolated/configFile";
+import { mapCapabilitySet } from "./isolated/capabilities";
 import { createExecutor } from "./isolated/container";
+import {
+  createControlClient,
+  type ControlClient,
+  type ControlClientOptions,
+} from "./isolated/controlClient";
 import type { Executor } from "./isolated/executor";
 import { createUnixFetch } from "./isolated/fetch";
 import { buildManifest, type AgentManifest } from "./isolated/manifest";
@@ -51,6 +58,12 @@ interface FoundryInternals {
     configContent: string,
   ) => Executor;
   __unixFetch?: typeof createUnixFetch;
+  __createControlClient?: (options: ControlClientOptions) => ControlClient;
+  __onIsolatedStart?: (info: {
+    resolved: ResolvedIsolatedConfig;
+    controlSocketPath: string;
+    controlToken: string;
+  }) => void | Promise<void>;
 }
 
 interface AttemptState {
@@ -84,6 +97,26 @@ function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
       resolve(true);
     }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function hasCapabilities(
+  capabilities: CapabilitySet | undefined,
+): capabilities is CapabilitySet {
+  return (
+    capabilities !== undefined &&
+    (capabilities.tools !== undefined ||
+      capabilities.paths !== undefined ||
+      capabilities.allowShell !== undefined)
+  );
+}
+
+function capabilityControlFailure(error: unknown): FoundryError {
+  return new FoundryError({
+    code: "RUN_FAILED",
+    message: error instanceof Error ? error.message : String(error),
+    kind: "environment",
+    cause: error,
   });
 }
 
@@ -161,6 +194,7 @@ export async function createFoundry(
   let host: Host | undefined = internals.__host;
   let hostPromise: Promise<Host> | undefined;
   let activeExecutor: Executor | undefined;
+  let controlClient: ControlClient | undefined;
   let closed = false;
 
   function isolatedClosed(): FoundryError {
@@ -180,6 +214,14 @@ export async function createFoundry(
     try {
       const started = await executor.start();
       if (closed) throw isolatedClosed();
+      if (internals.__onIsolatedStart) {
+        await internals.__onIsolatedStart({
+          resolved,
+          controlSocketPath: started.controlSocketPath,
+          controlToken: started.controlToken,
+        });
+      }
+      if (closed) throw isolatedClosed();
       const createFetch = internals.__unixFetch ?? createUnixFetch;
       const client = await createClient({
         baseURL: started.baseURL,
@@ -194,6 +236,11 @@ export async function createFoundry(
       if (closed) throw isolatedClosed();
       await started.waitReady(client);
       if (closed) throw isolatedClosed();
+      const createCapabilityClient = internals.__createControlClient ?? createControlClient;
+      controlClient = createCapabilityClient({
+        controlSocketPath: started.controlSocketPath,
+        controlToken: started.controlToken,
+      });
       host = adaptClientToHost(client);
       return host;
     } catch (error) {
@@ -516,6 +563,27 @@ export async function createFoundry(
   ): AsyncIterable<FoundryEvent> {
     const descriptor = resolveDescriptor(ref);
     const runID = newID("run");
+    if (input.capabilities !== undefined && !isolated) {
+      yield {
+        type: "run.failed",
+        error: new FoundryError({
+          code: "INVALID_DESCRIPTOR",
+          message: "Capabilities require the isolated runtime mode",
+        }),
+      };
+      return;
+    }
+    if (input.capabilities !== undefined) {
+      try {
+        validateCapabilities(input.capabilities);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid capability set"),
+        };
+        return;
+      }
+    }
     const models = resolveModels(descriptor.model, plan.policy);
     if (models.length === 0) {
       yield {
@@ -529,6 +597,7 @@ export async function createFoundry(
     }
     const requestedDirectory = input.directory ?? process.cwd();
     let directory = requestedDirectory;
+    let capabilities: CapabilitySet | undefined;
     if (isolated) {
       try {
         if (input.files !== undefined && input.files.length > 0) {
@@ -544,6 +613,12 @@ export async function createFoundry(
           });
         }
         directory = mapWorkspacePath(isolated.workspace, requestedDirectory);
+        const mapped = mapCapabilitySet(
+          isolated.workspace,
+          requestedDirectory,
+          input.capabilities,
+        );
+        capabilities = hasCapabilities(mapped) ? mapped : undefined;
       } catch (error) {
         yield {
           type: "run.failed",
@@ -607,7 +682,51 @@ export async function createFoundry(
         }
 
         const sessionID = prepared.sessionID;
-        if (input.signal?.aborted) {
+        let state: AttemptState | undefined;
+        let setupAborted = false;
+        let setupFailure: FoundryError | undefined;
+        let capabilitiesSet = false;
+
+        try {
+          if (capabilities !== undefined) {
+            if (!controlClient) {
+              setupFailure = capabilityControlFailure(
+                new Error("Capability control channel is unavailable"),
+              );
+            } else {
+              try {
+                await controlClient.setCapabilities(sessionID, capabilities, input.signal);
+                capabilitiesSet = true;
+              } catch (error) {
+                if (input.signal?.aborted) setupAborted = true;
+                else setupFailure = capabilityControlFailure(error);
+              }
+            }
+          }
+
+          if (!setupAborted && setupFailure === undefined) {
+            if (input.signal?.aborted) {
+              setupAborted = true;
+            } else {
+              if (!started) {
+                started = true;
+                yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
+              }
+              state = { status: "failed", progress: false, output: "" };
+              for await (const event of runAttempt(runtime, sessionID, input, state)) {
+                yield event;
+              }
+            }
+          }
+        } finally {
+          if (capabilitiesSet && controlClient) {
+            try {
+              await controlClient.clearCapabilities(sessionID);
+            } catch {}
+          }
+        }
+
+        if (setupAborted) {
           await removeSession(runtime, prepared.created ? sessionID : undefined);
           const result: RunResult = {
             runID,
@@ -618,22 +737,20 @@ export async function createFoundry(
           yield { type: "run.completed", result };
           return;
         }
-        if (!started) {
-          started = true;
-          yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
-        }
 
-        const state: AttemptState = { status: "failed", progress: false, output: "" };
-        for await (const event of runAttempt(runtime, sessionID, input, state)) {
-          yield event;
-        }
+        const attemptState: AttemptState = state ?? {
+          status: "failed",
+          progress: false,
+          output: "",
+          error: setupFailure,
+        };
 
-        if (state.status !== "failed") {
+        if (attemptState.status !== "failed") {
           const result: RunResult = {
             runID,
             sessionID,
-            output: state.output,
-            status: state.status,
+            output: attemptState.output,
+            status: attemptState.status,
           };
           yield { type: "run.completed", result };
           return;
@@ -641,10 +758,10 @@ export async function createFoundry(
 
         await removeSession(runtime, prepared.created ? sessionID : undefined);
         const error =
-          state.error ??
+          attemptState.error ??
           new FoundryError({ code: "RUN_FAILED", message: "Run failed" });
 
-        if (!input.sessionID && !state.progress) {
+        if (!input.sessionID && !attemptState.progress) {
           if (error.kind === "model_unavailable") {
             const next = models[index + 1];
             if (next) {
@@ -664,7 +781,7 @@ export async function createFoundry(
               const result: RunResult = {
                 runID,
                 sessionID,
-                output: state.output,
+                output: attemptState.output,
                 status: "aborted",
               };
               yield { type: "run.completed", result };

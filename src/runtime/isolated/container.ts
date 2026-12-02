@@ -14,6 +14,7 @@ import path from "node:path";
 import { FoundryError, isFoundryError } from "../errors";
 import type { ResolvedIsolatedConfig } from "./config";
 import { GUARD_PLUGIN_ID } from "./configFile";
+import { createControlClient } from "./controlClient";
 import type {
   Executor,
   ReadinessClient,
@@ -43,6 +44,15 @@ export const SERVER_SOCKET_NAME = "server.sock";
 /** The proxy socket name inside the IPC directory. */
 export const PROXY_SOCKET_NAME = "proxy.sock";
 
+/** The control socket name inside the IPC directory. */
+export const CONTROL_SOCKET_NAME = "control.sock";
+
+/** The read-only control token mount inside the agent container. */
+export const CONTROL_TOKEN_MOUNT = "/opt/foundry/secrets/control-token";
+
+/** The writable capability state tmpfs inside the agent container. */
+export const CONTROL_STATE_MOUNT = "/run/foundry/state";
+
 const IPC_DIRECTORY_PREFIX = "foundry-ipc-";
 
 /** The default readiness poll interval. */
@@ -53,6 +63,8 @@ export const READINESS_TIMEOUT_MS = 10_000;
 
 /** The default deadline for one container CLI invocation. */
 export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+
+const CONTROL_PROBE_TIMEOUT_MS = 1_000;
 
 const CONTAINER_UID_FALLBACK = 1000;
 const CONTAINER_GID_FALLBACK = 1000;
@@ -81,12 +93,17 @@ export interface IsolatedContainer {
   baseURL: string;
   headers: Record<string, string>;
   serverPassword: string;
+  controlToken: string;
   ipcDir: string;
   socketPath: string;
+  controlSocketPath: string;
   networkName: string;
   waitReady(client: ReadinessClient): Promise<void>;
   close(): Promise<void>;
 }
+
+/** Probes the control `/health` endpoint as part of readiness. */
+export type ControlProbe = (socketPath: string, controlToken: string) => Promise<void>;
 
 /** Timing seams for readiness polling. */
 export interface ReadinessOptions {
@@ -113,6 +130,7 @@ export interface ContainerSetOptions {
   ipcRoots?: readonly string[];
   proxySocketTimeoutMs?: number;
   proxySocketIntervalMs?: number;
+  controlProbe?: ControlProbe;
 }
 
 const SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
@@ -428,7 +446,14 @@ function agentRunArgs(
   ownerPID: number,
   uid: number,
   gid: number,
-  files: { config: string; curated: string; manifest: string; password: string; sockets: string },
+  files: {
+    config: string;
+    curated: string;
+    manifest: string;
+    password: string;
+    controlToken: string;
+    sockets: string;
+  },
 ): string[] {
   return [
     "run",
@@ -453,6 +478,8 @@ function agentRunArgs(
     "/home/foundry/.local/share:rw,noexec,nosuid,size=64m,mode=1777",
     "--tmpfs",
     "/home/foundry/.local/state:rw,noexec,nosuid,size=16m,mode=1777",
+    "--tmpfs",
+    `${CONTROL_STATE_MOUNT}:rw,noexec,nosuid,size=8m,mode=0700,uid=${uid},gid=${gid}`,
     "--cap-drop",
     "ALL",
     "--security-opt",
@@ -469,6 +496,8 @@ function agentRunArgs(
     `type=bind,source=${files.manifest},destination=/opt/foundry/manifest.json,readonly`,
     "--mount",
     `type=bind,source=${files.password},destination=/opt/foundry/secrets/server-password,readonly`,
+    "--mount",
+    `type=bind,source=${files.controlToken},destination=${CONTROL_TOKEN_MOUNT},readonly`,
     "-e",
     "FOUNDRY_ROLE=agent",
     "-e",
@@ -479,6 +508,8 @@ function agentRunArgs(
     "FOUNDRY_MANIFEST=/opt/foundry/manifest.json",
     "-e",
     "FOUNDRY_PASSWORD_FILE=/opt/foundry/secrets/server-password",
+    "-e",
+    `FOUNDRY_CONTROL_TOKEN_FILE=${CONTROL_TOKEN_MOUNT}`,
     "-e",
     "HOME=/home/foundry",
     "-e",
@@ -554,14 +585,24 @@ function unwrapError(error: unknown): string {
 function readinessFailure(
   client: ReadinessClient,
   manifest: AgentManifest,
+  controlProbe?: () => Promise<void>,
 ): Promise<string | undefined> {
+  const control =
+    controlProbe === undefined
+      ? Promise.resolve(undefined)
+      : controlProbe().then(
+          () => undefined,
+          (error: unknown) => `control health failed: ${unwrapError(error)}`,
+        );
   return Promise.all([
     client.agent.list({ location: { directory: CONTAINER_WORKSPACE } }),
     client.plugin.list({ location: { directory: CONTAINER_WORKSPACE } }),
     client.model.list({ location: { directory: CONTAINER_WORKSPACE } }),
+    control,
   ]).then(
-    ([agents, plugins, models]) => {
+    ([agents, plugins, models, controlFailure]) => {
       try {
+        if (controlFailure !== undefined) return controlFailure;
         const missing: string[] = [];
         const agentIDs = new Set(unwrapList(agents).map((agent) => agent.id));
         for (const id of Object.keys(manifest.agents)) {
@@ -595,6 +636,15 @@ function readinessFailure(
 const defaultSleep = (milliseconds: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+const defaultControlProbe: ControlProbe = async (socketPath, controlToken) => {
+  await createControlClient({
+    controlSocketPath: socketPath,
+    controlToken,
+    timeoutMs: CONTROL_PROBE_TIMEOUT_MS,
+    handshakeTimeoutMs: CONTROL_PROBE_TIMEOUT_MS,
+  }).health();
+};
+
 async function waitForProxySocket(
   socketPath: string,
   timeoutMs: number,
@@ -617,6 +667,7 @@ function probeWithDeadline(
   manifest: AgentManifest,
   deadline: number,
   now: () => number,
+  controlProbe?: () => Promise<void>,
 ): Promise<string | undefined> {
   const remaining = deadline - now();
   if (remaining <= 0) return Promise.resolve(READINESS_TIMEOUT_MESSAGE);
@@ -625,9 +676,11 @@ function probeWithDeadline(
   const timedOut = new Promise<string>((resolve) => {
     timer = setTimeout(() => resolve(READINESS_TIMEOUT_MESSAGE), remaining);
   });
-  return Promise.race([readinessFailure(client, manifest), timedOut]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer);
-  });
+  return Promise.race([readinessFailure(client, manifest, controlProbe), timedOut]).finally(
+    () => {
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  );
 }
 
 /**
@@ -641,6 +694,7 @@ export async function waitForReadiness(
   client: ReadinessClient,
   manifest: AgentManifest,
   options: ReadinessOptions = {},
+  controlProbe?: () => Promise<void>,
 ): Promise<void> {
   const intervalMs = options.intervalMs ?? READINESS_INTERVAL_MS;
   const timeoutMs = options.timeoutMs ?? READINESS_TIMEOUT_MS;
@@ -651,7 +705,8 @@ export async function waitForReadiness(
   let timedOut = false;
 
   for (;;) {
-    const failure = (await probeWithDeadline(client, manifest, deadline, now)) ?? "";
+    const failure =
+      (await probeWithDeadline(client, manifest, deadline, now, controlProbe)) ?? "";
     if (failure === "") return;
     if (failure === READINESS_TIMEOUT_MESSAGE) timedOut = true;
     else lastFailure = failure;
@@ -699,7 +754,10 @@ export async function startContainerSet(
   const curatedDir = path.join(ipcDir, "curated");
   const manifestFile = path.join(ipcDir, "manifest.json");
   const passwordFile = path.join(ipcDir, "server-password");
+  const controlTokenFile = path.join(ipcDir, "control-token");
   const envFile = path.join(ipcDir, "proxy.env");
+  const controlSocketPath = path.join(socketsDir, CONTROL_SOCKET_NAME);
+  const controlProbe = options.controlProbe ?? defaultControlProbe;
 
   let closed: Promise<void> | undefined;
   let networkCreated = false;
@@ -755,6 +813,7 @@ export async function startContainerSet(
     writeFileSync(configFile, configContent, { mode: 0o600 });
     writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     writeFileSync(passwordFile, resolved.serverPassword, { mode: 0o600 });
+    writeFileSync(controlTokenFile, resolved.controlToken, { mode: 0o600 });
     writeFileSync(envFile, generateProxyEnvironment(resolved), { mode: 0o600 });
 
     await ensureImage(runner, resolved.image);
@@ -787,6 +846,7 @@ export async function startContainerSet(
         curated: curatedDir,
         manifest: manifestFile,
         password: passwordFile,
+        controlToken: controlTokenFile,
         sockets: socketsDir,
       }),
       "start the agent container",
@@ -796,7 +856,9 @@ export async function startContainerSet(
 
     const waitReady = async (client: ReadinessClient): Promise<void> => {
       try {
-        await waitForReadiness(client, manifest, options.readiness);
+        await waitForReadiness(client, manifest, options.readiness, () =>
+          controlProbe(controlSocketPath, resolved.controlToken),
+        );
       } catch (error) {
         await close();
         throw error;
@@ -809,8 +871,10 @@ export async function startContainerSet(
         Authorization: `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
       },
       serverPassword: resolved.serverPassword,
+      controlToken: resolved.controlToken,
       ipcDir,
       socketPath: path.join(socketsDir, SERVER_SOCKET_NAME),
+      controlSocketPath,
       networkName: resolved.networkName,
       waitReady,
       close,
@@ -864,8 +928,10 @@ export function createExecutor(
         baseURL: current.baseURL,
         headers: current.headers,
         serverPassword: current.serverPassword,
+        controlToken: current.controlToken,
         ipcDir: current.ipcDir,
         socketPath: current.socketPath,
+        controlSocketPath: current.controlSocketPath,
         networkName: current.networkName,
         waitReady: async (client) => {
           try {

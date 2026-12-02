@@ -23,8 +23,7 @@ Nothing queued — pick the next item from `Next`.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H7b | Per-turn capabilities: a `CapabilitySet` on runs/steps, an authenticated control endpoint inside the agent container, and per-root path policies | [isolated design §9](superpowers/specs/2026-12-01-isolated-executor-design.md#9-phasing) | H7a | L |
-| H4 | Safe defaults for isolated mode (deny, or ask only with a permission-answering path); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | H7b, H10 | S |
+| H4 | Safe defaults for isolated mode (deny, or ask only with a permission-answering path); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | H10 | S |
 | H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | — | L |
 | H9 | Repo-state artifacts: diff, commit or tree hash alongside text | #28 (lesson 5) | — | M |
 | H10 | Budgets on steps and workflows; per-run usage record | #28 (lessons 6 and 7) | H9 | M |
@@ -36,7 +35,7 @@ Nothing queued — pick the next item from `Next`.
 |----|------|-----------------|------------|------|
 | F2 | `foundry.config.ts` project config | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
 | F3 | Agents-as-tools and dynamic delegation | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | F1 | L |
-| F4 | Human-in-the-loop checkpoints | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | H7b | L |
+| F4 | Human-in-the-loop checkpoints | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
 | F5 | Run persistence, resumability and a workflow registry | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | — | L |
 | F6 | Workflow-level retry and continue-on-error policies | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | M |
 | F7 | Declarative workflow authoring | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
@@ -53,6 +52,7 @@ Nothing queued — pick the next item from `Next`.
 - [ ] npm scope and package name confirmed or renamed ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
 - [ ] GitHub private vulnerability reporting enabled
 - [x] Threat model updated for every implemented executor mode (H7a)
+- [x] Per-turn capabilities shipped (H7b)
 - [ ] Safe defaults shipped (H4)
 - [x] `SECURITY.md` and threat model in place (H5)
 - [ ] Personal environment details removed from examples and guides (#28)
@@ -66,6 +66,10 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H7b: Per-turn capabilities: a narrow-only `CapabilitySet` on runs and steps,
+  an authenticated control token/socket and per-session state, guard
+  enforcement, set/clear wiring, gated end-to-end coverage and docs (#55). H4
+  now depends on H10 only.
 - H7a: Isolated executor mode: credential-free container, model proxy,
   repository config suppression, confinement/denial guards, docs and threat
   model (#46–#50). Known gaps are tracked in

@@ -6,6 +6,8 @@ import { defineAgent } from "../../src/descriptors/agent";
 import { FoundryError } from "../../src/runtime/errors";
 import type { Foundry } from "../../src/runtime/foundry";
 import type { FoundryEvent } from "../../src/runtime/events";
+import type { CapabilitySet } from "../../src/runtime/capabilities";
+import type { WorkflowEvent } from "../../src/orchestration/events";
 
 function completed(output: string): FoundryEvent[] {
   return [
@@ -16,6 +18,7 @@ function completed(output: string): FoundryEvent[] {
 
 function fakeFoundry(scripts: Record<string, FoundryEvent[]>) {
   const prompts: Record<string, string> = {};
+  const capabilities: Record<string, CapabilitySet | undefined> = {};
   const agents = new Map(
     Object.keys(scripts).map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
   );
@@ -27,6 +30,7 @@ function fakeFoundry(scripts: Record<string, FoundryEvent[]>) {
     stream: (agent, input) => {
       const id = String(agent);
       prompts[id] = input.prompt;
+      capabilities[id] = input.capabilities;
       const events = scripts[id] ?? [];
       return (async function* () {
         for (const event of events) yield event;
@@ -34,7 +38,7 @@ function fakeFoundry(scripts: Record<string, FoundryEvent[]>) {
     },
     close: async () => {},
   };
-  return { foundry, prompts };
+  return { foundry, prompts, capabilities };
 }
 
 describe("streamWorkflow", () => {
@@ -558,5 +562,301 @@ describe("streamWorkflow parallel", () => {
     const { foundry } = fakeFoundry({ ra: aborted });
     const result = await runWorkflow(foundry, workflow, { prompt: "go" });
     expect(result.status).toBe("aborted");
+  });
+});
+
+describe("streamWorkflow capabilities", () => {
+  it("passes run capabilities to every step", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" },
+        { id: "b", agent: "agent-b", produces: { name: "two" }, prompt: () => "b" },
+      ],
+    });
+    const { foundry, capabilities } = fakeFoundry({
+      "agent-a": completed("A"),
+      "agent-b": completed("B"),
+    });
+    const caps: CapabilitySet = { tools: ["read"], allowShell: false };
+
+    await runWorkflow(foundry, workflow, { prompt: "go", capabilities: caps });
+
+    expect(capabilities["agent-a"]).toEqual(caps);
+    expect(capabilities["agent-b"]).toEqual(caps);
+  });
+
+  it("intersects workflow capabilities with a static step capability", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "one" },
+          prompt: () => "a",
+          capabilities: {
+            tools: ["read", "write"],
+            paths: ["/workspace/project/src"],
+            allowShell: false,
+          },
+        },
+      ],
+    });
+    const { foundry, capabilities } = fakeFoundry({ "agent-a": completed("A") });
+
+    await runWorkflow(foundry, workflow, {
+      prompt: "go",
+      capabilities: {
+        tools: ["read", "write", "shell"],
+        paths: ["/workspace/project"],
+        allowShell: true,
+      },
+    });
+
+    expect(capabilities["agent-a"]).toEqual({
+      tools: ["read", "write"],
+      paths: ["/workspace/project/src"],
+      allowShell: false,
+    });
+  });
+
+  it("resolves a function capability from the workflow context", async () => {
+    let observed: { prompt: string; artifact: unknown } | undefined;
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "seed", agent: "seeder", produces: { name: "code" }, prompt: () => "s" },
+        {
+          id: "review",
+          agent: "reviewer",
+          consumes: ["code"],
+          produces: { name: "feedback" },
+          prompt: () => "r",
+          capabilities: (ctx) => {
+            observed = { prompt: ctx.input.prompt, artifact: ctx.artifacts.code };
+            return { tools: ["read"] };
+          },
+        },
+      ],
+    });
+    const { foundry, capabilities } = fakeFoundry({
+      seeder: completed("CODE"),
+      reviewer: completed("FEEDBACK"),
+    });
+
+    await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(observed).toEqual({ prompt: "go", artifact: "CODE" });
+    expect(capabilities["reviewer"]).toEqual({ tools: ["read"] });
+  });
+
+  it("resolves step capabilities after when and skips the resolver for skipped steps", async () => {
+    let resolved = 0;
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "one" },
+          prompt: () => "a",
+          when: () => false,
+          capabilities: () => {
+            resolved += 1;
+            return { tools: ["read"] };
+          },
+        },
+      ],
+    });
+    const { foundry, capabilities } = fakeFoundry({ "agent-a": completed("A") });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "workflow.started",
+      "step.skipped",
+      "workflow.completed",
+    ]);
+    expect(resolved).toBe(0);
+    expect(capabilities["agent-a"]).toBeUndefined();
+  });
+
+  it("fails a sequential step with INVALID_DESCRIPTOR when the resolver throws", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "one" },
+          prompt: () => "a",
+          capabilities: () => {
+            throw new Error("no caps today");
+          },
+        },
+      ],
+    });
+    const { foundry, capabilities } = fakeFoundry({ "agent-a": completed("A") });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "workflow.started",
+      "step.failed",
+      "workflow.failed",
+    ]);
+    const failed = events.find((event) => event.type === "step.failed");
+    expect(failed?.type === "step.failed" && failed.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(failed?.type === "step.failed" && failed.error.stepID).toBe("a");
+    expect(failed?.type === "step.failed" && failed.error.message).toMatch(/no caps today/);
+    expect(capabilities["agent-a"]).toBeUndefined();
+  });
+
+  it("fails a sequential step with INVALID_DESCRIPTOR when the resolver returns invalid capabilities", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "one" },
+          prompt: () => "a",
+          capabilities: () => ({ tools: ["nope"] }) as never,
+        },
+      ],
+    });
+    const { foundry, capabilities } = fakeFoundry({ "agent-a": completed("A") });
+
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      stepID: "a",
+    });
+    expect(capabilities["agent-a"]).toBeUndefined();
+  });
+
+  it("preserves capability validation issue details on the step failure", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "one" },
+          prompt: () => "a",
+          capabilities: () => ({ tools: ["nope"] }) as never,
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": completed("A") });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "step.failed");
+    if (failure?.type !== "step.failed") throw new Error("expected step.failed");
+    expect(failure.error.details).toMatchObject({
+      issues: [expect.objectContaining({ path: ["tools", "0"] })],
+    });
+  });
+
+  it("fails a sequential step with INVALID_DESCRIPTOR for invalid workflow capabilities", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" }],
+    });
+    const { foundry, capabilities } = fakeFoundry({ "agent-a": completed("A") });
+
+    await expect(
+      runWorkflow(foundry, workflow, {
+        prompt: "go",
+        capabilities: { tools: ["read"], extra: true } as never,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR", stepID: "a" });
+    expect(capabilities["agent-a"]).toBeUndefined();
+  });
+
+  it("fails a parallel branch with INVALID_DESCRIPTOR instead of RUN_FAILED", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            {
+              id: "bad",
+              agent: "ra",
+              produces: { name: "fa" },
+              prompt: () => "a",
+              capabilities: () => ({ tools: ["unknown"] }) as never,
+            },
+            { id: "good", agent: "rb", produces: { name: "fb" }, prompt: () => "b" },
+          ],
+        },
+      ],
+    });
+    const { foundry, prompts, capabilities } = fakeFoundry({
+      ra: completed("A"),
+      rb: completed("B"),
+    });
+
+    const events: WorkflowEvent[] = [];
+    let last;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      last = event;
+    }
+
+    const failure = events.find(
+      (event) => event.type === "step.failed" && event.stepID === "bad",
+    );
+    expect(failure?.type === "step.failed" && failure.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(last?.type).toBe("workflow.failed");
+    expect(last?.type === "workflow.failed" && last.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(prompts["ra"]).toBeUndefined();
+    expect(prompts["rb"]).toBe("b");
+    expect(capabilities["ra"]).toBeUndefined();
+  });
+
+  it("fails a parallel branch with INVALID_DESCRIPTOR when the resolver throws", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            {
+              id: "bad",
+              agent: "ra",
+              produces: { name: "fa" },
+              prompt: () => "a",
+              capabilities: () => {
+                throw new Error("boom");
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({ ra: completed("A") });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "step.failed");
+    expect(failure?.type === "step.failed" && failure.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(failure?.type === "step.failed" && failure.error.message).toMatch(/boom/);
   });
 });

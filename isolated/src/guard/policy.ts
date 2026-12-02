@@ -12,6 +12,8 @@ export const WORKSPACE_ROOT = "/workspace";
 
 const SAFE_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "glob", "grep", "shell"]);
 
+const PATH_PERMISSION_ACTIONS: ReadonlySet<string> = new Set(["read", "write", "edit"]);
+
 const NETWORK_COMMANDS: ReadonlySet<string> = new Set([
   "curl",
   "wget",
@@ -131,6 +133,32 @@ export function isToolDenied(tool: string): boolean {
   return !SAFE_TOOLS.has(tool);
 }
 
+/** Returns whether a permission action's resources are paths confined by path capabilities. */
+export function isPathPermissionAction(action: string): boolean {
+  return PATH_PERMISSION_ACTIONS.has(action);
+}
+
+/** Validates that a search pattern is a non-empty string without a null byte. */
+export function requireSearchPattern(pattern: unknown): string {
+  if (typeof pattern !== "string" || pattern === "") {
+    throw new GuardViolationError("search pattern must be a non-empty string");
+  }
+  if (pattern.includes("\0")) {
+    throw new GuardViolationError("search pattern contains a null byte");
+  }
+  return pattern;
+}
+
+/** Validates that a glob pattern cannot escape its search root. */
+export function requireGlobPattern(pattern: unknown): string {
+  const value = requireSearchPattern(pattern);
+  const segments = value.split(/[\\/]+/);
+  if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value) || segments.includes("..")) {
+    throw new GuardViolationError(`search pattern escapes its root: ${value}`);
+  }
+  return value;
+}
+
 /** Patch is always denied in isolated phase 1. */
 export function patchDenied(): boolean {
   return true;
@@ -223,6 +251,66 @@ function resolveWithin(base: string, boundary: string, inputPath: string): strin
     throw new GuardViolationError(`path escapes its allowed root: ${inputPath}`);
   }
   return resolved;
+}
+
+function canonicalCapabilityRoot(
+  session: string,
+  root: string,
+  workspaceRoot: string,
+): string {
+  if (root.length === 0) throw new GuardViolationError("capability path must not be empty");
+  if (root.includes("\0")) {
+    throw new GuardViolationError("capability path contains a null byte");
+  }
+  const absolute = path.isAbsolute(root) ? root : path.resolve(session, root);
+  const resolved = realpathLoose(absolute);
+  if (!isWithin(session, resolved)) {
+    throw new GuardViolationError(`capability path escapes the session directory: ${root}`);
+  }
+  if (!isWithin(workspaceRoot, resolved)) {
+    throw new GuardViolationError(`capability path escapes the workspace root: ${root}`);
+  }
+  return resolved;
+}
+
+function resolveToolPathInRoots(
+  session: string,
+  workspaceRoot: string,
+  roots: readonly string[],
+  inputPath: string,
+): string {
+  if (roots.length === 0) {
+    throw new GuardViolationError("file tools are denied by the session capabilities");
+  }
+  const allowed = roots.map((root) =>
+    canonicalCapabilityRoot(session, root, workspaceRoot),
+  );
+  if (inputPath.length === 0) throw new GuardViolationError("path must not be empty");
+  if (inputPath.includes("\0")) throw new GuardViolationError("path contains a null byte");
+  const raw = path.isAbsolute(inputPath) ? inputPath : `${session}${path.sep}${inputPath}`;
+  const resolved = realpathLoose(raw);
+  if (!allowed.some((root) => isWithin(root, resolved))) {
+    throw new GuardViolationError(`path escapes its allowed root: ${inputPath}`);
+  }
+  return resolved;
+}
+
+/** Resolves a tool input's `path` under one of the capability roots. */
+export function resolveToolPathRoots(
+  sessionDir: string,
+  input: unknown,
+  roots: readonly string[] | undefined,
+  workspaceRoot: string = WORKSPACE_ROOT,
+): string {
+  const root = canonicalDirectory(workspaceRoot, "workspace root");
+  const session = canonicalDirectory(sessionDir, "session directory");
+  if (!isWithin(root, session)) {
+    throw new GuardViolationError("session directory is outside the workspace root");
+  }
+  if (!isRecord(input) || typeof input.path !== "string") {
+    throw new GuardViolationError("a path is required");
+  }
+  return resolveToolPathInRoots(session, root, roots ?? [session], input.path);
 }
 
 /**

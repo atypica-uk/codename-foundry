@@ -1434,3 +1434,57 @@ describe("createFoundry (embedded via injected host)", () => {
     });
   });
 });
+
+describe("createFoundry capabilities rejection", () => {
+  it("rejects capabilities in embedded mode before any host work", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capabilities: { tools: ["read"] } }),
+    );
+
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(error.message).toMatch(/isolated/i);
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects capabilities in client mode before any host work", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      runtime: { mode: "client", baseURL: "http://127.0.0.1:1" },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capabilities: { paths: ["/workspace"] } }),
+    );
+
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(error.message).toMatch(/isolated/i);
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects invalid capabilities in isolated mode before run.started", async () => {
+    const { host, calls } = fakeHost();
+    const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+    const foundry = await makeFoundry(host, {
+      modelPolicy: { tiers: { fast: model, balanced: model, powerful: model }, defaultTier: "balanced" },
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+      },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capabilities: { tools: ["nope"] } as never }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(calls).toEqual([]);
+  });
+});

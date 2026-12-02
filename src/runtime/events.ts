@@ -1,5 +1,6 @@
 import type { ConcreteModel } from "../descriptors/model";
 import type { Json } from "../types";
+import type { CapabilitySet } from "./capabilities";
 import { FoundryError } from "./errors";
 
 /** A file attached to a run. */
@@ -15,6 +16,8 @@ export interface RunInput {
   files?: Attachment[];
   sessionID?: string;
   signal?: AbortSignal;
+  /** Narrow the agent manifest for this run; only supported in isolated mode. */
+  capabilities?: CapabilitySet;
 }
 
 /** Terminal status of a run. */

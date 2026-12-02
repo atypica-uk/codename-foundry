@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { CONTROL_STATE_DIRECTORY } from "../../isolated/src/control";
 import { GUARD_PLUGIN_ID } from "../../isolated/src/guard";
 import { performClientHandshake } from "../../isolated/src/handshake";
 import {
@@ -24,6 +25,7 @@ import {
   SERVER_SOCKET_PATH,
   createAgentServerOptions,
   resolveConfigContent,
+  resolveControlStateDirectory,
   resolveServerPassword,
   startRelayPair,
 } from "../../isolated/src/server";
@@ -59,6 +61,10 @@ beforeAll(() => {
     { cwd: repoRoot, stdio: "pipe" },
   );
   mkdirSync(join(imageRoot, "opt/foundry"), { recursive: true });
+  copyFileSync(
+    join(buildRoot, "capabilityState.js"),
+    join(imageRoot, "opt/foundry/capabilityState.js"),
+  );
   copyFileSync(
     join(isolatedRoot, "src/guard/package.json"),
     join(buildRoot, "guard/package.json"),
@@ -135,6 +141,16 @@ describe("agent server entrypoint", () => {
     expect(PROXY_SOCKET_PATH).toBe("/run/foundry/proxy.sock");
     expect(DEFAULT_PROXY_SOCKET).toBe("/run/foundry/proxy.sock");
     expect(CURATED_CONFIG_DIRECTORY).toBe("/opt/foundry/config/curated");
+  });
+
+  it("ignores an empty control state directory override", () => {
+    expect(resolveControlStateDirectory({})).toBe(CONTROL_STATE_DIRECTORY);
+    expect(resolveControlStateDirectory({ FOUNDRY_CONTROL_STATE_DIR: "" })).toBe(
+      CONTROL_STATE_DIRECTORY,
+    );
+    expect(resolveControlStateDirectory({ FOUNDRY_CONTROL_STATE_DIR: "/tmp/state" })).toBe(
+      "/tmp/state",
+    );
   });
 });
 
@@ -237,6 +253,16 @@ describe("isolated image", () => {
     expect(dockerfile).toContain("/build/dist/guard /opt/foundry/guard");
     expect(dockerfile).toContain("/build/dist/plugins/guard /opt/foundry/plugins/guard");
     expect(dockerfile).toContain("/build/dist/handshake.js /opt/foundry/handshake.js");
+    expect(dockerfile).toContain("/build/dist/control.js /opt/foundry/control.js");
+    expect(dockerfile).toContain(
+      "/build/dist/capabilityState.js /opt/foundry/capabilityState.js",
+    );
+    expect(dockerfile).toContain("test -f dist/control.js");
+    expect(dockerfile).toContain("test -f dist/capabilityState.js");
+    expect(dockerfile).toContain("test -f dist/handshake.js");
+    expect(dockerfile).toContain("test -f /opt/foundry/control.js");
+    expect(dockerfile).toContain("test -f /opt/foundry/capabilityState.js");
+    expect(dockerfile).toContain("test -f /opt/foundry/handshake.js");
     expect(dockerfile).toContain("/opt/foundry/config/curated");
     expect(dockerfile).toContain("ARG FOUNDRY_UID");
     expect(dockerfile).toContain("ARG FOUNDRY_GID");
@@ -523,10 +549,10 @@ describeIntegration("isolated image smoke", () => {
         "const hooks = {};",
         'const context = { location: { directory: "/workspace" }, tool: { hook: async (_name, callback) => { hooks.tool = callback; return { dispose() {} }; } }, permission: { hook: async (_name, callback) => { hooks.permission = callback; return { dispose() {} }; } }, shell: { hook: async (_name, callback) => { hooks.shell = callback; return { dispose() {} }; } } };',
         "await plugin.setup(context);",
-        'const read = { tool: "read", input: { path: "smoke.txt" }, agent: "smoke" };',
+        'const read = { tool: "read", input: { path: "smoke.txt" }, agent: "smoke", sessionID: "ses_smoke" };',
         "await hooks.tool(read);",
         'let write = "allowed";',
-        'try { await hooks.tool({ tool: "write", input: { path: "written.txt" }, agent: "smoke" }); } catch { write = "denied"; }',
+        'try { await hooks.tool({ tool: "write", input: { path: "written.txt" }, agent: "smoke", sessionID: "ses_smoke" }); } catch { write = "denied"; }',
         "console.log(JSON.stringify({ read: read.input.path, write }));",
       ].join("\n");
       const guardOutput = execFileSync(
