@@ -142,6 +142,7 @@ function config(overrides: Partial<ProxyConfig> = {}): ProxyConfig {
       openai: "real-openai-key",
       anthropic: "real-anthropic-key",
       google: "real-google-key",
+      googlecount: "real-google-key",
       openrouter: "real-openrouter-key",
       mistral: "real-mistral-key",
     },
@@ -155,6 +156,7 @@ function config(overrides: Partial<ProxyConfig> = {}): ProxyConfig {
         "/models/*:generateContent",
         "/models",
       ]),
+      googlecount: route({ type: "query", parameter: "key" }, ["/models/*:countTokens"]),
       openrouter: route({ type: "bearer" }, ["/chat/completions", "/models"]),
       mistral: route({ type: "bearer" }, ["/chat/completions", "/models"]),
     },
@@ -285,10 +287,35 @@ describe("proxy authentication and routing", () => {
 
     expect(response.status).toBe(200);
     const url = new URL(upstream!.requests[0].url, "http://upstream");
-    expect(decodeURIComponent(url.pathname)).toBe("/models/gemini-1.5:generateContent");
+    expect(url.pathname).toBe("/models/gemini-1.5:generateContent");
     expect(url.searchParams.get("key")).toBe("real-google-key");
     expect(url.searchParams.get("alt")).toBe("sse");
     expect(url.searchParams.get("key")).not.toBe(TOKEN);
+  });
+
+  it("preserves Google action separators in forwarded paths", async () => {
+    const current = await setup();
+    upstream!.respond((request, write) => {
+      write(request.url);
+    });
+
+    const generate = await proxyRequest(
+      current.socketPath!,
+      "/google/models/gemini-1.5:generateContent?key=" + TOKEN,
+    );
+    const count = await proxyRequest(
+      current.socketPath!,
+      "/googlecount/models/gemini-1.5:countTokens?key=" + TOKEN,
+    );
+
+    expect(generate.status).toBe(200);
+    expect(generate.body).toBe("/models/gemini-1.5:generateContent?key=real-google-key");
+    expect(count.status).toBe(200);
+    expect(count.body).toBe("/models/gemini-1.5:countTokens?key=real-google-key");
+    expect(upstream!.requests.map((request) => request.url)).toEqual([
+      "/models/gemini-1.5:generateContent?key=real-google-key",
+      "/models/gemini-1.5:countTokens?key=real-google-key",
+    ]);
   });
 
   it("accepts the run token as x-api-key and as a query key", async () => {

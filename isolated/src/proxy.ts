@@ -351,7 +351,7 @@ function buildTarget(match: RouteMatch, upstream: Upstream): string {
   const encodedPath = `/${match.modelPath
     .slice(1)
     .split("/")
-    .map((segment) => encodeURIComponent(segment))
+    .map((segment) => encodeURIComponent(segment).replace(/%3A/gi, ":"))
     .join("/")}`;
   return `${upstream.basePath}${encodedPath}${search === "" ? "" : `?${search}`}`;
 }
