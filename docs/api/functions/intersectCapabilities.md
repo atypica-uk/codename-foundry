@@ -1,0 +1,30 @@
+[**@foundry/core**](../README.md)
+
+***
+
+[@foundry/core](../README.md) / intersectCapabilities
+
+# Function: intersectCapabilities()
+
+> **intersectCapabilities**(`a`?, `b`?): `undefined` \| [`CapabilitySet`](../interfaces/CapabilitySet.md)
+
+Intersects two capability sets into the narrowest set both permit.
+
+Tools intersect by membership (an empty set stays empty), path roots use
+containment (the nested root wins, disjoint sets become `[]`, and `undefined`
+means unconstrained), and `allowShell: false` wins over `true` or an omitted
+value. Returns `undefined` only when both sets are omitted.
+
+## Parameters
+
+### a?
+
+[`CapabilitySet`](../interfaces/CapabilitySet.md)
+
+### b?
+
+[`CapabilitySet`](../interfaces/CapabilitySet.md)
+
+## Returns
+
+`undefined` \| [`CapabilitySet`](../interfaces/CapabilitySet.md)

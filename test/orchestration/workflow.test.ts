@@ -66,6 +66,22 @@ describe("defineWorkflow", () => {
     expect(defineWorkflow(wf)).toBe(wf);
   });
 
+  it("accepts a static or function step capability", () => {
+    const staticCaps = { ...step("a", "x", "one"), capabilities: { tools: ["read"], allowShell: false } };
+    const functionCaps = { ...step("b", "y", "two"), capabilities: () => ({ paths: ["/workspace"] }) };
+    expect(defineWorkflow({ id: "w", steps: [staticCaps, functionCaps] })).toEqual({
+      id: "w",
+      steps: [staticCaps, functionCaps],
+    });
+  });
+
+  it("rejects a step capability that is neither an object nor a function", () => {
+    const wf = { id: "w", steps: [{ ...step("a", "x", "one"), capabilities: "read" as never }] };
+    expectInvalid(() => defineWorkflow(wf));
+    const arrayCaps = { id: "w", steps: [{ ...step("a", "x", "one"), capabilities: [] as never }] };
+    expectInvalid(() => defineWorkflow(arrayCaps));
+  });
+
   it("accepts a valid loop", () => {
     const wf = {
       id: "w",

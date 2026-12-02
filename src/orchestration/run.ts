@@ -6,11 +6,17 @@ import type {
   LoopDescriptor,
   ParallelDescriptor,
   StepDescriptor,
+  WorkflowContext,
   WorkflowDescriptor,
   WorkflowNode,
 } from "./workflow";
 import type { Foundry } from "../runtime/foundry";
 import type { RunResult } from "../runtime/events";
+import {
+  intersectCapabilities,
+  validateCapabilities,
+  type CapabilitySet,
+} from "../runtime/capabilities";
 import { newID } from "../runtime/ids";
 
 interface StepTag {
@@ -85,6 +91,36 @@ function resolveOutput(workflow: WorkflowDescriptor, artifacts: Record<string, u
   return artifacts[workflow.output];
 }
 
+function resolveCapabilities(
+  step: StepDescriptor,
+  input: WorkflowInput,
+  context: WorkflowContext,
+): CapabilitySet | undefined {
+  const workflow =
+    input.capabilities === undefined ? undefined : validateCapabilities(input.capabilities);
+  const stepCaps =
+    step.capabilities === undefined
+      ? undefined
+      : validateCapabilities(
+          typeof step.capabilities === "function" ? step.capabilities(context) : step.capabilities,
+        );
+  return intersectCapabilities(workflow, stepCaps);
+}
+
+function capabilityFailure(
+  workflow: WorkflowDescriptor,
+  step: StepDescriptor,
+  error: unknown,
+): WorkflowError {
+  const detail = error instanceof Error ? error.message : String(error);
+  return new WorkflowError({
+    code: "INVALID_DESCRIPTOR",
+    message: `Workflow "${workflow.id}" step "${step.id}" has invalid capabilities: ${detail}`,
+    cause: error,
+    stepID: step.id,
+  });
+}
+
 function abortedResult(
   workflowID: string,
   artifacts: Record<string, unknown>,
@@ -109,6 +145,15 @@ async function* executeStep(
     return { outcome: "skipped" };
   }
 
+  let capabilities: CapabilitySet | undefined;
+  try {
+    capabilities = resolveCapabilities(step, input, { input, artifacts: readContext });
+  } catch (error) {
+    const failure = capabilityFailure(workflow, step, error);
+    yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error: failure, ...tagFields };
+    return { outcome: "failed", error: failure };
+  }
+
   if (!foundry.agents.has(step.agent)) {
     const error = new WorkflowError({
       code: "UNKNOWN_AGENT",
@@ -131,6 +176,7 @@ async function* executeStep(
     directory: input.directory,
     files: input.files,
     signal: input.signal,
+    capabilities,
   })) {
     yield { type: "step.event", workflowID: workflow.id, stepID: step.id, event, ...tagFields };
     if (event.type === "run.completed") result = event.result;

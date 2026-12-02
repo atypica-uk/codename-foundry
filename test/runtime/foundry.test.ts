@@ -1434,3 +1434,35 @@ describe("createFoundry (embedded via injected host)", () => {
     });
   });
 });
+
+describe("createFoundry capabilities rejection", () => {
+  it("rejects capabilities in embedded mode before any host work", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capabilities: { tools: ["read"] } }),
+    );
+
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(error.message).toMatch(/isolated/i);
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects capabilities in client mode before any host work", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      runtime: { mode: "client", baseURL: "http://127.0.0.1:1" },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capabilities: { paths: ["/workspace"] } }),
+    );
+
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(error.message).toMatch(/isolated/i);
+    expect(calls).toEqual([]);
+  });
+});

@@ -4,6 +4,7 @@ import { resolveModels, type ConcreteModel } from "../descriptors/model";
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
 import { loadAgents } from "../loader/loadAgents";
+import { validateCapabilities } from "./capabilities";
 import { FoundryError, normalizeError } from "./errors";
 import {
   createEventTranslator,
@@ -516,6 +517,27 @@ export async function createFoundry(
   ): AsyncIterable<FoundryEvent> {
     const descriptor = resolveDescriptor(ref);
     const runID = newID("run");
+    if (input.capabilities !== undefined && !isolated) {
+      yield {
+        type: "run.failed",
+        error: new FoundryError({
+          code: "INVALID_DESCRIPTOR",
+          message: "Capabilities require the isolated runtime mode",
+        }),
+      };
+      return;
+    }
+    if (input.capabilities !== undefined) {
+      try {
+        validateCapabilities(input.capabilities);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid capability set"),
+        };
+        return;
+      }
+    }
     const models = resolveModels(descriptor.model, plan.policy);
     if (models.length === 0) {
       yield {

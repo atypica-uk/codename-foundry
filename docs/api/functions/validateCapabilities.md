@@ -1,0 +1,25 @@
+[**@foundry/core**](../README.md)
+
+***
+
+[@foundry/core](../README.md) / validateCapabilities
+
+# Function: validateCapabilities()
+
+> **validateCapabilities**(`input`): [`CapabilitySet`](../interfaces/CapabilitySet.md)
+
+Validates a capability set and returns it unchanged.
+
+Throws `FoundryError("INVALID_DESCRIPTOR")` for unknown keys, unknown tool
+names, non-string or empty entries, relative or traversal paths, null bytes,
+and a non-boolean `allowShell`.
+
+## Parameters
+
+### input
+
+`unknown`
+
+## Returns
+
+[`CapabilitySet`](../interfaces/CapabilitySet.md)

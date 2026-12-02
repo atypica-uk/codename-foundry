@@ -10,6 +10,14 @@ Input to a single agent run.
 
 ## Properties
 
+### capabilities?
+
+> `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md)
+
+Narrow the agent manifest for this run; only supported in isolated mode.
+
+***
+
 ### directory?
 
 > `optional` **directory**: `string`

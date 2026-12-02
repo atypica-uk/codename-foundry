@@ -55,6 +55,12 @@ export type {
   RunUsage,
   Attachment,
 } from "./runtime/events";
+export {
+  KNOWN_TOOLS,
+  intersectCapabilities,
+  validateCapabilities,
+  type CapabilitySet,
+} from "./runtime/capabilities";
 
 export {
   defineWorkflow,

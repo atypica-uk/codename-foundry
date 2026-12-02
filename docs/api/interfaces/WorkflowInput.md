@@ -10,6 +10,14 @@ Input to a workflow run.
 
 ## Properties
 
+### capabilities?
+
+> `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md)
+
+Narrow every step's capabilities; step capabilities are intersected with this baseline.
+
+***
+
 ### directory?
 
 > `optional` **directory**: `string`
