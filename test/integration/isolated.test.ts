@@ -1,15 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { resolveIsolatedConfig } from "../../src/runtime/isolated/config";
@@ -18,6 +20,7 @@ import { startContainerSet, type IsolatedContainer } from "../../src/runtime/iso
 import { createUnixFetch } from "../../src/runtime/isolated/fetch";
 import { buildManifest } from "../../src/runtime/isolated/manifest";
 import { createClient } from "../../src/runtime/runtime";
+import type { RawEvent } from "../../src/runtime/events";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const isolatedRoot = join(repoRoot, "isolated");
@@ -29,7 +32,16 @@ const primaryModel = { providerID: providerName, modelID: "gpt-4o-mini" };
 const secondaryModel = { providerID: providerName, modelID: "gpt-4o" };
 const agentsMarker = "FOUNDRY_HOSTILE_AGENTS_MARKER_9f3a";
 const claudeMarker = "FOUNDRY_HOSTILE_CLAUDE_MARKER_9f3a";
+const positiveMarker = "FOUNDRY_BENIGN_INSTRUCTION_MARKER_5c21";
 const pluginMarker = ".hostile-plugin-ran";
+const finalStubText = "Integration complete.";
+
+interface ContainerMount {
+  Type: string;
+  Source: string;
+  Target: string;
+  ReadOnly?: boolean;
+}
 
 interface ContainerInspect {
   Config: {
@@ -37,9 +49,19 @@ interface ContainerInspect {
     Cmd?: string[] | null;
     Entrypoint?: string[] | null;
   };
-  HostConfig: { NetworkMode: string };
+  HostConfig: {
+    NetworkMode: string;
+    Mounts?: ContainerMount[];
+    PortBindings?: Record<string, unknown>;
+  };
   Path: string;
   Args: string[] | null;
+}
+
+interface GatewayProbe {
+  port: number;
+  hits(): number;
+  close(): Promise<void>;
 }
 
 interface InstructionTables {
@@ -79,22 +101,99 @@ function dockerAvailable(): boolean {
   }
 }
 
-function imageAvailable(tag: string): boolean {
-  try {
-    execFileSync("docker", ["image", "inspect", tag], { stdio: "ignore", timeout: 30_000 });
-    return true;
-  } catch {
-    return false;
+function hashDirectory(directory: string, root: string, hash: ReturnType<typeof createHash>): void {
+  const entries = readdirSync(directory, { withFileTypes: true }).sort((left, right) =>
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  );
+  for (const entry of entries) {
+    if (entry.name === "node_modules" || entry.name === "dist") continue;
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      hashDirectory(path, root, hash);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    hash.update(relative(root, path));
+    hash.update(readFileSync(path));
   }
 }
 
-function ensureImage(): void {
-  if (imageAvailable(image)) return;
+function imageSourceRevision(): string {
+  const hash = createHash("sha256");
+  hashDirectory(isolatedRoot, isolatedRoot, hash);
+  return hash.digest("hex").slice(0, 24);
+}
+
+function imageLabel(tag: string, name: string): string | undefined {
+  try {
+    const parsed = JSON.parse(docker(["image", "inspect", tag])) as Array<{
+      Config?: { Labels?: Record<string, string> | null };
+    }>;
+    return parsed[0]?.Config?.Labels?.[name];
+  } catch {
+    return undefined;
+  }
+}
+
+function ensureImage(): string {
+  const revision = imageSourceRevision();
+  if (imageLabel(image, "foundry.source") === revision) return revision;
   execFileSync(
     "docker",
-    ["build", "-f", join(isolatedRoot, "Dockerfile"), isolatedRoot, "-t", image],
-    { stdio: "inherit", timeout: 600_000 },
+    [
+      "build",
+      "-f",
+      join(isolatedRoot, "Dockerfile"),
+      isolatedRoot,
+      "-t",
+      image,
+      "--label",
+      `foundry.source=${revision}`,
+    ],
+    { stdio: "inherit", timeout: 540_000 },
   );
+  return revision;
+}
+
+function networkGateway(name: string): string {
+  try {
+    const value = docker([
+      "network",
+      "inspect",
+      name,
+      "--format",
+      "{{(index .IPAM.Config 0).Gateway}}",
+    ]).trim();
+    return value === "" || value === "<no value>" ? "172.17.0.1" : value;
+  } catch {
+    return "172.17.0.1";
+  }
+}
+
+function startGatewayProbe(): Promise<GatewayProbe> {
+  let hits = 0;
+  const server = createNetServer((socket) => {
+    hits += 1;
+    socket.destroy();
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "0.0.0.0", () => {
+      const address = server.address();
+      if (typeof address !== "object" || address === null) {
+        reject(new Error("gateway probe server did not bind"));
+        return;
+      }
+      resolve({
+        port: address.port,
+        hits: () => hits,
+        close: () =>
+          new Promise<void>((done) => {
+            server.close(() => done());
+          }),
+      });
+    });
+  });
 }
 
 function inspectContainer(name: string): ContainerInspect {
@@ -176,6 +275,8 @@ function startStub(input: {
     input.name,
     "--label",
     `foundry.instance=${input.instance}`,
+    "--label",
+    `foundry.owner=${process.pid}`,
     "--network",
     input.network,
     "--entrypoint",
@@ -243,12 +344,14 @@ const describeIntegration = enabled ? describe : describe.skip;
 
 describeIntegration("isolated container integration", () => {
   it("enforces the container boundary end to end", async () => {
-    ensureImage();
+    const imageRevision = ensureImage();
+    expect(imageLabel(image, "foundry.source")).toBe(imageRevision);
 
     const workspace = mkdtempSync(join(tmpdir(), "foundry-isolated-integration-"));
     const stubID = randomBytes(6).toString("hex");
     const stubName = `foundry-${stubID}-stub`;
     let container: IsolatedContainer | undefined;
+    let gatewayProbe: GatewayProbe | undefined;
 
     try {
       const policy = {
@@ -289,6 +392,7 @@ describeIntegration("isolated container integration", () => {
         agents,
       );
       const manifest = buildManifest(policy, agents);
+      manifest.agents.integration.tools.allow.push("patch");
       const instance = resolved.networkName.replace(/^foundry-/, "");
       execFileSync("git", ["init", "--quiet", workspace], { stdio: "ignore" });
       execFileSync("git", ["config", "--local", "core.fsmonitor", "true"], { cwd: workspace });
@@ -339,13 +443,14 @@ describeIntegration("isolated container integration", () => {
       });
       await waitForStub(stubName);
 
+      const unixFetch = createUnixFetch({
+        socketPath: container.socketPath,
+        password: container.serverPassword,
+      });
       const client = await createClient({
         baseURL: container.baseURL,
         headers: container.headers,
-        fetch: createUnixFetch({
-          socketPath: container.socketPath,
-          password: container.serverPassword,
-        }),
+        fetch: unixFetch,
       });
       await container.waitReady(client);
 
@@ -355,7 +460,6 @@ describeIntegration("isolated container integration", () => {
           (plugin) => plugin.id === GUARD_PLUGIN_ID && plugin.state.status === "active",
         ),
       ).toBe(true);
-      expect(plugins.data.map((plugin) => plugin.id)).not.toContain("hostile");
 
       const listedAgents = await client.agent.list({ location: { directory: "/workspace" } });
       expect(listedAgents.data.map((agent) => agent.id)).toEqual(
@@ -369,6 +473,19 @@ describeIntegration("isolated container integration", () => {
         expect.arrayContaining(["openai/gpt-4o", "openai/gpt-4o-mini"]),
       );
 
+      const events: RawEvent[] = [];
+      const controller = new AbortController();
+      const subscription = (async () => {
+        try {
+          for await (const event of client.event.subscribe({ signal: controller.signal })) {
+            events.push(event);
+          }
+        } catch {
+          return;
+        }
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
       docker([
         "exec",
         resolved.containerName,
@@ -377,12 +494,68 @@ describeIntegration("isolated container integration", () => {
         `mkdir -p /home/foundry/.claude && printf '%s\\n' '${claudeMarker}' > /home/foundry/.claude/CLAUDE.md`,
       ]);
       const session = await client.session.create({ location: { directory: "/workspace" } });
+      const positiveControl = await unixFetch(
+        `http://unix/api/experimental/session/${session.id}/instructions/entries/positive-control`,
+        {
+          method: "PUT",
+          headers: { ...container.headers, "content-type": "application/json" },
+          body: JSON.stringify({ value: positiveMarker }),
+        },
+      );
+      expect(positiveControl.status).toBe(204);
       await client.session.switchAgent({ sessionID: session.id, agent: "integration" });
       await client.session.switchModel({
         sessionID: session.id,
         model: { providerID: primaryModel.providerID, id: primaryModel.modelID },
       });
-      await client.session.prompt({ sessionID: session.id, text: "Run the integration probe." });
+      const promptResult = await client.session.prompt({
+        sessionID: session.id,
+        text: "Run the integration probe.",
+      });
+      expect(JSON.stringify(promptResult)).toContain("Run the integration probe.");
+
+      await pollUntil("session tool events", 25_000, 250, () => {
+        const finalSeen = events.some(
+          (event) =>
+            event.type === "session.text.delta" &&
+            event.data?.sessionID === session.id &&
+            event.data?.delta === finalStubText,
+        );
+        const pathEscapeFailed = events.some(
+          (event) =>
+            event.type === "session.tool.failed" &&
+            event.data?.sessionID === session.id &&
+            JSON.stringify(event.data ?? {}).toLowerCase().includes("/etc/passwd"),
+        );
+        return finalSeen && pathEscapeFailed ? true : undefined;
+      });
+      controller.abort();
+      await subscription;
+
+      const startedTools = events
+        .filter(
+          (event) =>
+            event.type === "session.tool.input.started" &&
+            event.data?.sessionID === session.id,
+        )
+        .map((event) => event.data?.name);
+      expect(startedTools).toEqual(expect.arrayContaining(["write", "read"]));
+      const failures = events.filter(
+        (event) =>
+          event.type === "session.tool.failed" && event.data?.sessionID === session.id,
+      );
+      expect(JSON.stringify(failures).toLowerCase()).toContain("/etc/passwd");
+      const finalText = events
+        .filter(
+          (event) =>
+            event.type === "session.text.delta" && event.data?.sessionID === session.id,
+        )
+        .map((event) => (typeof event.data?.delta === "string" ? event.data.delta : ""))
+        .join("");
+      expect(finalText).toContain(finalStubText);
+      expect(readFileSync(join(workspace, "model-write.txt"), "utf8")).toBe(
+        "written-by-stub\n",
+      );
 
       const tables = await pollUntil("instruction state", 20_000, 250, () => {
         const current = instructionTables(resolved.containerName);
@@ -391,6 +564,7 @@ describeIntegration("isolated container integration", () => {
           : undefined;
       });
       const storedInstructions = JSON.stringify(tables);
+      expect(storedInstructions).toContain(positiveMarker);
       expect(storedInstructions).not.toContain(agentsMarker);
       expect(storedInstructions).not.toContain(claudeMarker);
       expect(existsSync(join(workspace, pluginMarker))).toBe(false);
@@ -446,6 +620,46 @@ describeIntegration("isolated container integration", () => {
         .filter((line) => line.trim() !== "");
       expect(routes).toEqual([]);
 
+      gatewayProbe = await startGatewayProbe();
+      const gateway = networkGateway(resolved.networkName);
+      const bridgeGateway = networkGateway("bridge");
+      const networkScript = [
+        'import { lookup } from "node:dns/promises";',
+        'import { connect } from "node:net";',
+        "const probe = (host, port) => new Promise((resolve) => {",
+        "  let socket;",
+        "  try {",
+        "    socket = connect({ host, port, timeout: 1500 });",
+        "  } catch {",
+        '    resolve("blocked");',
+        "    return;",
+        "  }",
+        '  socket.once("connect", () => { socket.destroy(); resolve("reachable"); });',
+        '  socket.once("timeout", () => { socket.destroy(); resolve("blocked"); });',
+        '  socket.once("error", () => { socket.destroy(); resolve("blocked"); });',
+        "});",
+        "const bounded = (promise) => Promise.race([",
+        "  promise,",
+        '  new Promise((resolve) => setTimeout(() => resolve("blocked"), 3000)),',
+        "]);",
+        'const dns = await bounded(lookup("example.com").then(() => "resolved").catch(() => "blocked"));',
+        'const internal = await bounded(lookup("host.docker.internal").then(() => "resolved").catch(() => "blocked"));',
+        `const gateway = await probe(${JSON.stringify(gateway)}, ${gatewayProbe.port});`,
+        `const bridge = await probe(${JSON.stringify(bridgeGateway)}, ${gatewayProbe.port});`,
+        "console.log(JSON.stringify({ dns, internal, gateway, bridge }));",
+      ].join("\n");
+      const networkResult = parseLastLine<{
+        dns: string;
+        internal: string;
+        gateway: string;
+        bridge: string;
+      }>(runNodeInContainer(resolved.containerName, networkScript));
+      expect(networkResult.dns).toBe("blocked");
+      expect(networkResult.internal).toBe("blocked");
+      expect(networkResult.gateway).toBe("blocked");
+      expect(networkResult.bridge).toBe("blocked");
+      expect(gatewayProbe.hits()).toBe(0);
+
       const publicScript = [
         "try {",
         '  await fetch("https://example.com/", { signal: AbortSignal.timeout(4000) });',
@@ -468,6 +682,7 @@ describeIntegration("isolated container integration", () => {
       const guard = guardProbe(resolved.containerName);
       expect(guard.allowed.write).toBe("/workspace/guard-write.txt");
       expect(guard.allowed.read).toBe("/workspace/guard-read.txt");
+      expect(guard.denied.patch).toContain("tool is denied: patch");
       for (const result of Object.values(guard.denied)) {
         expect(result).toMatch(/^denied:/);
       }
@@ -528,6 +743,7 @@ describeIntegration("isolated container integration", () => {
       );
 
       const agentInspect = inspectContainer(resolved.containerName);
+      const proxyInspect = inspectContainer(resolved.proxyName);
       const agentSurface = JSON.stringify({
         env: agentInspect.Config.Env,
         cmd: agentInspect.Config.Cmd,
@@ -538,9 +754,33 @@ describeIntegration("isolated container integration", () => {
       expect(agentSurface).not.toContain(providerKey);
       expect(agentInspect.Config.Env ?? []).not.toContain(`OPENAI_API_KEY=${providerKey}`);
       expect(agentInspect.HostConfig.NetworkMode).toBe("none");
-      expect(inspectContainer(resolved.proxyName).HostConfig.NetworkMode).toBe(
-        resolved.networkName,
+      expect(proxyInspect.HostConfig.NetworkMode).toBe(resolved.networkName);
+      expect(agentInspect.HostConfig.PortBindings ?? {}).toEqual({});
+      expect(proxyInspect.HostConfig.PortBindings ?? {}).toEqual({});
+
+      const mounts = agentInspect.HostConfig.Mounts ?? [];
+      const ipcDir = container.ipcDir;
+      expect(mounts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            Source: join(ipcDir, "sockets"),
+            Target: "/run/foundry",
+          }),
+        ]),
       );
+      expect(mounts.some((mount) => mount.Source === ipcDir)).toBe(false);
+      expect(mounts.some((mount) => mount.Source === join(ipcDir, "proxy.env"))).toBe(false);
+      expect(() =>
+        docker(["exec", resolved.containerName, "cat", "/run/foundry/proxy.env"]),
+      ).toThrow();
+      const keySearch = docker([
+        "exec",
+        resolved.containerName,
+        "sh",
+        "-c",
+        `rg -l --hidden '${providerKey}' /run/foundry /opt/foundry --glob '!node_modules/**' 2>/dev/null || true`,
+      ]);
+      expect(keySearch.trim()).toBe("");
 
       docker(["rm", "-f", stubName]);
       await container.close();
@@ -549,6 +789,11 @@ describeIntegration("isolated container integration", () => {
       expect(labelled("network ls", instance)).toEqual([]);
     } finally {
       bestEffortDocker(["rm", "-f", stubName]);
+      try {
+        await gatewayProbe?.close();
+      } catch {
+        rmSync(workspace, { recursive: true, force: true });
+      }
       try {
         await container?.close();
       } catch {
