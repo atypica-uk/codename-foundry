@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-02-per-turn-capabilities-design.md`
 
-**Delivery:** 1 (API/threading), 2 (control plane), 3 (guard), 4 (wiring + gated), 5 (docs) as small PRs.
+**Delivery:** 1 (API/threading), 2 (control plane), 3 (guard), 4 (wiring), 5 (gated + docs) as small PRs.
 
 ## Global Constraints
 
@@ -42,17 +42,17 @@
 **Files:**
 - Create: `src/runtime/capabilities.ts`
 - Modify: `src/runtime/events.ts`, `src/orchestration/workflow.ts`, `src/orchestration/run.ts`, `src/runtime/foundry.ts` (rejection), `src/index.ts`
-- Test: `test/runtime/capabilities.test.ts`, `test/orchestration/run.test.ts`, `test/orchestration/workflow.test.ts`
+- Test: `test/runtime/capabilities.test.ts`, `test/runtime/foundry.test.ts`, `test/orchestration/run.test.ts`, `test/orchestration/workflow.test.ts`
 
 **Interfaces:**
 - `CapabilitySet { tools?: string[]; paths?: string[]; allowShell?: boolean }`.
 - `KNOWN_TOOLS` (read/write/edit/glob/grep/shell/patch/cd; network/MCP names rejected).
-- `validateCapabilities(input: unknown): CapabilitySet` — types, non-empty strings, known tools, absolute paths, no `..`; paths are host paths (containment checked later).
-- `intersectCapabilities(a?: CapabilitySet, b?: CapabilitySet): CapabilitySet | undefined` — empty arrays stay empty; `allowShell` false wins.
+- `validateCapabilities(input: unknown): CapabilitySet` — types, non-empty strings, known tools, **unknown keys rejected**, absolute paths, no `..`/NUL; paths are host paths (containment checked later). A cap naming only known-but-unavailable tools filters to an empty set (deny all), never "ignore".
+- `intersectCapabilities(a?: CapabilitySet, b?: CapabilitySet): CapabilitySet | undefined` — tools intersect (empty stays empty); `allowShell` false wins; paths use containment-based roots (nested wins, disjoint → `[]`, undefined = unconstrained).
 - `WorkflowInput.capabilities?`, `StepDescriptor.capabilities?: CapabilitySet | ((ctx) => CapabilitySet)`.
 - `RunInput.capabilities?`.
 
-- [ ] Tests: valid/invalid shapes; unknown tool; relative path; `tools: []`; intersection (empty, allowShell, omitted); step resolver static/function/throw after `when`; effective caps passed to `foundry.stream` (fake foundry); embedded/client rejection before host work.
+- [ ] Tests: valid/invalid shapes (incl. unknown keys, `tools: ["patch"]`, null bytes); relative path; `tools: []`; intersection (tools, nested/disjoint paths, allowShell, omitted); step resolver static/function/throw/invalid after `when` on sequential and parallel nodes → `INVALID_DESCRIPTOR` step failures; effective caps passed to `foundry.stream`; embedded/client rejection in `foundry.test.ts` with no host/prompt work.
 - [ ] Implement; export types/functions; update JSDoc; regenerate docs.
 - [ ] Commit `feat: add per-turn capability types and workflow threading`.
 
@@ -63,17 +63,20 @@
 **Files:**
 - Modify: `src/runtime/isolated/config.ts`, `executor.ts`, `container.ts`
 - Create: `src/runtime/isolated/controlClient.ts`
-- Modify: `isolated/src/server.ts`; create `isolated/src/control.ts`
-- Test: `test/runtime/isolated/controlClient.test.ts`, `container.test.ts`, `test/isolated/control.test.ts`
+- Modify: `isolated/src/server.ts`; create `isolated/src/control.ts`, `isolated/src/capabilityState.ts`
+- Modify: `isolated/Dockerfile`
+- Test: `test/runtime/isolated/controlClient.test.ts`, `container.test.ts`, `configFile.test.ts`, `config.test.ts`, `wiring.test.ts`, `test/isolated/control.test.ts`, `image.test.ts`
 
 **Interfaces:**
-- `ResolvedIsolatedConfig.controlToken` (third random secret), `controlSocketPath` (`<ipc>/sockets/control.sock`).
+- `ResolvedIsolatedConfig.controlToken` (third random secret). `controlSocketPath` is derived in `startContainerSet` and returned by `IsolatedContainer`/`Executor.start()`, not stored in the resolved config.
 - `Executor.start()` returns `controlToken`, `controlSocketPath`.
-- `setCapabilities(sessionID, caps)` / `clearCapabilities(sessionID)` over the control socket using `assertHostSocketPath` + HMAC (`controlToken`) + Bearer; JSON `PUT /capabilities`, `DELETE /capabilities?sessionID=`.
-- Agent control server writes `/run/foundry/state/caps/<sessionID>.json` (0600, atomic rename) and serves health at `/health`.
+- `setCapabilities(sessionID, caps, signal?)` / `clearCapabilities(sessionID, signal?)` over the control socket using `assertHostSocketPath` + HMAC (`controlToken`) + Bearer; JSON `PUT /capabilities`, `DELETE /capabilities?sessionID=`; short timeouts.
+- `capabilityState.ts` is the shared writer/reader schema; session IDs must match `^[A-Za-z0-9_-]+$` before path construction.
+- Agent control server writes `/run/foundry/state/caps/<sessionID>.json` (0600, unique temp + rename) and serves `/health`.
 - `waitReady` includes control `/health`; failure → `RUNTIME_BOOT_FAILED`.
+- Dockerfile copies `dist/control.js`, `dist/capabilityState.js`, `dist/handshake.js` and build-checks them.
 
-- [ ] Tests: token is distinct from server/proxy; control token mounted read-only at `/opt/foundry/secrets/control-token`; state tmpfs arg; HMAC/token rejection; malformed body 400; state atomic/mode; delete; health; readiness fails without control.
+- [ ] Tests: token distinct and assertion updates in `config.test.ts`/`configFile.test.ts`/`wiring.test.ts`; control token mounted read-only; state tmpfs `mode=0700,size=8m`; HMAC/token rejection; malformed body/session ID 400; state atomic/mode; delete; unknown session 204; `{}` vs empty arrays; timeout/abort; health; readiness fails without control; Dockerfile copies and build-checks all modules.
 - [ ] Implement host client/server and args/mounts.
 - [ ] Commit `feat(isolated): add the capability control channel`.
 
@@ -86,10 +89,9 @@
 - Test: `test/isolated/guardPolicy.test.ts`, `guardPlugin.test.ts`
 
 **Interfaces:**
-- Guard reads `<state>/caps/<sessionID>.json` on each `tool.execute.before` and `permission.evaluate` (bounded cache keyed by session + mtime).
+- Guard reads `<state>/caps/<sessionID>.json` on each `tool.execute.before` and `permission.evaluate`; cache key includes mtime+size, never caches a missing file, evicts on `ENOENT`.
 - Effective tools = manifest allow ∩ caps.tools; empty caps = none; `allowShell:false` denies `shell`; paths: file tools must resolve under a cap root (or run dir when omitted); `paths: []` denies file tools.
-- Malformed/missing-unreadable state = deny-all; missing file = baseline.
-- `permission.evaluate` applies path caps to `resources`; ask still becomes deny.
+- Missing state or `{}` = baseline; malformed/unknown = deny-all. `permission.evaluate` narrows only file actions with path-shaped resources; malformed state sets `effect = "deny"`; shell is not constrained by path caps (tested/documented).
 
 - [ ] Tests: per-session tool narrowing/denial; shell denial; path roots, traversal/symlink/sibling; empty arrays; malformed state; two sessions isolated; baseline when absent; permission resource filtering.
 - [ ] Implement; no changes to session-independent shell rules.
@@ -101,15 +103,17 @@
 
 **Files:**
 - Modify: `src/runtime/foundry.ts`
-- Test: `test/runtime/isolated/wiring.test.ts`
+- Create: `src/runtime/isolated/capabilities.ts` with `mapCapabilityRoot(workspace, runDirectory, root)` (realpath of nearest existing ancestor; run-dir containment; sibling/symlink rejection; `[]` preserved)
+- Test: `test/runtime/isolated/wiring.test.ts`, `capabilities.test.ts`
 
 **Interfaces:**
-- In isolated mode, after the session is prepared and before `run.started`/prompt: map/validate capability paths to container paths, `setCapabilities(sessionID, effectiveCaps)`.
-- On every retry attempt (fresh session), set again; in `finally` (success, failure, abort) `clearCapabilities` best-effort.
-- A failed set → `run.failed` (`RUN_FAILED`, environment, details) before `run.started`. A failed clear is swallowed.
+- In isolated mode, after the session is prepared and before `run.started` on the first attempt: map/validate capability paths inside the run directory to container paths, `setCapabilities(sessionID, effectiveCaps, signal)`.
+- On every retry attempt (fresh session), set again; a per-attempt `try/finally` (prepare → set → abort check → attempt) clears caps for success, failure and abort.
+- No effective caps → `DELETE` (do not write `{}`).
+- A failed set on the first attempt → `run.failed` (`RUN_FAILED`, environment) before `run.started`; on a retry it fails after `run.started`. A failed clear is swallowed.
 - Non-isolated + caps → `INVALID_DESCRIPTOR` (from Task 1) before host start.
 
-- [ ] Tests: set before prompt with mapped paths; cleared on success/failure/abort; re-set per retry session; set failure event ordering; clear failure does not alter terminal result; direct + workflow step caps end-to-end with a fake control client.
+- [ ] Tests: mapped paths (under run dir, non-existent leaf, workspace sibling rejected, symlink escape, sibling prefix); set before prompt; cleared on success/failure/abort; re-set per retry session; set timeout/failure ordering (first vs retry); clear failure does not alter terminal; direct + workflow step caps with a fake control client; no-cap delete.
 - [ ] Implement.
 - [ ] Commit `feat(runtime): apply per-turn capabilities to isolated runs`.
 
@@ -123,7 +127,7 @@
 
 **Interfaces:** none public.
 
-- [ ] Gated test: same agent, two runs — a `tools: ["read"]` turn denies a `write` tool call, then a baseline turn allows it; a workflow step with narrower caps; state file is removed/overwritten; control auth required.
+- [ ] Gated test through `createFoundry` + `runWorkflow` (not a manual client) with the stub provider: same agent, two runs — a `tools: ["read"]` turn denies `write`, then a baseline turn allows it; a workflow step intersects narrower caps; a session created at `/workspace/sub` proves the guard's jail is the run directory; a path-cap turn without `allowShell:false` demonstrates that shell can still write (documented bypass); control auth is required; state is cleaned up.
 - [ ] Docs: capability shape, narrow-only, path space, shell/network limits, control token/readiness, per-step workflow usage, failure behavior; threat model updates (agent can tamper with its own state but cannot widen the manifest; control token reachable).
 - [ ] Roadmap: mark H7b done with PRs; move H4 dependency to H10 only if appropriate (H4 can now use per-turn deny defaults); update follow-ups (close any fixed, add new).
 - [ ] Run all checks incl. gated; regenerate docs.

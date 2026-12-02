@@ -25,7 +25,8 @@ agent's manifest; they never widen it.
   workflow can vary powers per step.
 - A per-session, authenticated control path from the host to the in-container
   guard.
-- Enforcement for: allowed tools, path roots, shell on/off, network tools.
+- Enforcement for: allowed tools, path roots, shell on/off. Network tools are
+  not cap-controlled in phase 1; they remain manifest-denied.
 - Narrow-only semantics; the agent manifest remains the ceiling.
 - Fail closed on malformed capability state or control failures.
 - Embedded/client modes reject a capability set explicitly rather than silently
@@ -51,14 +52,17 @@ interface CapabilitySet {
 ```
 
 - **Narrow-only.** Effective tools = manifest allow ∩ run caps ∩ step caps
-  (when present), minus manifest denies. An explicit empty `tools` denies all.
-  A known tool that the manifest does not allow is ignored; an unknown tool name
-  is an `INVALID_DESCRIPTOR` (a typo should fail loudly).
-- **Paths.** Omitted = the run directory (today's jail), never the whole
-  workspace. When present, each root must realpath (or its nearest existing
-  ancestor realpath) inside the run directory; a cap cannot widen outside it.
-  `paths: []` denies all file tools. Roots are host paths at the API boundary
-  and container paths on the wire (see §5).
+  (when present), minus manifest denies. A cap naming only known-but-unavailable
+  tools filters to an empty set, which denies all (it never silently leaves the
+  manifest allow in force). An unknown tool name or an unknown key is an
+  `INVALID_DESCRIPTOR` (typos must fail loudly). Arrays are `readonly string[]`.
+- **Paths.** Omitted = today's run-directory jail; a cap cannot widen it. When
+  present, each root must resolve inside the run directory. `paths: []` denies
+  all file tools. **Path intersection is containment-based:** a root inside
+  another wins; disjoint root sets intersect to `[]` (deny all); `undefined`
+  means unconstrained. Path caps constrain file tools only — `shell` can still
+  touch anything in the run directory, so pair a path cap with
+  `allowShell:false` (or exclude `shell` from `tools`) for a read-only turn.
 - **Shell.** `allowShell: false` removes the `shell` tool for the session.
   `allowShell: true` does not add it when the manifest lacks it. Shell commands
   spawned internally by OpenCode (formatter/LSP) have no session identity and
@@ -84,9 +88,10 @@ host (Foundry)                agent container
 
 - A third per-instance secret, **controlToken**, is generated with the server
   password and proxy token. `Executor.start()` returns it plus
-  `controlSocketPath` with the existing `ipcDir`/`socketPath`. The token is
-  mounted read-only at `/opt/foundry/secrets/control-token` (mode 0600), beside
-  the server password.
+  `controlSocketPath` with the existing `ipcDir`/`socketPath`.
+  `ResolvedIsolatedConfig` carries only the token; the socket path is derived
+  from the IPC dir in `startContainerSet`. The token is mounted read-only at
+  `/opt/foundry/secrets/control-token` (mode 0600), beside the server password.
 - The agent entrypoint starts a small control HTTP server on
   `/run/foundry/control.sock`, requiring the control-token HMAC handshake and a
   `Authorization: Bearer <controlToken>` header on every request.
@@ -103,19 +108,29 @@ host (Foundry)                agent container
   `/workspace` and `realpathLoose` for create targets.
 - Host calls `PUT /capabilities { sessionID, capabilities }` before the prompt
   and `DELETE /capabilities?sessionID=…` after the run (including failures,
-  aborts and retries). The control server validates and writes the state file
-  atomically at mode 0600.
-- The agent gets a writable tmpfs at `/run/foundry/state` (not shared with the
-  host). Only `sockets/` remains shared. The guard reads the state file for the
-  event's session ID on each tool/permission check; a missing file means
-  baseline, a malformed file means deny-all.
+  aborts and retries). Session IDs are validated (`^[A-Za-z0-9_-]+$`, bounded
+  length) before path construction. The control server validates and writes the
+  state file atomically at mode 0600 using a unique temp file; the control
+  server and guard share one schema module so field names cannot drift.
+- **No effective caps** means `DELETE` (removing any stale file for the session),
+  not writing `{}`. A state file containing `{}` is baseline; `tools: []` /
+  `paths: []` deny; malformed or unknown-shape state denies all.
+- Control requests have a short timeout and accept the run's `AbortSignal`; a
+  set timeout is `RUN_FAILED`, a clear timeout is swallowed.
+- The agent gets a writable tmpfs at `/run/foundry/state`
+  (`mode=0700,size=8m`), not shared with the host. Only `sockets/` remains
+  shared. The guard reads the state file per tool/permission call; missing =
+  baseline, malformed = deny-all, and it does **not** cache missing files
+  (cache key includes mtime+size, evicted on `ENOENT`).
 - **Hook matrix:** `tool.execute.before` is the authoritative per-session
   enforcement point (it carries `sessionID`/`agent`), covering tools, paths and
   `allowShell:false`. `permission.evaluate` also has a session and applies path
-  caps to its `resources` for edit/read actions. `shell.create.before` has no
-  session identity, so it keeps only the existing session-independent rules
-  (workdir/env/git/deny-list); per-session shell denial happens by denying the
-  `shell` tool before it runs.
+  caps only to file actions with path-shaped resources; other resources are not
+  narrowed there (the tool hook is authoritative). A malformed state sets
+  `effect = "deny"` with a message rather than throwing. `shell.create.before`
+  has no session identity, so it keeps only the existing session-independent
+  rules (workdir/env/git/deny-list); per-session shell denial happens by denying
+  the `shell` tool before it runs.
 - A clear (`DELETE`) is best-effort and never changes a terminal event: the next
   run always writes a fresh capability state (or an empty one), so a stale file
   cannot persist across runs. There is no new event for a failed clear.
@@ -139,13 +154,16 @@ host (Foundry)                agent container
 
 - Invalid `CapabilitySet` (tools/paths types, unknown tool name, path outside
   the run directory, bad resolver) → `INVALID_DESCRIPTOR` before the prompt.
-- Control request/auth failure → `run.failed` (`RUN_FAILED`, environment),
-  before `run.started`, with the control error message.
+- Control request/auth failure on the first attempt → `run.failed`
+  (`RUN_FAILED`, environment) before `run.started`; on a retry (after
+  `run.started`) it fails the attempt. A per-attempt `try/finally` covers
+  prepare → set → abort check → attempt, so a clear runs even for an abort
+  immediately after set.
 - Malformed capability state in the guard → deny all tools for that session
   (fail closed) and report tool errors.
 - A failed clear never changes a terminal event and is never reported as a run
-  failure; the next run overwrites the state. Container `close()` removes the
-  tmpfs.
+  failure; the next run writes a fresh per-session file (stale files are never
+  read for a new session). Container `close()` removes the tmpfs.
 
 ## 8. Security Notes
 
@@ -159,26 +177,36 @@ host (Foundry)                agent container
 
 ## 9. Testing
 
-- Unit: normalization/intersection; path containment (traversal, symlink,
-  sibling prefix); embedded/client rejection; step resolver (static/function/
-  throwing); validation errors.
-- Control: auth (token/HMAC), malformed bodies, state file mode/atomicity,
-  clear/delete, unknown session.
-- Guard: per-session tools/paths/shell/network; missing state = baseline;
-  malformed = deny-all; session isolation.
-- Wiring: host sets caps before prompt, clears after success/failure/abort,
-  sets again on retry; control failure fails before `run.started`.
-- Gated: same agent runs twice — a narrowed read-only turn denies `write`, the
-  next turn allows it; a workflow step overrides a step's caps; state cleared.
-- Regression: embedded/client unchanged without capabilities.
+- Unit: normalization/intersection (tools incl. known-but-unavailable; paths
+  nested/disjoint/one-sided; allowShell); unknown keys/tools; null bytes;
+  embedded/client rejection with no host work; step resolver
+  (static/function/throwing/invalid) on sequential and parallel nodes.
+- Control: auth (token/HMAC), malformed bodies, session-ID validation, state
+  file mode/atomicity, `{}` vs empty arrays, delete/unknown session (204),
+  timeouts/abort, readiness failure without control.
+- Guard: per-session tools/paths/shell; missing = baseline, `{}` = baseline,
+  malformed/unknown = deny-all; no negative caching; two sessions isolated;
+  permission resource filtering; shell bypass of path caps (documented, tested).
+- Paths: host `mapCapabilityRoot` under the run directory, non-existent leaf,
+  symlink escape, sibling prefix; container mapping.
+- Wiring: set before prompt, clear after success/failure/abort; retry sets
+  again; first-attempt vs retry failure ordering; control timeout.
+- Gated: `createFoundry` + `runWorkflow` (not a manual client) with a stub
+  provider; a read-only turn denies `write` while the next allows it; a step
+  override; a session at `/workspace/sub` proves the guard's jail is the run
+  directory; state cleanup.
 
 ## 10. Phasing
 
-1. Public type, validation, `RunInput`/`StepDescriptor`, workflow threading,
-   embedded/client rejection.
-2. Control token/socket/state tmpfs, agent control server, host control client.
-3. Guard per-session enforcement.
-4. Runtime wiring (set/clear/retry) and gated integration.
+1. Public type, validation, `RunInput`/`WorkflowInput`/`StepDescriptor`,
+   workflow threading with `INVALID_DESCRIPTOR` step failures, embedded/client
+   rejection.
+2. Control token/socket/state tmpfs, agent control server + shared schema,
+   host control client with timeouts, Dockerfile/image copy, readiness.
+3. Guard per-session enforcement (tools/paths/shell, permission resources,
+   no negative cache).
+4. Runtime wiring (map roots, set/clear/retry, no-cap delete) and gated
+   integration through `createFoundry`/`runWorkflow`.
 5. Docs, threat model, roadmap, follow-ups.
 
 ## 11. Decisions
