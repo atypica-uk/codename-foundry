@@ -98,7 +98,8 @@ Always (in the container, `cwd` = run directory):
 
 1. `git status --porcelain=v1 -z --untracked-files=normal --ignore-submodules=none`
    (cap 4 MiB, configurable `statusLimitBytes`; exceeding it fails).
-2. `git ls-files --others` — list every untracked file.
+2. `git ls-files --others --exclude-standard` — list untracked, non-ignored
+   files (cap 4 MiB; exceeding it fails).
 3. Render `status` from the NUL records (renames consume both paths);
    `changedFiles` is the union of status paths and untracked files; `dirty` is
    non-empty.
@@ -169,7 +170,8 @@ rejects `RunInput.capture` in non-isolated modes.
 - Diffs and status can contain secrets from tracked files and paths. Artifacts
   live in memory and in the workflow result; they are sensitive.
 - Capture is **best-effort, not tamper-evident**: the agent owns the workspace
-  and can rewrite history, hide changes or alter Git's output inside the jail.
+  and can rewrite history, hide changes (including via `.gitignore` or
+  `.git/info/exclude`), set index flags, or alter Git's output inside the jail.
   It can also read the control token and call the endpoint itself; the endpoint
   only runs read-only Git in the workspace.
 - A repository can be expensive to scan; per-command timeouts and output caps
