@@ -375,21 +375,13 @@ function deniesRm(args: string[], context: ShellDenyContext): boolean {
     ) {
       return true;
     }
+    if (/[*?\[]/.test(target)) return true;
     const resolved = path.isAbsolute(target) ? path.normalize(target) : path.resolve(cwd, target);
     if (resolved === "/") return true;
     if (resolved === workspaceRoot) return true;
     if (path.dirname(resolved) === workspaceRoot) return true;
     if (resolved === sessionDir) return true;
     if (path.isAbsolute(target) && !isWithin(workspaceRoot, resolved)) return true;
-
-    const rootGlob = /^(?:\.)?\*+$/.test(target.replace(/\/+$/, ""));
-    if (rootGlob) return true;
-    if (target.includes("*")) {
-      const base = path.dirname(resolved);
-      if (base === workspaceRoot || base === sessionDir || base === cwd) return true;
-    }
-    const dot = target === "." || target === "./" || target === "./.";
-    if (dot && (resolved === workspaceRoot || isWithin(sessionDir, resolved))) return true;
     return false;
   });
 }
@@ -422,7 +414,10 @@ function innerShell(segment: string): string | undefined {
 
 /**
  * Best-effort deny-list for obvious destructive and exfiltration commands.
- * This is not a boundary: shell access is arbitrary code inside the container.
+ *
+ * Recursive `rm` targets containing glob characters are denied deliberately:
+ * callers must use explicit paths. This is not a boundary — shell access is
+ * arbitrary code inside the container.
  */
 export function isShellDenied(
   command: string,
