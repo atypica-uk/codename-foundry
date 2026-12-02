@@ -250,8 +250,7 @@ repository OpenCode configuration and instructions, and general egress. It does
 - **Proxy key scope.** While the run lives, the proxy can use the real provider
   key for any allowed model path under the configured base URL, including on
   custom/unknown routes where the path allowlist is `*` (any path under that
-  base URL).
-  behalf of a malicious agent. There are no per-call credentials or budgets.
+  base URL). There are no per-call credentials or budgets.
 - **No budgets or usage records yet (roadmap H10)** and **no per-turn
   capabilities yet (roadmap H7b)**. An agent's tool allowlist is fixed for the
   whole run.
@@ -259,6 +258,9 @@ repository OpenCode configuration and instructions, and general egress. It does
   privileged, and a caller-supplied image is trusted. A hard kill can leave
   labelled containers, the network and the IPC directory behind; the runtime
   does not reap them automatically.
+
+Smaller known gaps are tracked in
+[isolated-executor-followups.md](../isolated-executor-followups.md).
 
 ## Requirements and providers
 
