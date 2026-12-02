@@ -113,8 +113,8 @@ Always (in the container, `cwd` = run directory):
    (or the empty tree when unborn). Stream stdout, stop and kill at 1 MiB,
    resolve with `truncated: true`; the kill is expected, not a failure.
 
-Git invocation: `spawn` (no shell), stdin ignored, stderr capped, each command
-`min(5 s, remaining budget)`. One capture has a total `captureTimeoutMs`
+Git invocation: `spawn` (no shell), stdin ignored, stderr capped at 64 KiB,
+each command `min(5 s, remaining budget)`. One capture has a total `captureTimeoutMs`
 (default 15 s) covering every command; the control client and server use a
 deadline derived from it (see §6). Environment and config are fixed for
 predictability:
@@ -154,12 +154,14 @@ a capture failure.
 - `FoundryErrorCode` gains `REPO_STATE_FAILED`.
 - `defineWorkflow` validates capture, reserves repo artifact names, and rejects
   capture in parallel. `streamWorkflow` re-validates a raw descriptor at entry.
+- `ControlClientOptions` gains `captureTimeoutMs` (default 15 s), passed by the
+  runtime.
 - The control protocol gains `POST /repo-state` with body
   `{ directory: string; capture: RepoCapture[] | "all" }`, returning a
   `RepoState`; success 200, validation errors 400, auth 401, capture failure 500
   as `{ error: string }`. `directory` must be an absolute path whose realpath
   is contained in the configurable `workspaceRoot` (default `/workspace`). The
-  host client caps the response at 10 MiB and validates the `RepoState` shape
+  host client caps the response at 16 MiB and validates the `RepoState` shape
   before returning it; any transport, auth, timeout, shape or status failure is
   reported as `REPO_STATE_FAILED`.
 
