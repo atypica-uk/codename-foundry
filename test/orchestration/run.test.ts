@@ -741,6 +741,33 @@ describe("streamWorkflow capabilities", () => {
     expect(capabilities["agent-a"]).toBeUndefined();
   });
 
+  it("preserves capability validation issue details on the step failure", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          produces: { name: "one" },
+          prompt: () => "a",
+          capabilities: () => ({ tools: ["nope"] }) as never,
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": completed("A") });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "step.failed");
+    if (failure?.type !== "step.failed") throw new Error("expected step.failed");
+    expect(failure.error.details).toMatchObject({
+      issues: [expect.objectContaining({ path: ["tools", "0"] })],
+    });
+  });
+
   it("fails a sequential step with INVALID_DESCRIPTOR for invalid workflow capabilities", async () => {
     const workflow = defineWorkflow({
       id: "w",

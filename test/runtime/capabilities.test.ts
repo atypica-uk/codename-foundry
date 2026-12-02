@@ -137,6 +137,21 @@ describe("intersectCapabilities", () => {
     expect(intersectCapabilities({ paths: ["/workspace/a"] }, { paths: ["/workspace/b"] })).toEqual({
       paths: [],
     });
+    expect(
+      intersectCapabilities(
+        { paths: ["/workspace/a", "/workspace/b"] },
+        { paths: ["/workspace/c", "/workspace/d"] },
+      ),
+    ).toEqual({ paths: [] });
+  });
+
+  it("prunes redundant ancestors when intersecting multiple roots", () => {
+    expect(
+      intersectCapabilities(
+        { paths: ["/workspace/a", "/workspace/b", "/workspace/c"] },
+        { paths: ["/workspace", "/workspace/b/nested"] },
+      ),
+    ).toEqual({ paths: ["/workspace/a", "/workspace/b/nested", "/workspace/c"] });
   });
 
   it("keeps an empty path set empty (deny all)", () => {
@@ -148,6 +163,12 @@ describe("intersectCapabilities", () => {
     expect(intersectCapabilities({ paths: ["/workspace/a"] }, { paths: ["/workspace/ab"] })).toEqual({
       paths: [],
     });
+    expect(
+      intersectCapabilities(
+        { paths: ["/workspace/a", "/workspace/ab"] },
+        { paths: ["/workspace/a", "/workspace/abc"] },
+      ),
+    ).toEqual({ paths: ["/workspace/a"] });
   });
 
   it("leaves paths unconstrained when only one side specifies them", () => {

@@ -19,7 +19,7 @@ export interface CapabilitySet {
 }
 
 /** Tool names a capability set may reference; the manifest still filters unavailable ones. */
-export const KNOWN_TOOLS: readonly string[] = [
+export const KNOWN_TOOLS: readonly string[] = Object.freeze([
   "read",
   "write",
   "edit",
@@ -28,7 +28,7 @@ export const KNOWN_TOOLS: readonly string[] = [
   "shell",
   "patch",
   "cd",
-];
+]);
 
 const knownTools = new Set(KNOWN_TOOLS);
 
@@ -70,7 +70,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Validates a capability set and returns it unchanged.
+ * Validates a capability set and returns the validated set.
  *
  * Throws `FoundryError("INVALID_DESCRIPTOR")` for unknown keys, unknown tool
  * names, non-string or empty entries, relative or traversal paths, null bytes,
@@ -135,7 +135,7 @@ function intersectPaths(
 
   const unique = [...new Set(roots)];
   return unique.filter(
-    (root) => !unique.some((other) => other !== root && contains(other, root)),
+    (root) => !unique.some((other) => other !== root && contains(root, other)),
   );
 }
 

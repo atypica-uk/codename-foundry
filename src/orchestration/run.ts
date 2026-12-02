@@ -1,6 +1,6 @@
 import { parseArtifact } from "./artifacts";
 import { WorkflowError } from "./errors";
-import { normalizeError } from "../runtime/errors";
+import { isFoundryError, normalizeError } from "../runtime/errors";
 import type { WorkflowEvent, WorkflowInput, WorkflowResult } from "./events";
 import type {
   LoopDescriptor,
@@ -113,9 +113,13 @@ function capabilityFailure(
   error: unknown,
 ): WorkflowError {
   const detail = error instanceof Error ? error.message : String(error);
+  const cause = isFoundryError(error) ? error : undefined;
   return new WorkflowError({
     code: "INVALID_DESCRIPTOR",
     message: `Workflow "${workflow.id}" step "${step.id}" has invalid capabilities: ${detail}`,
+    details: cause?.details,
+    kind: cause?.kind,
+    retryable: cause?.retryable,
     cause: error,
     stepID: step.id,
   });
