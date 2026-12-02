@@ -1,16 +1,18 @@
 # Foundry Threat Model
 
-**Status:** current as of 2026-12-01. Covers the executor modes that exist:
-`embedded` (default) and `client`. The isolated executor is planned, not
-implemented; its requirements are listed at the end so that mode does not
-repeat the gaps described here.
+**Status:** current as of 2026-12-02. Covers every implemented executor mode:
+`embedded` (default), `client` and `isolated`.
 
 ## 1. What Foundry is
 
 Foundry is a framework for defining and running agents on top of OpenCode. It
 composes prompts, agent descriptors, model policy and workflows, and hands work
-to an OpenCode host. It does **not** provide a sandbox, a filesystem jail, a
-network boundary, a credential broker or a model proxy.
+to an OpenCode host.
+
+Embedded and client modes do **not** provide a sandbox, a filesystem jail, a
+network boundary, a credential broker or a model proxy. Isolated mode adds a
+container boundary, a model proxy and defense-in-depth guards, but it is not a
+hard multi-tenant sandbox and has explicit residual risks (section 7).
 
 Security therefore depends on the mode, the host, the repository being worked
 on and how the caller configures agents and tools.
@@ -19,12 +21,15 @@ on and how the caller configures agents and tools.
 
 | Component | Trusted? | Notes |
 | --- | --- | --- |
-| Caller's code and configuration | Trusted | Chooses the directory, agents, tools, model policy and permissions. |
+| Caller's code and configuration | Trusted | Chooses the directory, agents, tools, model policy, permissions and isolated workspace. |
 | Target repository content | **Untrusted** | May contain prompt injection **and OpenCode project configuration, plugins and MCP servers**. |
 | Agent markdown | Trusted only if you trust its source | Parsed into descriptors and prompts; it is instructions, not executable code. |
-| Custom tools and OpenCode plugins | Trusted only if you trust their source | Executed in-process; a malicious one is code execution. |
+| Custom tools and OpenCode plugins | Trusted only if you trust their source | Executed in-process in embedded/client mode; isolated mode rejects custom tools and does not load repository plugins. |
 | OpenCode host (embedded) | Runs with the caller's privileges | Same process, filesystem, environment and credentials. |
 | OpenCode server (client mode) | A remote service you trust | Owns agents, tools, permissions and configuration; Foundry adds no protection. |
+| Isolated agent container | **Untrusted** | No provider credentials and no network; the workspace is read-write; shell is arbitrary inside the container. |
+| Isolated proxy container | Trusted with provider keys | The only component with egress; attached to a per-instance network the agent is not on. |
+| Container runtime and daemon (Docker/Podman) | Trusted and privileged | A compromised daemon or a caller-supplied malicious image defeats the boundary. |
 | Model providers | External | Receive prompts, attachments and workflow artifacts. |
 | Events, logs and rendered output | Sensitive | May contain code, file contents, tool input and secrets. |
 
@@ -63,10 +68,51 @@ session operations, and receives events.
 - Whether the remote server is isolated, credential-free or network-restricted
   is entirely the server operator's responsibility. Foundry adds no boundary.
 
-### Isolated (planned, not implemented)
+### Isolated
 
-Roadmap item H7. Until it exists, do not assume any container, credential or
-network separation when reading Foundry documentation.
+`runtime: { mode: "isolated" }` starts one container set per `Foundry`:
+
+- The **agent container** holds no provider credentials and runs with
+  `--network none` (no bridge, DNS, gateway or published port), a read-only
+  root filesystem, `--cap-drop ALL`, `no-new-privileges`, the host UID/GID and
+  tmpfs for its writable state. The workspace is bind-mounted read-write at
+  `/workspace`.
+- The **proxy container** holds the provider API keys and is the only component
+  with egress. It listens on `proxy.sock` in the shared IPC directory and is
+  attached to a per-instance user-defined network that the agent is not on.
+- The host reaches the agent over `server.sock` in an executor-owned IPC
+  directory (mode `0700`, verified outside the workspace). The agent relay
+  forwards it to the loopback server. Before any HTTP bytes or the server
+  password, the host sends a challenge and requires
+  `HMAC-SHA256(serverPassword, challenge)` back (`FOUNDRY/1`); it also refuses a
+  symlink or non-socket path. The agent reaches the proxy through a loopback
+  relay to `proxy.sock`.
+- Generated configuration suppresses repository OpenCode configuration, plugins,
+  MCP definitions and Claude instruction loading; a curated config directory
+  replaces the global config directory and models are not fetched from
+  models.dev.
+- A guard plugin enforces a per-agent tool allowlist, path confinement under the
+  workspace, no `ask` permissions, and the denial of network, subagent, question,
+  patch and unknown tools. The shell deny-list and forced Git configuration are
+  defense-in-depth, **not** a boundary.
+- Startup inspects the local image (it never pulls), starts the proxy and agent,
+  and polls until the guard is active, every configured agent is listed and every
+  configured model is listed. Failure is `RUNTIME_BOOT_FAILED` before
+  `run.started`.
+- `close()` removes the containers, network and IPC directory. A hard kill can
+  leave labelled containers, the network and the IPC directory behind; the
+  runtime does not reap them automatically.
+
+**It protects:** host credentials and files outside the workspace; repository
+OpenCode configuration, plugins, MCP servers and instruction files; general
+egress (models go through the proxy only); and accidental file/network tool use
+through confinement and denial.
+
+**It does not protect:** secrets inside the workspace; arbitrary code run by the
+shell inside the container; the local server API and tokens; the scope of the
+proxy's provider key; the container daemon or a caller-supplied image; orphaned
+IPC directories after `SIGKILL`; budgets and usage records (H10); or per-turn
+capabilities (H7b). Section 7 details these boundaries.
 
 ## 4. Threats
 
@@ -76,18 +122,23 @@ Code, comments, fixtures and generated files can instruct the agent to take
 unrelated actions: read credentials, exfiltrate files, run destructive
 commands, or weaken its own configuration.
 
-**Today:** not prevented. Mitigate with least-privilege `tools`, complete
-`permissions` rules, a disposable checkout, and no unrelated secrets in the
-environment.
+**Today:** not prevented in any mode. Isolated mode limits what a successful
+injection can reach: file tools stay under the workspace, network tools and
+MCP are denied, and there is no general egress. It can still read secrets placed
+in the workspace, misuse the shell inside the container, and send workspace
+content to the configured model through the proxy.
 
 ### T2. Tool side effects
 
 `shell`, `write`, `edit` and `patch` can modify anything the process can reach.
-There is no enforced path allowlist, command allowlist or safe forced Git
-configuration.
+In embedded/client mode there is no enforced path allowlist, command allowlist
+or safe forced Git configuration.
 
-**Today:** not prevented. Point the runtime at a directory you can discard, and
-review what the agent changed.
+**Today:** not prevented in embedded/client mode; use a directory you can
+discard and review what the agent changed. Isolated mode confines file tools and
+shell workdirs to the workspace, denies `patch`, and adds a best-effort shell
+deny-list and forced Git configuration. The workspace is still read-write and
+shell is arbitrary inside the container.
 
 ### T3. Repository-controlled configuration, plugins and MCP servers
 
@@ -98,32 +149,42 @@ with the caller's privileges and are **not** limited by Foundry's `tools` or
 session's location is initialized or first used, without any model or prompt
 injection involved.
 
-**Today:** not prevented. A disposable checkout does not help: the malicious
-configuration is inside it. Inspect or remove `opencode.json(c)` and
-`.opencode/` in the run directory **and every ancestor up to the checkout
-root** before running against an untrusted repository, or wait for the isolated
-executor, which treats repository configuration as untrusted.
+**Today:** not prevented in embedded/client mode. A disposable checkout does not
+help: the malicious configuration is inside it. Inspect or remove
+`opencode.json(c)` and `.opencode/` in the run directory **and every ancestor up
+to the checkout root** before running against an untrusted repository. Isolated
+mode suppresses project configuration, plugins, MCP definitions and Claude
+instruction loading; the agent only sees its generated config and curated global
+directory.
 
 ### T4. Permission prompts are not answerable
 
 OpenCode defaults any action/resource not matched by an explicit rule to `ask`.
 Foundry exposes no permission-reply API and does not surface permission requests
-as events, so an `ask` cannot be answered **through Foundry** in either mode. A
-partial `permissions` list therefore makes every unmatched action hang the run
-instead of denying it. Only an omitted/empty list (allow-all) or a complete rule set is
-safe for headless use.
+as events, so an `ask` cannot be answered **through Foundry** in embedded or
+client mode. A partial `permissions` list therefore makes every unmatched action
+hang the run instead of denying it. Only an omitted/empty list (allow-all) or a
+complete rule set is safe for headless use.
 
-**Today:** fail-closed in the sense that the run blocks, but not usefully. Use
-complete rules or none.
+**Today:** fail-closed in the sense that the run blocks, but not usefully, in
+embedded/client mode. Use complete rules or none. Isolated mode rewrites every
+`ask` to `deny`; an omitted or empty list still means allow-all, but the guard
+hooks continue to enforce the allowlist, path rules and denials.
 
 ### T5. Credential exposure
 
-Provider keys and OpenCode authentication live in the process environment or
-the OpenCode configuration. Any tool that can read the environment or files can
-read them.
+Provider keys and OpenCode authentication live in the process environment or the
+OpenCode configuration. Any tool that can read the environment or files can read
+them.
 
-**Today:** not prevented and not brokered. Use short-lived, narrowly scoped
-keys; keep unrelated secrets out of the agent's environment.
+**Today:** not prevented and not brokered in embedded/client mode. Use
+short-lived, narrowly scoped keys; keep unrelated secrets out of the agent's
+environment. Isolated mode accepts API keys only, from `proxy.credentials` or the
+provider environment variable, and keeps them in the proxy's mode-0600 env-file
+on the host, never mounted into the agent. The agent config carries only a
+per-instance proxy token. OAuth and
+external credentials are rejected. Secrets placed in the workspace are still
+readable by the agent.
 
 ### T6. Data egress to model providers
 
@@ -141,7 +202,9 @@ may route further upstream beyond the named provider.
 
 **Today:** unavoidable when using a hosted provider. Keep every candidate of a
 tier local, and check explicit agent model overrides, if the content must not
-leave the machine; choose providers and policies accordingly.
+leave the machine; choose providers and policies accordingly. Isolated mode
+routes these calls through the proxy, which restricts the provider and model
+paths but does not inspect or redact content.
 
 ### T7. Direct network egress through tools
 
@@ -149,8 +212,11 @@ leave the machine; choose providers and policies accordingly.
 service directly. This is independent of the model provider: a prompt injection
 can exfiltrate secrets even when the model is local.
 
-**Today:** not prevented. Treat network tools as exfiltration channels and
-leave them out of the allowlist unless the task needs them.
+**Today:** not prevented in embedded/client mode. Treat network tools as
+exfiltration channels and leave them out of the allowlist unless the task needs
+them. Isolated mode gives the agent no network and denies network, browser and
+MCP tools; the shell has no route out. The shell deny-list against network
+clients is best-effort, but there is no interface to reach.
 
 ### T8. Artifact propagation across steps
 
@@ -159,8 +225,8 @@ values become part of the next prompt. A plan or review can carry sensitive
 repository content into a later model call, possibly on a different provider
 tier.
 
-**Today:** not redacted. Keep sensitive material out of the working directory,
-or keep every tier on a provider you trust equally.
+**Today:** not redacted in any mode. Keep sensitive material out of the working
+directory, or keep every tier on a provider you trust equally.
 
 ### T9. Supply chain
 
@@ -170,14 +236,17 @@ execution. Markdown agents are not executed, but their instructions are still
 untrusted input and can direct the agent to misuse its tools.
 
 **Today:** not verified or signed. Load agents and tools only from sources you
-trust.
+trust. Isolated mode rejects custom tools and does not load repository plugins,
+but the image, its dependencies and the container runtime are trusted inputs; a
+caller-supplied image is trusted exactly as supplied.
 
 ### T10. Event and log leakage
 
 `FoundryEvent` streams include text deltas, tool input and tool results. Logs,
 rendered output and transcripts can therefore contain code and secrets.
 
-**Today:** consumers are responsible for storing and sharing these streams.
+**Today:** consumers are responsible for storing and sharing these streams in
+every mode.
 
 ### T11. Cost and denial of service
 
@@ -185,58 +254,136 @@ Loops are bounded by `maxIterations`, and retries by `attempts`, but there are
 no token, cost or wall-clock budgets per run (roadmap H10). A hostile or
 confused run can still consume significant model spend.
 
+**Today:** not prevented in any mode. Isolated mode adds no budget or usage
+record, and the proxy can use the provider key for allowed model paths while the
+run lives.
+
+### T12. Workspace secrets and Git configuration (isolated)
+
+The workspace is mounted read-write. `.env` files, credentials committed or
+placed in the checkout, `.git/config`, hooks and other metadata are visible to
+the agent and can be modified.
+
+**Today:** not protected by isolated mode. The guard forces safe Git
+configuration for commands it wraps (`core.hooksPath=/dev/null`,
+`core.fsmonitor=false`, `credential.helper=` and disabled global/system config)
+and scrubs credential-looking environment variables, but shell is arbitrary code
+inside the container and can invoke tools with its own environment. Keep
+unrelated secrets out of the workspace.
+
+### T13. Container runtime, image and orphaned resources (isolated)
+
+Docker/Podman and its daemon are privileged. A compromised daemon, a malicious
+`containerCommand`, or a caller-supplied image can defeat the container
+boundary. A `SIGKILL` can leave labelled containers, networks or IPC directories
+behind; the runtime does not remove them automatically.
+
+**Today:** operator trust and manual cleanup by the `foundry.instance` label are
+the mitigation. The IPC root is a `foundry-ipc-*` directory at mode `0700` and
+shared only within the same host user; only its `sockets/` subdirectory is
+mounted into the containers. The agent also mounts the workspace, generated
+config, curated config and server-password file, but never the proxy env-file.
+
 ## 5. What Foundry does not protect against
 
-- Running untrusted repositories, including their OpenCode config, plugins or
-  MCP servers.
-- Running untrusted agent definitions, custom tools or plugins.
-- Filesystem, process, network or credential isolation.
-- Exfiltration through model providers, network tools or tool calls.
-- Resource exhaustion and spend.
-- Incorrect, unsafe or vulnerable code written by agents.
+- Embedded and client modes provide no filesystem, process, network or
+  credential isolation.
+- Isolated mode does not protect secrets inside the workspace, arbitrary code
+  run by the shell inside the container, the local server API or tokens, the
+  proxy's key scope, a compromised container daemon, a malicious image override,
+  or IPC directories orphaned by a hard kill.
+- In every mode: exfiltration through model providers or allowed tool calls;
+  resource exhaustion and spend; incorrect, unsafe or vulnerable code written by
+  agents; and leaks in event streams and logs.
+- Running untrusted agent definitions, custom tools or plugins. Isolated mode
+  rejects custom tools and repository plugins, but agent markdown is still
+  untrusted instructions.
+- Budgets and usage records (H10) and per-turn capabilities (H7b) do not exist
+  yet.
 
 Permission rules are OpenCode policy, not a security boundary. They are not a
-sandbox, do not default to deny, and cannot be answered by Foundry.
+sandbox, do not default to deny, and cannot be answered by Foundry. The isolated
+guard is defense-in-depth inside a container; the container is the boundary.
 
-## 6. Guidance for the current modes
+## 6. Guidance
+
+For every mode:
 
 1. Work in a dedicated checkout or disposable environment, never a repository
    with unrelated secrets.
-2. Inspect or remove `opencode.json(c)` and `.opencode/` in the run directory
+2. Give the process only the credentials the run needs, scoped as narrowly as
+   possible.
+3. Use the smallest `tools` allowlist that can do the job.
+4. Review the agent's changes and tool activity before trusting the result.
+5. Treat event streams and logs as sensitive.
+
+Embedded and client modes:
+
+6. Inspect or remove `opencode.json(c)` and `.opencode/` in the run directory
    and every ancestor up to the checkout root before running in an untrusted
    repository; dedicated checkouts do not remove that risk.
-3. Give the process only the credentials the run needs, scoped as narrowly as
-   possible.
-4. Use the smallest `tools` allowlist that can do the job; omit network tools
-   unless needed.
-5. Use either no `permissions` (the documented allow-all default) or a complete
+7. Use either no `permissions` (the documented allow-all default) or a complete
    rule set; partial rules make unmatched actions `ask` and hang.
-6. Keep every model in a tier local, and check explicit agent overrides, if
+8. Keep every model in a tier local, and check explicit agent overrides, if
    content must not leave the machine; a hosted fallback can receive it
    automatically.
-7. Review the agent's changes and tool activity before trusting the result.
-8. Treat event streams and logs as sensitive.
 9. In `client` mode, configure tools/permissions on the remote server: local
    descriptors' settings are ignored.
 
-## 7. Requirements for isolated mode (H7)
+Isolated mode:
 
-The isolated executor must provide, at minimum:
+10. Use it for untrusted repositories, but keep secrets out of the workspace:
+    `.env`, `.git/config`, hooks and any committed credentials are visible and
+    writable.
+11. Build the image with `mise run isolated-image`; treat a custom `image` or
+    `containerCommand` as trusted code.
+12. Put provider keys in `proxy.credentials` or the provider environment
+    variable. Do not rely on OpenCode logins, OAuth or external credentials.
+13. Do not treat the shell deny-list, path guards or forced Git configuration as
+    a boundary; they reduce accidents only.
+14. Keep the provider route list minimal. While the run lives, the proxy can use
+    its key for any allowed model path under the configured base URL.
+15. Remember the remaining gaps: no per-run budgets or usage record (H10), no
+    per-turn capabilities (H7b), and a hard kill can leave IPC directories
+    behind.
 
-- a container with **no credentials** in the agent's environment;
-- its own network policy, with provider access through a small proxy that
-  holds the credential and exposes only the fixed operations needed;
-- a minimal environment and filesystem, with no extra Linux privileges;
-- tool-call guards for allowed paths, allowed commands and safe forced Git
-  configuration;
-- treatment of the target repository's own configuration, plugins and MCP
-  definitions as untrusted and not loaded inside the agent;
-- per-turn capabilities rather than fixed per-agent permissions;
-- budgets and a usage record per run;
-- documented boundaries: what the mode does and does not protect against.
+## 7. Isolated mode boundaries
 
-Until that exists, the guidance in section 6 is the whole of Foundry's
-security story for the implemented modes.
+### Protected
+
+- Host files outside the workspace, and host environment and credentials not
+  placed in the workspace.
+- Provider API keys: they live in the proxy's mode-0600 env-file and its
+  container environment; the agent gets a
+  separate proxy token.
+- Repository OpenCode config, plugins, MCP servers and Claude instruction
+  loading.
+- General network egress: the agent is `--network none`; the proxy is on a
+  per-instance network and only forwards allowed provider paths.
+- Host↔agent identity: the Unix-socket HMAC handshake and socket-type check
+  prevent redirecting the host to another host socket. A malicious agent can
+  still impersonate its own server, which it already controls.
+
+### Not protected
+
+- **Workspace secrets.** The workspace, including `.env` and `.git/config`, is
+  read-write.
+- **Shell inside the container.** Arbitrary code is allowed by design; the
+  deny-list is best-effort and can be bypassed (for example `find -delete`).
+- **Local server API and tokens.** The agent can call the loopback server and
+  read its own server password and proxy token. The proxy token reaches only
+  allowed provider paths, but the local API is inside the trust boundary.
+- **Proxy key scope.** While the run lives, the proxy can use the real key for
+  any allowed model path under the configured base URL; there are no per-call
+  capabilities or budgets.
+- **Daemon and image trust.** Docker/Podman and a caller-supplied image are
+  trusted.
+- **Orphaned resources.** After `SIGKILL`, labelled containers, the network and
+  the IPC directory (mode `0700`) can remain. The runtime does not reap them
+  automatically; remove containers/networks by the `foundry.instance` label and
+  delete any leftover `foundry-ipc-*` directory (it contains the proxy env-file
+  with provider keys) with the container CLI or `rm -rf`.
+- **Budgets and per-turn capabilities.** H10 and H7b remain open.
 
 ## 8. Reporting
 

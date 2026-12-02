@@ -1,8 +1,8 @@
 # Isolated Executor — Design
 
 **Date:** 2026-12-01
-**Status:** Proposed
-**Roadmap item:** H7a (H7b adds per-turn capabilities; H4 follows both)
+**Status:** Implemented as H7a (H7b adds per-turn capabilities; H4 follows both)
+**Roadmap item:** H7a
 
 ---
 
@@ -11,9 +11,9 @@
 Embedded mode runs agents with the caller's filesystem, environment and
 credentials, and loads project-scoped OpenCode configuration from the target
 repository. This design adds `runtime: { mode: "isolated" }`: a credential-free
-agent container on an internal network, models reached through a proxy that
-holds the API keys, repository configuration suppressed, and guards that reduce
-accidental damage.
+agent container with no network, models reached through a proxy that holds the
+API keys, repository configuration suppressed, and guards that reduce accidental
+damage.
 
 **The container is the security boundary.** The guards are defense-in-depth, not
 a sandbox of their own: an agent with a shell can act anywhere inside the
@@ -54,7 +54,7 @@ credentials, or reach the network except through the proxy.
 ```
 host process
 ├─ Foundry runtime
-│  ├─ container lifecycle + orphan reaper (docker/podman CLI)
+│  ├─ container lifecycle (orphan reaper helper exists but is not invoked at startup)
 │  ├─ IPC dir (0700, outside the workspace): server.sock, proxy.sock
 │  └─ OpenCode client ──unix server.sock──► agent container
 │
@@ -67,7 +67,7 @@ container runtime
 │  │    └─ /workspace (bind mount, read-write)
 │  └─ proxy container (same image, FOUNDRY_ROLE=proxy)
 │       ├─ listens on unix /run/foundry/proxy.sock
-│       └─ attached to the default network (egress only)
+│       └─ attached to the per-instance network (egress only)
 ```
 
 - **No TCP network on the agent.** The agent container runs with
@@ -105,7 +105,7 @@ type RuntimeOptions =
   | {
       mode: "isolated";
       image?: string;                 // default: foundry/isolated:dev (built locally)
-      containerCommand?: string;      // default: docker, then podman
+      containerCommand?: string;      // default: docker (Podman follow-up)
       workspace?: string;             // default: process.cwd()
       proxy?: {
         providerBaseURLs?: Record<string, string>;
@@ -114,8 +114,9 @@ type RuntimeOptions =
     };
 ```
 
-- `network` is intentionally absent: the executor always creates an internal
-  network. Callers cannot opt out of egress isolation.
+- `network` is intentionally absent: the agent always runs with `--network none`
+  and the proxy on a per-instance user-defined network. Callers cannot opt out of
+  egress isolation.
 - `image` defaults to a locally built tag; if it is absent the executor fails
   with instructions to run `mise run isolated-image`, rather than pulling an
   unpublished image.
@@ -141,8 +142,8 @@ type RuntimeOptions =
   `settings.baseURL` pointing at the proxy; the real provider key never enters
   the agent config, and the server password is not present in it either.
 - Foundry does not read
-  OpenCode's credential database; OAuth/external credentials fail with
-  `MODEL_UNAVAILABLE`.
+  OpenCode's credential database; OAuth/external credentials fail validation
+  with `INVALID_DESCRIPTOR`.
 - Runs: `input.directory` must resolve (realpath) inside the workspace; it is
   mapped to `/workspace/<relative>`. Host `file://` attachments and sessions
   created outside this container are rejected with `INVALID_DESCRIPTOR`.
@@ -168,9 +169,9 @@ Docker/podman arguments:
 No container publishes a TCP port. The IPC directory is created on the host at
 mode 0700, verified **outside the workspace**, and deleted on close; if no
 suitable location exists, startup fails closed. Deterministic names and labels
-let a startup reaper remove containers/networks from crashed runs of the same
+let a reaper helper remove containers/networks from crashed runs of the same
 user; it only removes resources whose `foundry.owner` PID is no longer alive
-(24 h fallback).
+(24 h fallback). The runtime does not invoke it automatically.
 
 ### 6.2 Server and generated config
 
@@ -250,14 +251,14 @@ The guard plugin implements hooks and a generated manifest:
    starting anything.
 2. Create the IPC dir on the host (0700, verified outside the workspace) with
    the secret/config files; single-flight start promise: start the proxy on the
-   default network, start the agent with `--network none`, then poll readiness
-   over the Unix socket.
+   per-instance network, start the agent with `--network none`, then poll
+   readiness over the Unix socket.
 3. Cache the client host for the instance; map each run's directory to
    `/workspace/...`.
 4. On `close()`: interrupt/stop both containers, remove them, delete the IPC
-   dir and the network if any; idempotent. A startup reaper removes labelled
+   dir and the network if any; idempotent. A reaper helper can remove labelled
    containers/networks only when the `foundry.owner` PID is no longer alive
-   (24 h fallback).
+   (24 h fallback), but startup does not invoke it automatically.
 
 Failures map to `RUNTIME_BOOT_FAILED` (runtime/image/network/readiness),
 `INVALID_DESCRIPTOR` (custom tools, `patch`-only policies, bad workspace,
@@ -278,8 +279,9 @@ host to another socket; the IPC dir and sockets are accessible to the same host
 user and are deleted on close (a SIGKILL can leave them; mode 0700 limits
 exposure); the proxy's key can be used for any allowed model path under the
 configured provider base URL while the run lives; Docker/Podman daemon access is
-privileged; orphaned containers are possible after SIGKILL (reaper mitigates);
-no budgets/usage yet (H10); no per-turn capabilities yet (H7b). Caller-supplied
+privileged; orphaned containers, networks and IPC directories are possible after
+SIGKILL and are not reaped automatically; no budgets/usage yet (H10); no
+per-turn capabilities yet (H7b). Caller-supplied
 `sessionID` is rejected in isolated mode, so foreign-session ambiguity cannot
 arise.
 
