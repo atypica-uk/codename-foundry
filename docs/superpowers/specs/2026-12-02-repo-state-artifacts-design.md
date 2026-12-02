@@ -56,7 +56,7 @@ interface RepoState {
   tree?: string;          // git rev-parse HEAD^{tree}
   dirty: boolean;         // status entries or untracked files exist
   status?: string;        // rendered porcelain v1 lines
-  changedFiles: string[]; // status paths plus all untracked files
+  changedFiles: string[]; // status paths plus untracked files
   diff?: string;          // changes vs HEAD (or the empty tree), capped
   truncated?: boolean;    // diff exceeded the cap
 }
@@ -82,7 +82,10 @@ interface RepoState {
   captures after that step each iteration; the artifact is overwritten and the
   last executed capture wins (documented: place it last and do not skip it in
   the final iteration).
-- `RepoState` and `RepoCapture` are exported from the package.
+- `RepoState` and `RepoCapture` are exported from the package. The host-side
+  types and validation live in `src/runtime/repoState.ts`; the container module
+  (`isolated/src/repoCapture.ts`) is structurally compatible and validated by
+  the host client.
 
 ## 5. Capture Behaviour
 
@@ -97,20 +100,24 @@ capture in phase 1).
 Always (in the container, `cwd` = run directory):
 
 1. `git status --porcelain=v1 -z --untracked-files=normal --ignore-submodules=none`
-   (cap 4 MiB, configurable `statusLimitBytes`; exceeding it fails).
-2. `git ls-files --others --exclude-standard` — list untracked, non-ignored
-   files (cap 4 MiB; exceeding it fails).
+   (cap 4 MiB; exceeding it fails).
+2. `git ls-files --others --exclude-standard -z` (cap 4 MiB; exceeding it
+   fails). NUL-separated so filenames containing newlines are unambiguous.
 3. Render `status` from the NUL records (renames consume both paths);
    `changedFiles` is the union of status paths and untracked files; `dirty` is
    non-empty.
-4. If `head`/`tree` requested: `git rev-parse --verify --quiet HEAD` (exit 1 =
-   unborn, any other failure fails), then `HEAD`/`HEAD^{tree}`.
+4. `git rev-parse --verify --quiet HEAD` **always** — this detects an unborn
+   repository for both `head`/`tree` and `diff`. Exit 1 means unborn; any other
+   failure fails. If born and requested: `HEAD` and `HEAD^{tree}`.
 5. If `diff` requested: `git diff --no-color --no-ext-diff --no-textconv HEAD`
    (or the empty tree when unborn). Stream stdout, stop and kill at 1 MiB,
    resolve with `truncated: true`; the kill is expected, not a failure.
 
-Git invocation: `spawn` (no shell), stdin ignored, stderr capped, 5 s per
-command. Environment and config are fixed for predictability:
+Git invocation: `spawn` (no shell), stdin ignored, stderr capped, each command
+`min(5 s, remaining budget)`. One capture has a total `captureTimeoutMs`
+(default 15 s) covering every command; the control client and server use a
+deadline derived from it (see §6). Environment and config are fixed for
+predictability:
 
 - start from `PATH`, `LANG`/`LC_*` and `TMPDIR` only; drop inherited `GIT_*`,
   `SSH_*`, proxy and credential variables;
@@ -124,20 +131,22 @@ command. Environment and config are fixed for predictability:
 - `--no-ext-diff`, `--no-textconv`, `--no-color`.
 
 Because Git runs in the jail, a hostile filter or hook executes where the agent
-already executes; it cannot reach the host. The fixed config keeps capture
-predictable rather than being a host boundary.
+already executes; it cannot reach a host path beyond the container's explicit
+mounts. The fixed config keeps capture predictable rather than being a host
+boundary.
 
-Failure: not a repository / root mismatch, Git missing, status cap exceeded,
-non-zero exit other than an unborn HEAD, or a timeout → `REPO_STATE_FAILED` and
-no artifact. Capture accepts the run `AbortSignal`; abort rejects and maps to the
-run's abort path.
+Failure: not a repository / root mismatch, Git missing, status or untracked cap
+exceeded, non-zero exit other than an unborn HEAD, or the total timeout → a
+`REPO_STATE_FAILED` error and no partial artifact. Capture accepts the run
+`AbortSignal`; abort rejects distinctly and maps to the run's abort path, not to
+a capture failure.
 
 ## 6. Public API
 
 - `StepDescriptor.capture?: RepoCapture[] | "all"`.
 - `RunInput.capture?: RepoCapture[] | "all"` and `RunResult.repo?: RepoState`
   (isolated mode only).
-- `RepoState`, `RepoCapture` exported with JSDoc.
+- `RepoState`, `RepoCapture` exported with JSDoc from `src/runtime/repoState.ts`.
 - `Foundry.mode: "embedded" | "client" | "isolated"` (read-only).
 - `WorkflowEvent` gains
   `{ type: "artifact.captured"; workflowID; stepID; artifact: { name; value }; loopID?; iteration? }`
@@ -147,7 +156,12 @@ run's abort path.
   capture in parallel. `streamWorkflow` re-validates a raw descriptor at entry.
 - The control protocol gains `POST /repo-state` with body
   `{ directory: string; capture: RepoCapture[] | "all" }`, returning a
-  `RepoState`; `directory` must be an absolute path under `/workspace`.
+  `RepoState`; success 200, validation errors 400, auth 401, capture failure 500
+  as `{ error: string }`. `directory` must be an absolute path whose realpath
+  is contained in the configurable `workspaceRoot` (default `/workspace`). The
+  host client caps the response at 10 MiB and validates the `RepoState` shape
+  before returning it; any transport, auth, timeout, shape or status failure is
+  reported as `REPO_STATE_FAILED`.
 
 ## 7. Mode Support
 
@@ -164,50 +178,58 @@ rejects `RunInput.capture` in non-isolated modes.
 
 ## 8. Security and Residual Risks
 
-- The host never runs Git on the agent's worktree. Malicious repository
-  config/attributes/hooks can only execute inside the container, where the
-  agent already runs, and cannot read host files outside the workspace.
+- The host never runs Git on the agent's worktree, so repository config,
+  attributes, hooks, filters, `commondir`, alternates and local includes cannot
+  execute on or read from the host beyond the container's explicit mounts.
+  Inside the jail, repository-selected filters/hooks may still execute and write
+  exactly as the agent can; the endpoint runs a fixed set of read-only commands,
+  not a sandboxed Git.
+- The host treats the container response as untrusted: it caps the bytes and
+  validates the `RepoState` shape.
 - Diffs and status can contain secrets from tracked files and paths. Artifacts
   live in memory and in the workflow result; they are sensitive.
 - Capture is **best-effort, not tamper-evident**: the agent owns the workspace
   and can rewrite history, hide changes (including via `.gitignore` or
   `.git/info/exclude`), set index flags, or alter Git's output inside the jail.
   It can also read the control token and call the endpoint itself; the endpoint
-  only runs read-only Git in the workspace.
-- A repository can be expensive to scan; per-command timeouts and output caps
-  bound it. The agent can deliberately make capture fail; that fails the step.
+  runs a fixed read-only capture in the workspace.
+- Cost is bounded by per-command and total capture timeouts plus status,
+  untracked-list and diff caps.
 
 ## 9. Testing
 
-- Image module (real Git fixtures): non-repo/root mismatch; clean committed,
+- Container module (real Git fixtures): non-repo/root mismatch; clean committed,
   modified tracked, staged, untracked listed and not in diff, rename (status and
-  changedFiles), binary diff text; unborn `diff`/`all` (no head/tree, empty-tree
-  diff for SHA-1 and SHA-256); diff truncation at the cap (including a UTF-8
-  boundary) resolves; status-cap/timeout/non-zero failures; fixed config and
-  scrubbed `GIT_*`; abort.
-- Control endpoint: auth required; unknown routes; malformed body; directory
-  outside `/workspace`; capture selection validation; success round-trip;
-  error mapping.
-- Runtime: `RunInput.capture` isolated-only; capture after a successful
-  attempt; `RunResult.repo`; failure → `run.failed` `REPO_STATE_FAILED`; abort
-  skips capture; retry captures only the successful attempt; no capture by
-  default.
+  changedFiles), filename with a newline, binary diff text; unborn `diff`/`all`
+  for SHA-1 and SHA-256 (no head/tree, empty-tree diff); diff truncation at the
+  cap (including a UTF-8 boundary) resolves; status/untracked-cap/timeout/
+  non-zero failures; fixed config and scrubbed `GIT_*`; abort.
+- Control endpoint: auth required; unknown routes; malformed body; `directory`
+  outside `workspaceRoot`, traversal, symlink escape; invalid capture; success
+  round-trip; response-shape validation and response-size cap; error mapping to
+  `REPO_STATE_FAILED`; slow capture under the deadline; client abort/timeout.
+- Runtime: `RunInput.capture` isolated-only; capture after a successful attempt;
+  `RunResult.repo`; failure → `run.failed` `REPO_STATE_FAILED`; abort skips
+  capture and is not a capture failure; retry captures only the successful
+  attempt; no capture by default (zero control calls).
 - Workflow: mode fakes; artifact/consumes/output; event order; no capture;
   invalid capture; self/cross-step collisions; parallel rejection (defined and
-  raw); client/embedded rejection before `step.started`; capture failure →
+  raw); embedded/client rejection before `step.started`; capture failure →
   `step.failed` `REPO_STATE_FAILED`; loop overwrite and final-iteration skip;
-  capture does not alter the step's own artifact.
+  capture does not alter the step's own artifact; reserved-name ordering.
 - Gated isolated: seed a committed tracked file, have the scripted write modify
   it, capture `all`; assert `dirty`, changed file, diff contains the change,
-  `RunResult.repo` and the `<id>.repo` artifact, and cleanup.
+  `RunResult.repo` and the `<id>.repo` artifact, and normal teardown.
 - Docs and threat model.
 
 ## 10. Phasing
 
-1. Image capture module + tests (fixed Git invocation, shape, caps, unborn,
-   truncation, abort).
-2. Control endpoint + host client + Dockerfile/image copies + tests.
-3. `RunInput.capture`/`RunResult.repo`, isolated wiring, mode rejection; tests.
+1. Host `src/runtime/repoState.ts` (types, validation, response validator) and
+   container `isolated/src/repoCapture.ts` + tests.
+2. Control endpoint (`workspaceRoot`, capture deadline, response cap) + host
+   client + Dockerfile/image copies + fakes updated.
+3. `RunInput.capture`/`RunResult.repo`, `Foundry.mode`, isolated wiring and
+   fakes updated.
 4. Workflow API/validation/event/artifact/error + tests.
 5. Gated isolated test + docs/threat model/roadmap/follow-ups.
 
@@ -218,5 +240,5 @@ rejects `RunInput.capture` in non-isolated modes.
   attempted without a sandbox.
 - Repository root must equal the run directory.
 - `status`/`changedFiles` always present; `"status"` is a readability alias.
-- Diff truncates; status does not.
+- Diff truncates; status and untracked lists do not.
 - Capture is best-effort and not tamper-evident; it is never a host boundary.
