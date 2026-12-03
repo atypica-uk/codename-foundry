@@ -250,6 +250,95 @@ describe("defineWorkflow repo capture", () => {
     expectInvalid(() => defineWorkflow(wf));
   });
 
+  it("rejects capture on a loop node", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop" as const,
+          capture: "all",
+          until: () => true,
+          maxIterations: 1,
+          steps: [step("body", "x", "one")],
+        },
+      ],
+    };
+    expectInvalid(() => defineWorkflow(wf as never));
+  });
+
+  it("rejects capture on a parallel node", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        {
+          id: "panel",
+          type: "parallel" as const,
+          capture: "all",
+          steps: [step("a", "ra", "fa")],
+        },
+      ],
+    };
+    expectInvalid(() => defineWorkflow(wf as never));
+  });
+
+  it("does not reserve a loop or parallel node id as a repository artifact", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop" as const,
+          until: () => true,
+          maxIterations: 1,
+          steps: [step("body", "x", "one")],
+        },
+        {
+          id: "panel",
+          type: "parallel" as const,
+          steps: [step("pa", "ra", "fa"), step("pb", "rb", "fb")],
+        },
+        step("loop-producer", "y", "loop.repo"),
+        step("panel-producer", "z", "panel.repo"),
+      ],
+    };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects a step before a loop producing a loop body's reserved repository artifact", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        step("before", "y", "s.repo"),
+        {
+          id: "loop",
+          type: "loop" as const,
+          until: () => true,
+          maxIterations: 1,
+          steps: [repoStep("s", "x", "one", "all")],
+        },
+      ],
+    };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
+  it("rejects a step after a loop producing a loop body's reserved repository artifact", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop" as const,
+          until: () => true,
+          maxIterations: 1,
+          steps: [repoStep("s", "x", "one", "all")],
+        },
+        step("after", "y", "s.repo"),
+      ],
+    };
+    expectInvalid(() => defineWorkflow(wf));
+  });
+
   it("rejects a step producing its own reserved repository artifact", () => {
     const wf = { id: "w", steps: [repoStep("a", "x", "a.repo", "all")] };
     expectInvalid(() => defineWorkflow(wf));

@@ -35,8 +35,12 @@ export interface StepDescriptor {
   capabilities?: CapabilitySet | ((ctx: WorkflowContext) => CapabilitySet);
   /**
    * Capture the repository state after this step and store it as the
-   * `<step.id>.repo` artifact. Requires isolated mode and is rejected inside a
-   * `parallel` node. `"all"` selects every field.
+   * `<step.id>.repo` artifact. Isolated mode only: it is rejected at the
+   * descriptor level even when `when` would skip the step. Rejected inside a
+   * `parallel` node. In a loop the capture happens after the step each
+   * iteration and overwrites the artifact, so place the capturing step last:
+   * a skipped final iteration leaves the previous artifact. `"all"` selects
+   * every field.
    */
   capture?: RepoCapture[] | "all";
 }
@@ -98,7 +102,13 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     for (const node of nodes) {
       if (!node || typeof node !== "object") continue;
       const record = node as Record<string, unknown>;
-      if (typeof record.id === "string" && record.id.length > 0 && record.capture !== undefined) {
+      if (
+        record.type !== "loop" &&
+        record.type !== "parallel" &&
+        typeof record.id === "string" &&
+        record.id.length > 0 &&
+        record.capture !== undefined
+      ) {
         reserved.add(`${record.id}.repo`);
       }
       collectReserved(record.steps);
@@ -161,6 +171,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       if (typeof node.id !== "string" || node.id.length === 0) invalid("Loop id is required");
       if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
       ids.add(node.id);
+      if ((node as { capture?: unknown }).capture !== undefined) {
+        invalid(`Loop "${node.id}" cannot capture repository state`);
+      }
       if (typeof node.until !== "function") invalid(`Loop "${node.id}" requires an until function`);
       if (!Number.isInteger(node.maxIterations) || node.maxIterations < 1) {
         invalid(`Loop "${node.id}" requires maxIterations to be a positive integer`);
@@ -189,6 +202,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       if (typeof node.id !== "string" || node.id.length === 0) invalid("Parallel id is required");
       if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
       ids.add(node.id);
+      if ((node as { capture?: unknown }).capture !== undefined) {
+        invalid(`Parallel "${node.id}" cannot capture repository state`);
+      }
       if (!Array.isArray(node.steps) || node.steps.length === 0) {
         invalid(`Parallel "${node.id}" must have at least one step`);
       }

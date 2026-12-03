@@ -942,6 +942,29 @@ describe("streamWorkflow repo capture", () => {
     expect(capturedIndex).toBeLessThan(completedIndex);
   });
 
+  it("passes a non-all capture selection to the stream unchanged", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          capture: ["head", "diff"],
+          produces: { name: "one" },
+          prompt: () => "a",
+        },
+      ],
+    });
+    const { foundry, captures } = fakeFoundry(
+      { "agent-a": completedWithRepo("A", repoState("a")) },
+      { mode: "isolated" },
+    );
+
+    await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(captures["agent-a"]).toEqual([["head", "diff"]]);
+  });
+
   it("does not capture or pass capture when a step does not opt in", async () => {
     const workflow = defineWorkflow({
       id: "w",
@@ -1014,6 +1037,37 @@ describe("streamWorkflow repo capture", () => {
       expect(prompts["agent-a"]).toBeUndefined();
     });
   }
+
+  it("rejects a skipped capturing step in embedded mode before step.started", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "a",
+          agent: "agent-a",
+          capture: "all",
+          when: () => false,
+          produces: { name: "one" },
+          prompt: () => "a",
+        },
+      ],
+    });
+    const { foundry, prompts } = fakeFoundry({ "agent-a": completed("A") }, { mode: "embedded" });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "workflow.started",
+      "step.failed",
+      "workflow.failed",
+    ]);
+    const failure = events.find((event) => event.type === "step.failed");
+    expect(failure?.type === "step.failed" && failure.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(prompts["agent-a"]).toBeUndefined();
+  });
 
   it("maps a REPO_STATE_FAILED run failure to step.failed and workflow.failed without an artifact", async () => {
     const failure = {
