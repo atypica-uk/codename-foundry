@@ -187,6 +187,46 @@ describe("createBridgePlugin", () => {
     ]);
   });
 
+  it("normalizes an explicit write permission to edit", async () => {
+    const agents = [
+      defineAgent({
+        id: "writer",
+        description: "d",
+        system: "S",
+        tools: ["write"],
+        permissions: [{ action: "write", resource: "*", effect: "allow" }],
+      }),
+    ];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, agents: registered } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    expect((registered.writer as { permissions: unknown }).permissions).toEqual([
+      { action: "edit", resource: "*", effect: "allow" },
+    ]);
+  });
+
+  it("preserves an explicit ask effect instead of coercing it to deny", async () => {
+    const agents = [
+      defineAgent({
+        id: "approver",
+        description: "d",
+        system: "S",
+        tools: ["read"],
+        permissions: [{ action: "read", resource: "*", effect: "ask" }],
+      }),
+    ];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, agents: registered } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    expect((registered.approver as { permissions: unknown }).permissions).toEqual([
+      { action: "read", resource: "*", effect: "ask" },
+    ]);
+  });
+
   it("preserves explicit permissions over the default", async () => {
     const agents = [
       defineAgent({

@@ -1,6 +1,10 @@
 import type { AgentDescriptor } from "../../descriptors/agent";
 import { resolveModel, type ConcreteModel, type ModelPolicy } from "../../descriptors/model";
-import type { PermissionRule } from "../../descriptors/permission";
+import {
+  normalizePermissionRules,
+  permissionAction,
+  type PermissionRule,
+} from "../../descriptors/permission";
 import { FoundryError } from "../errors";
 
 /** Tools that isolated phase 1 always denies, regardless of the agent descriptor. */
@@ -29,9 +33,6 @@ export const PHASE1_SAFE_TOOLS: readonly string[] = [
   "grep",
   "shell",
 ];
-
-/** The file, search and shell tools available when an agent does not name its own allowlist. */
-export const PHASE1_DEFAULT_TOOLS: readonly string[] = PHASE1_SAFE_TOOLS;
 
 /** An agent's effective tool allowlist and the phase-1 denials that override it. */
 export interface AgentToolAllowlist {
@@ -68,22 +69,37 @@ function modelCandidates(policy: ModelPolicy, agents: readonly AgentDescriptor[]
   return candidates;
 }
 
-function normalizePermissions(agent: AgentDescriptor): PermissionRule[] {
-  const rules =
-    agent.permissions && agent.permissions.length > 0
-      ? agent.permissions
-      : [{ action: "*", resource: "*", effect: "allow" as const }];
-  return rules.map((rule) => ({
-    action: rule.action,
-    resource: rule.resource,
-    effect: rule.effect === "ask" ? "deny" : rule.effect,
-  }));
+function normalizePermissions(
+  agent: AgentDescriptor,
+  allow: readonly string[],
+): PermissionRule[] {
+  if (agent.permissions && agent.permissions.length > 0) {
+    return normalizePermissionRules(agent.permissions).map((rule) => ({
+      ...rule,
+      effect: rule.effect === "ask" ? "deny" : rule.effect,
+    }));
+  }
+
+  if (allow.length > 0) {
+    const actions: string[] = [];
+    for (const tool of allow) {
+      const action = permissionAction(tool);
+      if (!actions.includes(action)) actions.push(action);
+    }
+    return actions.map((action) => ({
+      action,
+      resource: "*",
+      effect: "allow" as const,
+    }));
+  }
+
+  return [{ action: "*", resource: "*", effect: "deny" }];
 }
 
 function allowlist(agent: AgentDescriptor): AgentToolAllowlist {
   const denied = new Set(PHASE1_DENIED_TOOLS);
   const safe = new Set(PHASE1_SAFE_TOOLS);
-  const requested = agent.tools ?? PHASE1_DEFAULT_TOOLS;
+  const requested = agent.tools ?? [];
   if (requested.includes("*")) {
     throw new FoundryError({
       code: "INVALID_DESCRIPTOR",
@@ -121,14 +137,15 @@ export function buildManifest(
 
   const entries: Record<string, AgentManifestEntry> = Object.create(null);
   for (const agent of agents) {
+    const tools = allowlist(agent);
     entries[agent.id] = {
       id: agent.id,
       system: agent.system,
       description: agent.description,
       mode: agent.mode ?? "primary",
       model: resolveModel(agent.model, policy),
-      tools: allowlist(agent),
-      permissions: normalizePermissions(agent),
+      tools,
+      permissions: normalizePermissions(agent, tools.allow),
     };
   }
 

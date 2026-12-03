@@ -1,5 +1,5 @@
 import type { AgentDescriptor } from "../descriptors/agent";
-import type { PermissionRule } from "../descriptors/permission";
+import { normalizePermissionRules, type PermissionRule } from "../descriptors/permission";
 import type { ToolDescriptor } from "../descriptors/tool";
 import { resolveModel } from "../descriptors/model";
 import type { BridgePlan } from "./plan";
@@ -54,7 +54,9 @@ function toOpenCodeAgent(agent: AgentDescriptor, plan: BridgePlan): Record<strin
     mode: agent.mode ?? "primary",
     model: { providerID: model.providerID, id: model.modelID },
     permissions:
-      agent.permissions && agent.permissions.length > 0 ? agent.permissions : defaultPermissions(),
+      agent.permissions && agent.permissions.length > 0
+        ? normalizePermissionRules(agent.permissions)
+        : defaultPermissions(),
   };
 }
 

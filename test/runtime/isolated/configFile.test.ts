@@ -91,14 +91,14 @@ describe("generateOpenCodeConfig", () => {
       description: "plans",
       mode: "primary",
       model: { providerID: "anthropic", model: "claude-sonnet-4" },
-      permissions: [{ action: "*", resource: "*", effect: "allow" }],
+      permissions: [{ action: "*", resource: "*", effect: "deny" }],
     });
     expect(config.agents.reviewer).toEqual({
       system: "You review.",
       description: "reviews",
       mode: "subagent",
       model: { providerID: "openai", model: "gpt-4o-mini" },
-      permissions: [{ action: "write", resource: "*", effect: "deny" }],
+      permissions: [{ action: "edit", resource: "*", effect: "deny" }],
     });
 
     expect(config.agents.architect.tools).toBeUndefined();
@@ -107,6 +107,26 @@ describe("generateOpenCodeConfig", () => {
     expect(config.mcp).toEqual({});
     expect(config.plugins).toEqual(["/opt/foundry/plugins/guard"]);
     expect(config.models).toBeUndefined();
+  });
+
+  it("emits derived permission rules for an agent that declares tools", () => {
+    const declared = [
+      defineAgent({
+        id: "engineer",
+        description: "builds",
+        system: "You build.",
+        tools: ["read", "write", "edit", "shell"],
+      }),
+    ];
+    const config = JSON.parse(
+      generateOpenCodeConfig(resolved, buildManifest(policy, declared)),
+    ) as Record<string, any>;
+
+    expect(config.agents.engineer.permissions).toEqual([
+      { action: "read", resource: "*", effect: "allow" },
+      { action: "edit", resource: "*", effect: "allow" },
+      { action: "shell", resource: "*", effect: "allow" },
+    ]);
   });
 
   it("never contains the real provider keys or the server password", () => {
