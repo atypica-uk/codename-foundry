@@ -1173,7 +1173,11 @@ describeIntegration("isolated container integration", () => {
       });
       const turnBudget = await budgetFailureEvidence(turnBudgetFlow);
       expect(turnBudget.runFailure?.error.code).toBe("BUDGET_EXCEEDED");
-      expect(turnBudget.runFailure?.error.details).toMatchObject({ dimension: "maxTurns" });
+      expect(turnBudget.runFailure?.error.details).toMatchObject({
+        dimension: "maxTurns",
+        limit: 2,
+        usage: { reported: true },
+      });
       expect(turnBudget.runFailure?.usage?.reported).toBe(true);
       expect(turnBudget.stepFailure?.error.code).toBe("BUDGET_EXCEEDED");
       expect(turnBudget.workflowFailure?.error.code).toBe("BUDGET_EXCEEDED");
@@ -1193,7 +1197,11 @@ describeIntegration("isolated container integration", () => {
       });
       const tokenBudget = await budgetFailureEvidence(tokenBudgetFlow);
       expect(tokenBudget.runFailure?.error.code).toBe("BUDGET_EXCEEDED");
-      expect(tokenBudget.runFailure?.error.details).toMatchObject({ dimension: "maxTokens" });
+      expect(tokenBudget.runFailure?.error.details).toMatchObject({
+        dimension: "maxTokens",
+        limit: 1,
+        usage: { reported: true },
+      });
       expect(tokenBudget.runFailure?.usage?.reported).toBe(true);
       expect(tokenBudget.stepFailure?.error.code).toBe("BUDGET_EXCEEDED");
       expect(tokenBudget.workflowFailure?.error.code).toBe("BUDGET_EXCEEDED");

@@ -211,15 +211,16 @@ console.log(result.usage);
   `reported: false` when nothing ran. Completed, aborted and failed steps all
   contribute exactly once through one accounting path. An aborted result includes
   the aborting step; a failed workflow carries the aggregate in the
-  `workflow.failed` error as `details.usage`, and each `step.failed` includes the
-  run usage when present. The aggregate's `durationMs` is workflow wall-clock,
-  `model` is omitted, `reported` is the OR of the steps, and turns, attempts,
-  tokens, cost and tool counts are summed.
-- **Unreported usage.** If the host reports no usage (`reported: false`), token
-  and cost budgets cannot constrain that step; turn and duration budgets still
-  do. Subagent sessions in embedded/client mode are outside the primary
-  session's budget. Budgets are operational guardrails, not a security
-  boundary.
+  `workflow.failed` error as `details.usage`. A `step.failed` event has no
+  top-level `usage`: read `step.failed.error.details.usage` when present. The
+  aggregate's `durationMs` is workflow wall-clock, `model` is omitted,
+  `reported` is the OR of the steps, and turns, attempts, tokens, cost and tool
+  counts are summed.
+- **Unreported usage.** If the host reports no usage (`reported: false`),
+  positive token and cost limits cannot constrain that step; `maxCost: 0` still
+  trips at zero recorded use, and turn and duration budgets still do. Subagent
+  sessions in embedded/client mode are outside the primary session's budget.
+  Budgets are operational guardrails, not a security boundary.
 
 ## Running a workflow
 

@@ -112,9 +112,9 @@ Budgets follow the node structure; the full shape is in
   can overshoot by the runs already in flight. Results are summed after the
   group. This is best-effort, not a strict shared tracker (roadmap H13).
 - `WorkflowResult.usage` aggregates every completed, failed and aborted step
-  once; an abort includes the aborting step. Turn, token, cost, duration,
-  attempts and tool counts are summed, `reported` is the OR of the steps, and the
-  aggregate duration is workflow wall-clock.
+  once; an abort includes the aborting step. Turn, token, cost, attempts and
+  tool counts are summed, `reported` is the OR of the steps, and the aggregate
+  duration is workflow wall-clock.
 
 ## Repository capture
 

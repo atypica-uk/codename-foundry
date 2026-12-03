@@ -82,7 +82,7 @@ Nothing queued — pick the next item from `Next`.
 - H7b: Per-turn capabilities: a narrow-only `CapabilitySet` on runs and steps,
   an authenticated control token/socket and per-session state, guard
   enforcement, set/clear wiring, gated end-to-end coverage and docs (#55). H4
-  now depends on H10 only.
+  then depended on H10 only; that dependency is now cleared.
 - H7a: Isolated executor mode: credential-free container, model proxy,
   repository config suppression, confinement/denial guards, docs and threat
   model (#46–#50). Known gaps are tracked in

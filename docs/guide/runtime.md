@@ -676,9 +676,10 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
 - **Caller abort wins.** If `input.signal` is aborted, the run reports
   `status: "aborted"`, not `BUDGET_EXCEEDED`. Budget stops are failures.
 - **Unreported usage.** `reported: true` means a usage source delivered values,
-  even if they are zero. With `reported: false`, cost and token budgets cannot
-  constrain the provider; turn and duration budgets still work. This is
-  recorded honestly rather than treated as enforcement.
+  even if they are zero. With `reported: false`, positive cost and token limits
+  cannot constrain the provider; `maxCost: 0` still trips at zero recorded
+  usage, and turn and duration budgets still work. This is recorded honestly
+  rather than treated as enforcement.
 - **Accounting boundary.** Usage covers the primary session. Embedded and client
   mode can delegate to subagent sessions through `task`/`subagent`; those are
   assumed outside the primary session's budget. Isolated mode denies those
@@ -738,7 +739,7 @@ All failures across the foundation normalize to a single `FoundryError` with a
 | `MODEL_UNAVAILABLE` | A configured or resolved model is unavailable: an unknown model at the first-run check, a missing isolated provider key or route, or a failure classified as `model_unavailable`. |
 | `ARTIFACT_VALIDATION_FAILED` | A step's output was not valid structured JSON or did not satisfy its artifact schema; the message names the failing field when schema validation fails. |
 | `REPO_STATE_FAILED` | A requested repository-state capture failed: not a repository, a repository root other than the run directory, a status/untracked-list cap, a timeout, a transport or control error, or an invalid response. No partial `repo` is returned. |
-| `BUDGET_EXCEEDED` | A run, step or workflow budget was exhausted. A run fails with kind `environment` and is not retried; a workflow fails before starting a step whose remaining budget is exhausted. Details carry the dimension, limit, usage and up to 64 KiB of output. |
+| `BUDGET_EXCEEDED` | A run, step or workflow budget was exhausted. A run fails with kind `environment` and is not retried; a workflow fails before starting a step whose remaining budget is exhausted. Run and step budget errors carry the dimension, limit, usage and up to 64 KiB of output; a workflow preflight error has the same dimension, limit and usage but no output. |
 
 Isolated configuration errors are thrown by `createFoundry` before any container
 starts. Container start, readiness and connection failures surface as
