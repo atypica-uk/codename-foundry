@@ -28,17 +28,18 @@ step once its remaining budget is gone.
   workflow budgets compose narrow-only (the minimum per dimension).
 - A hard stop: interrupt the in-flight session, keep the partial output and
   workspace changes, and fail with `BUDGET_EXCEEDED`.
-- A run usage record on success, abort and failure, and an aggregate on the
-  workflow result.
+- A usage record on every run (completed, aborted, failed) and an aggregate on
+  every workflow result.
 - The record carries tokens (input, output, reasoning, cache read/write,
   total), cost, turns, duration, the model that answered, attempts and tool
   counts.
-- No behaviour change without a budget: existing runs stay unbounded.
+- Enforcement is opt-in. Recording is always on: ordinary runs get a usage
+  record without declaring a budget.
 
 ## 3. Non-Goals
 
 - Resuming an interrupted run. The session and workspace survive where the mode
-  supports them, but resuming is a separate feature.
+  supports them, but resuming is a separate feature (F5).
 - Estimating a prompt's token size before starting. A run can start and exceed
   immediately; the ceiling is enforced as usage is reported.
 - Default caps or presets. H4 owns safe defaults.
@@ -54,8 +55,8 @@ step once its remaining budget is gone.
   `maxDurationMs` is the wall-clock guard.
 - Counting descendant (subagent) sessions in embedded/client. Isolated mode
   denies the `task`/`subagent` tools, so the production path has no descendants;
-  embedded/client budgets cover the primary session only. This is persisted as
-  a follow-up.
+  embedded/client budgets cover the primary session only. This is a tracked
+  follow-up.
 
 ## 4. Approaches
 
@@ -77,7 +78,7 @@ interface Budget {
   maxCost?: number;        // USD, finite, >= 0
   maxTokens?: number;      // total tokens, integer > 0
   maxTurns?: number;       // model steps, integer > 0
-  maxDurationMs?: number;  // wall-clock from run start, integer > 0
+  maxDurationMs?: number;  // wall-clock, integer > 0
 }
 
 interface RunUsage {
@@ -97,16 +98,15 @@ interface RunUsage {
 }
 ```
 
-- `Budget` must contain at least one field; unknown keys and non-finite or
-  out-of-range values are rejected. `{}` is invalid.
+- `Budget` must contain at least one field; unknown keys, non-finite values and
+  out-of-range values are rejected. `maxCost` may be `0` ("no spend"); tokens,
+  turns and duration must be positive. `{}` is invalid.
 - `RunInput.budget?: Budget`; `StepDescriptor.budget?: Budget` (static, not a
   resolver); `WorkflowInput.budget?: Budget`.
-- `RunResult.usage?: RunUsage` on completed and aborted runs.
-- `run.failed` event gains `usage?: RunUsage` so a failed run still records
-  what it used.
-- `WorkflowResult.usage?: RunUsage` aggregates completed, failed and skipped
-  steps (numeric fields summed; `durationMs` is workflow wall-clock and
-  `model` is omitted).
+- `RunResult.usage: RunUsage` on completed and aborted runs.
+- `run.failed` gains `usage: RunUsage`.
+- `WorkflowResult.usage: RunUsage` on every result (zeros with
+  `reported: false` when nothing ran).
 - `FoundryErrorCode` gains `BUDGET_EXCEEDED` (kind `environment`,
   `retryable: false`).
 
@@ -115,152 +115,180 @@ interface RunUsage {
 ### Per run
 
 A run budget applies to the whole run, across model fallback and retries. A
-retry does not reset it.
+retry does not reset it. The run clock starts when `stream()` is called,
+including host preparation and retry backoff.
 
-The session is the accounting boundary. `sessions.get` (added to the host
-adapters) returns the session's cumulative `cost` and `tokens`; it is the
-authoritative source at attempt boundaries.
+The session is the accounting boundary. `sessions.get` (optional on the host
+adapters) returns the session's cumulative `cost` and `tokens`; it is
+authoritative at attempt boundaries when available.
 
-The runtime tracks, in the attempt loop:
-
-- **Baseline:** read `sessions.get` at attempt start. A fresh session starts at
-  zero, so its first reported total is the first step's usage. For a reused
-  caller session, the baseline excludes work before this run. If the adapter
-  has no `sessions.get`, use zero for an isolated fresh session and the first
-  observed cumulative value for a reused one (documented approximation).
-- **Cost and tokens, live:** `session.usage.updated` is the cumulative session
-  total; the run's current value is the latest total minus the baseline. If
-  those events do not arrive, sum the attempt's `session.step.ended` and
-  `session.step.failed` cost/tokens instead.
-- **Reconcile at attempt end:** read `sessions.get` again and use its delta as
-  the attempt's final usage. If one source is unavailable, fall back to the
-  other. If neither is available, record zero with `reported: false`.
+- **Baseline:** read `sessions.get` at attempt start. A fresh isolated session
+  uses an explicit zero baseline. If `get` is unavailable, a reused caller
+  session uses a baseline state machine: zero until the first cumulative value
+  arrives, then that value becomes the baseline. This avoids `NaN` and
+  overcharging earlier work.
+- **Live:** `session.usage.updated` is the cumulative session total; the
+  current value is the latest total minus the baseline. If those events never
+  arrive, sum `session.step.ended`, `session.step.failed` and
+  `session.usage.recorded` cost/tokens. The tracker takes the monotonic
+  maximum of the sources: a later source can never reduce usage.
+- **Reconcile at attempt end:** read `sessions.get` again; the attempt usage is
+  the maximum of the final delta and the live value. If neither is available,
+  record zeros with `reported: false`.
 - **Turns** by counting `session.step.started` (one provider request each).
-- **Duration** from the run's first attempt start, including retry backoff.
-- **Tool activity** from the translated `tool.started` / `tool.completed` /
-  `tool.failed` events.
+- **Tools** from raw `session.tool.input.started` / `session.tool.success` /
+  `session.tool.failed`, deduplicated by tool-call id. Tool parts inside
+  `session.message.content.updated` are not counted again.
+- **Duration** at the run level only, from the `stream()` start. Attempt and
+  step usage carry no `durationMs`.
+- Observe raw events only after the runtime's session filter, so other sessions
+  and subagent sessions are not counted.
 
-On every update, and on a duration timer, the runtime compares the run totals
-with the budget. When a dimension is exceeded it sets a budget flag, calls
-`session.interrupt({ sessionID })`, and stops the attempt. The attempt is
-failed — not aborted — with `BUDGET_EXCEEDED`, `details` carrying the partial
-`output` (bounded to 64 KiB) and the usage record. A caller abort still wins:
-if `input.signal` is aborted, the run is aborted, not budget-failed.
+When a dimension is exceeded, the runtime stores the exact snapshot that
+tripped, calls `sessions.interrupt({ sessionID })` (swallowing its rejection),
+and leaves the attempt loop immediately with `failure = BUDGET_EXCEEDED` and
+`outcome = "failed"`. It does not wait for `session.execution.interrupted`, and
+a later `succeeded` event cannot turn a budget stop into a success. A caller
+abort still wins: if `input.signal` is aborted, the run is aborted, not
+budget-failed.
 
-The interrupt is best-effort. A provider request already in flight may finish;
-the ceiling is checked when the next usage event arrives. If the interrupt
-fails or the provider ignores it, the runtime stops reading, fails the run, and
-in isolated mode the container teardown stops the agent. This is documented as
-a soft ceiling, not a hard process limit.
+`withAttemptDetails` preserves the original `details` (attempts and models are
+merged, not substituted), so the partial output and usage survive to
+`run.failed`, `foundry.run()` callers and workflow errors. The error details
+carry the dimension, limit, the tripping usage and the last 64 KiB (UTF-16 code
+units) of output.
+
+The interrupt is the only stop. A provider request already in flight may
+finish; the ceiling is checked when the next event arrives. If `interrupt` is
+unavailable or ignored, the run still fails but the agent may keep running
+until `Foundry.close()` tears down the executor. There is no per-run container
+teardown.
 
 ### Per step and workflow
 
-- `effectiveBudget = min(step.budget, workflowRemaining)` per dimension.
-  A missing side does not constrain; a step cannot widen the workflow budget.
-- `when` is evaluated first; a skipped step consumes nothing and never fails
-  on budget. After `when` says run and before `step.started`, if any defined
-  dimension of the workflow remainder is `<= 0`, the workflow fails with
-  `BUDGET_EXCEEDED`.
-- After every step, its usage (including a failed or aborted run's usage) is
-  added to the workflow total. Loops recompute the remainder each iteration.
-- A step budget applies per invocation: a loop iteration gets the step budget
-  again. Loops therefore multiply a step budget; use a workflow budget for a
-  total cap.
-- The workflow result carries the aggregate, including completed steps and the
-  step that was aborted. The aborted result carries it too. A failed workflow
-  exposes the aggregate in the error details.
-- In a parallel group, each branch receives the remaining budget at group
-  start; the aggregate is summed after the group. The group can overshoot by
-  the in-flight runs. This is documented and tracked as a follow-up.
+- The workflow preflight runs after `when` (a skipped step is skipped) and
+  immediately before `step.started`, after the existing capability, agent and
+  unknown-agent checks, so `INVALID_DESCRIPTOR` keeps precedence.
+- `effectiveBudget = min(step.budget, workflowRemaining)` per dimension. A
+  step cannot widen the workflow budget. If any defined remaining dimension is
+  `<= 0`, the workflow fails with `BUDGET_EXCEEDED` before `step.started`.
+- `executeStep` returns its usage; `streamWorkflow` adds it to the aggregate.
+  There is one accounting path, so nothing is double counted. Failed and
+  aborted steps contribute their usage.
+- The workflow duration dimension uses `Date.now() - workflowStart`, not a sum
+  of step durations. The workflow aggregate's `durationMs` is workflow
+  wall-clock; `model` is omitted; `reported` is the OR of the steps.
+- Loops recompute the remainder each iteration; a step budget applies per
+  invocation. A loop therefore multiplies a step budget; use a workflow budget
+  for a total cap.
+- A parallel group computes the remainder once at group start and passes it to
+  every branch; the results are summed after the group. The group can overshoot
+  by the in-flight runs.
+- The aborted result carries the aggregate, including the aborting step. A
+  failed workflow wraps the error at `workflow.failed` with
+  `details: { ...previous, usage }`.
 
 ## 7. Usage Record
 
-- `maxTokens` and `RunUsage.totalTokens` use OpenCode's `TokenUsage.total()`:
-  input + output + reasoning + cache read + cache write. Cache reads can
-  dominate a multi-turn run; this is the same number OpenCode reports.
-- `reported` is true when any runtime usage or step-ended event was seen.
-  Unreported usage records zero tokens/cost with `reported: false`; cost and
-  token budgets cannot constrain a provider that reports nothing. Turns and
-  duration still work.
-- `turns` counts model steps; `attempts` counts run attempts including failed
-  and retried ones. Descendant sessions are not counted (see §3 and §9).
-- `model` is the last model that produced a step.
-- `tools` counts started/completed/failed per tool name.
-- `durationMs` is wall-clock for the run; the workflow aggregate uses workflow
-  wall-clock.
+- `maxTokens` and `RunUsage.totalTokens` use the same formula as OpenCode's
+  `TokenUsage.total()`: input + output + reasoning + cache read + cache write.
+  The formula is computed locally; `@opencode/schema` is not a dependency.
+- `reported` is true when a usage source delivered values, even if they are
+  zero. With `reported: false`, cost and token budgets cannot constrain the
+  provider; turns and duration still work. This is recorded honestly, not
+  treated as enforcement.
+- `turns` counts model steps. `attempts` is a run-scoped count across retries
+  and model fallback (the existing per-model attempt counter is not reused).
+- `model` is the last model that produced a step, mapped from
+  `{ providerID, id }` to `{ providerID, modelID: id }`.
+- `tools` counts started/completed/failed per tool name, deduplicated by call
+  id.
+- `durationMs` is run wall-clock, or workflow wall-clock on an aggregate.
+  `addRunUsage` ignores it; the caller sets it once.
 - Usage is recorded for completed, aborted and failed runs. A failed run's
-  usage is on `run.failed.usage`; a step failure copies it into the workflow
-  aggregate before `step.failed`.
+  usage is on `run.failed.usage`; a step failure carries it in the workflow
+  aggregate and the failed workflow error details.
+- The workflow aggregate omits `model` and sums numeric fields, turns,
+  attempts and tool counts.
 
 ## 8. Mode Support
 
-- **Embedded, client and isolated:** all consume the same event stream, so
-  usage and turns are available in every mode. `session.interrupt` and
-  `session.get` are added to the `Host`/`ClientLike`/`EmbeddedLike` adapters; if
-  a host lacks interrupt, budget enforcement fails the run at the first
-  exceedance but cannot stop the agent (documented; all three bundled adapters
-  have it). If it lacks `get`, the baseline falls back as described in §6.
-- Isolated mode keeps a fresh session per attempt, so deltas are whole-session.
+- **Embedded, client and isolated:** all consume the same event stream.
+  `sessions.get` and `sessions.interrupt` are optional adapters; the bundled
+  `ClientLike`/`EmbeddedLike` surfaces have both. The adapters map the SDK
+  `SessionInfo` to `SessionUsage` and normalise interrupt's return.
+- If a host lacks `interrupt`, budget enforcement fails the run at the first
+  exceedance but cannot stop the agent. If it lacks `get`, the baseline state
+  machine in §6 applies.
+- Isolated mode keeps a fresh session per attempt, so a zero baseline is exact.
 - Embedded/client may reuse a caller session; only the run's delta counts.
 
 ## 9. Security and Limits
 
 - A budget is an operational guardrail, not a security boundary. A custom or
   compromised provider can under-report usage; a malicious agent can do work
-  outside model calls. `maxDurationMs` bounds wall-clock.
+  outside model calls. `maxDurationMs` bounds wall-clock but does not kill a
+  process.
 - A single provider step can overshoot before the next event; only a proxy or
   process limit is exact.
 - Partial output and workspace changes remain after a budget stop. The error
-  carries the last 64 KiB of text.
-- Usage may contain provider/model identifiers; it is not secret-bearing like a
-  diff, but it is recorded in events and results.
+  carries up to 64 KiB of text.
+- `interrupt` is the only stop. A failed run does not tear down the executor;
+  an ignored interrupt keeps spending until `Foundry.close()`.
 - Embedded/client can delegate to subagent sessions via `task`/`subagent`;
   those sessions are outside the primary session's budget. Isolated mode denies
   those tools. The gap is documented and tracked as a follow-up.
+- Usage may contain provider/model identifiers; it is recorded in events and
+  results.
 
 ## 10. Testing
 
 - Validation and composition: every dimension, empty/unknown/invalid, min
-  composition, step cannot widen workflow, zero remaining refuses.
-- Usage extraction from fake events: cumulative deltas, reused session
-  baseline, fallback to step-ended, turns, model, tools, unreported usage,
-  format conversion.
-- Runtime: budget exceeded interrupts and fails with `BUDGET_EXCEEDED`; partial
-  output; no retry; cumulative across a retry; caller abort wins; duration
-  timer; interrupt failure; usage on success/abort/failure.
-- Workflow: effective budget, preflight before `step.started`, aggregate,
-  loops, skipped steps, parallel overshoot, failure usage.
-- Gated isolated: a `maxTurns: 1` run against the stub provider (which needs a
-  second step for a tool call) fails `BUDGET_EXCEEDED`, records usage, and
-  tears down cleanly.
+  composition, step cannot widen workflow, zero remaining refuses, `maxCost: 0`.
+- Usage extraction from fake events: baseline state machine, cumulative deltas,
+  reused session, fallback to step/recorded events, monotonic max, turns,
+  model mapping, tool id dedupe, unreported usage, totalTokens with a two-step
+  sum, `reported` with zero values.
+- Runtime: a budget trip is `run.failed` `BUDGET_EXCEEDED`, not aborted or
+  completed; the tripping snapshot is in details; `withAttemptDetails`
+  preserves output/usage; interrupt called once and its rejection swallowed;
+  duration trip wakes immediately; no retry (trip with no progress); cumulative
+  across a retry/fallback; caller abort wins; usage on every early-exit path;
+  adapter mapping; `get` unavailable fallback.
+- Workflow: effective budget, preflight before `step.started` with existing
+  error precedence, skipped `when`, aggregate on completion/abort/failure,
+  no double counting, loop per invocation, parallel group remainder, workflow
+  duration wall-clock, failed-error details, all-skipped zeros.
+- Gated isolated: `maxTurns: 1` and `maxTokens: 1` against the stub provider;
+  `BUDGET_EXCEEDED`, non-zero usage on a generous run, normal teardown.
 - Docs, threat model, roadmap.
 
 ## 11. Phasing
 
-1. `Budget` types, validation, composition and pure usage extraction helpers;
-   `BUDGET_EXCEEDED`.
-2. `session.interrupt` and `session.get` adapters; runtime usage tracking
-   (baseline, live, reconcile) across attempts; `RunInput.budget`,
-   `RunResult.usage`, `run.failed.usage`; tests.
-3. `StepDescriptor.budget`, `WorkflowInput.budget`, effective budget,
-   preflight, aggregate, `WorkflowResult.usage`; tests.
-4. Gated isolated test, guides, threat model, roadmap, follow-ups.
+1. `Budget` types, validation, composition and the `RunUsage`/error type
+   additions.
+2. Session usage tracker (baseline state machine, monotonic sources, turns,
+   tools, reconcile).
+3. Optional `get`/`interrupt` adapters; runtime enforcement across attempts;
+   `RunInput.budget` validation, `RunResult.usage`, `run.failed.usage`, details
+   preservation.
+4. Workflow budgets, preflight, single-path aggregate, failed/aborted usage.
+5. Gated test, guides, threat model, roadmap, follow-ups.
 
 ## 12. Decisions
 
-- Opt-in; no default caps.
-- Hard stop on exceedance, partial output preserved.
+- Enforcement opt-in; usage recording always on.
+- Hard stop on exceedance, partial output preserved; no retry.
 - Cost/tokens/turns/duration; no non-model work.
+- `sessions.get` is authoritative when available; the event sources are the
+  live/fallback values, monotonic.
 - Per-run limits strict; workflow budgets exact sequentially, best-effort in
   parallel.
-- Unreported usage cannot be constrained for cost/tokens; it is recorded
-  honestly.
-- Retries and fallback share one run budget.
-- `sessions.get` is the authoritative usage source at attempt boundaries;
-  event totals are the live/fallback source.
+- Unreported usage is recorded honestly; it cannot constrain cost/tokens.
+- Step budgets per loop invocation; a workflow budget is the total cap.
+- Preflight after `when` but before `step.started`, preserving existing error
+  precedence.
 - Aborted workflows record usage, including the aborting step.
-- Step budgets apply per loop invocation; a workflow budget is the total cap.
-- The workflow budget preflight runs after `when`, so a skipped step never
-  fails on budget.
-- Descendant sessions are excluded in embedded/client and denied in isolated;
+- No per-run container teardown; interrupt is the only stop.
+- Descendant sessions excluded in embedded/client and denied in isolated;
   tracked as a follow-up.

@@ -4,7 +4,7 @@
 
 **Goal:** Add opt-in run/step/workflow budgets that hard-stop with `BUDGET_EXCEEDED`, and a usage record for every run.
 
-**Architecture:** Pure budget composition (`src/runtime/budget.ts`) and a session-usage tracker (`src/runtime/usage.ts`); the runtime reads `sessions.get` at attempt boundaries, tracks live `session.usage.updated`/`session.step.*` events, and interrupts via `session.interrupt`; the workflow composes step/workflow budgets and aggregates usage.
+**Architecture:** Pure budget composition (`src/runtime/budget.ts`) and a session-usage tracker (`src/runtime/usage.ts`); the runtime reads optional `sessions.get` at attempt boundaries, tracks live `session.usage.updated`/`session.step.*`/tool events, and interrupts via optional `sessions.interrupt`; the workflow composes step/workflow budgets and sums step usage through one path.
 
 **Tech Stack:** TypeScript, Vitest, OpenCode SDK events, mise.
 
@@ -14,28 +14,30 @@
 
 ## Global Constraints
 
-- Opt-in: no budget means no behaviour change. No default caps.
-- `Budget = { maxCost?, maxTokens?, maxTurns?, maxDurationMs? }`; USD cost, OpenCode `TokenUsage.total()` tokens (input + output + reasoning + cache read + cache write), model steps for turns, wall-clock ms for duration. At least one field; unknown keys and out-of-range values rejected.
+- Enforcement is opt-in; usage recording is always on. No default caps.
+- `Budget = { maxCost?, maxTokens?, maxTurns?, maxDurationMs? }`; USD cost (`>= 0`), tokens (`> 0` integer, OpenCode total formula), model steps (`> 0`), wall-clock ms (`> 0`). At least one field; unknown keys and out-of-range values rejected. `{}` invalid.
 - Composition is `min` per defined dimension; a step cannot widen a workflow budget.
-- Hard stop: interrupt the session, keep partial output (last 64 KiB in error details), fail with `BUDGET_EXCEEDED` (kind `environment`, `retryable: false`). No retry after a budget stop.
-- A caller abort wins over a budget: the run is aborted, not budget-failed.
-- Retries and model fallback share one run budget; a retry does not reset it.
-- `sessions.get` is authoritative at attempt start/end; live `session.usage.updated` and summed `session.step.ended`/`session.step.failed`/`session.usage.recorded` are the live/fallback sources. Unreported usage is `reported: false`; cost/token budgets cannot constrain it, turns/duration still do.
-- Workflow preflight runs after `when` and before `step.started`; a skipped step never fails on budget.
-- Step budgets are per loop invocation; a workflow budget is the total cap.
-- Aborted workflows record usage, including the aborting step.
+- Hard stop: store the tripping snapshot, call `interrupt` (swallow rejection), leave the loop immediately with `failure = BUDGET_EXCEEDED`, keep partial output (last 64 KiB UTF-16 units in details), no retry. A caller abort wins.
+- `withAttemptDetails` merges the original details instead of replacing them.
+- Retries and model fallback share one run budget; `attempts` is run-scoped.
+- `sessions.get` is authoritative when available; live cumulative/step/recorded values are monotonic sources; `reported` means a source delivered values (zero counts), not that enforcement succeeded.
+- Observe events only after the runtime's session filter. Tool counts use raw tool events deduplicated by call id.
+- Workflow preflight runs after `when`, immediately before `step.started`, after the existing capability/agent/unknown-agent checks.
+- Step budgets are per loop invocation; a workflow budget is the total cap. Parallel branches get the remainder at group start; the group may overshoot.
+- One accounting path: `executeStep` returns usage; `streamWorkflow` sums results. No shared mutable aggregate.
+- `durationMs` is wall-clock at run/workflow level only; `addRunUsage` ignores it.
+- Aborted workflows record usage, including the aborting step. A failed workflow wraps the error with `details.usage`.
 - Descendant/subagent sessions are excluded; isolated denies `task`/`subagent`; documented and followed up.
-- Parallel workflow branches get the remaining budget at group start; the group may overshoot by in-flight runs (follow-up).
 - No comments beyond JSDoc; no new deps; every task ends with its named checks.
 
 ## Review Focus
 
-- `maxTokens` uses the total including cache and reasoning; a cache-heavy run trips at the same number OpenCode reports.
-- A reused caller session is charged only the run's delta, not earlier work.
-- A budget stop is not retried and preserves the partial output.
-- A caller abort is never reported as `BUDGET_EXCEEDED`.
-- `reported: false` usage does not falsely pass or falsely trip a cost/token budget.
-- A skipped `when` step does not fail when the workflow budget is exhausted; an aborted workflow still aggregates.
+- A budget stop is `BUDGET_EXCEEDED`, never `aborted` or `completed`; the tripping usage and partial output survive `withAttemptDetails`.
+- A reused caller session is charged only the run's delta; a missing baseline is a state machine, never `NaN`.
+- An interrupt rejection cannot become a retryable `RUN_FAILED`, and a duration trip wakes the loop immediately.
+- `reported: false` usage is recorded honestly; cost/token budgets do not pretend to enforce it, turns/duration still do.
+- A skipped `when` step does not fail when the workflow budget is exhausted; the aggregate is counted once and survives failure/abort.
+- Tool counts are not doubled by content-update events; turns and total tokens match a two-step fake run.
 
 ---
 
@@ -50,17 +52,18 @@
 - `Budget` as in Global Constraints.
 - `validateBudget(value: unknown): Budget` — throws `FoundryError` `INVALID_DESCRIPTOR`; rejects `{}`, unknown keys, non-finite, `maxCost < 0`, non-positive/non-integer tokens/turns/duration.
 - `composeBudgets(...budgets: Array<Budget | undefined>): Budget | undefined` — min per defined dimension; `undefined` when none is defined.
+- `exceededDimension(budget: Budget, used: RunUsage): keyof Budget | undefined` — the first dimension at or over its limit.
 - `remainingBudget(budget: Budget | undefined, used: RunUsage): Budget | undefined` — subtracts used (cost, tokens where `usedTokens = totalTokens ?? input + output + reasoning + cache read/write`, turns, durationMs), clamps at 0; undefined when no dimension.
-- `isBudgetExhausted(budget: Budget, used: RunUsage): boolean` — any defined dimension `<= 0` in `remainingBudget`.
+- `isBudgetExhausted(budget: Budget, used: RunUsage): boolean` — `exceededDimension` is defined.
 - Extend `RunUsage` with `reasoningTokens?`, `cacheReadTokens?`, `cacheWriteTokens?`, `totalTokens?`, `turns?`, `durationMs?`, `model?: ConcreteModel`, `attempts?`, `tools?: Record<string, { started: number; completed: number; failed: number }>`, `reported?: boolean`.
-- `RunInput.budget?: Budget` (typed; enforcement is Task 3).
-- `run.failed` event gains `usage?: RunUsage`.
+- `RunInput.budget?: Budget` (typed; validation in Task 3/4).
+- `run.failed` gains `usage: RunUsage`.
 - `FoundryErrorCode` gains `BUDGET_EXCEEDED`.
-- Export `Budget` and the helpers from `src/index.ts`.
+- Export `Budget` and helpers from `src/index.ts`.
 
-- [ ] **Step 1: Write failing tests** for valid/invalid budgets, min composition, remaining clamping, exhaustion (cost, tokens, turns, duration), and the extended `RunUsage`/`run.failed` type shape.
+- [ ] **Step 1: Write failing tests** for valid/invalid budgets (`{}`, unknown keys, `maxCost: 0`, zero/negative tokens/turns/duration), min composition, remaining clamping, and exhaustion per dimension.
 - [ ] **Step 2: Run** `mise run test -- test/runtime/budget.test.ts`; expect failures.
-- [ ] **Step 3: Implement** the module and the type additions.
+- [ ] **Step 3: Implement** the module and type additions.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`; regenerate `docs/api`.
 - [ ] **Step 5: Commit** `feat: add budget types and composition`.
 
@@ -76,16 +79,16 @@
 - `SessionUsage = { cost: number; tokens: { input; output; reasoning; cache: { read; write } } }`.
 - `sessionUsageFromInfo(value: unknown): SessionUsage | undefined` — validates the SDK `SessionInfo` cost/tokens shape.
 - `emptyRunUsage(): RunUsage` — zeros, `reported: false`.
-- `addRunUsage(total: RunUsage, delta: RunUsage): RunUsage` — sums numeric fields, token fields, turns, attempts, tool counts; `reported` OR; keeps the later `model`; `durationMs` adds (workflow wall-clock is set by the caller).
+- `addRunUsage(total: RunUsage, delta: RunUsage): RunUsage` — sums numeric/token/turn/attempt fields and tool counts, ORs `reported`, keeps the later `model`; **ignores `durationMs`**.
+- `usageToJson(usage: RunUsage): Json` — plain JSON object for `FoundryError.details`.
 - `AttemptUsageTracker`:
-  - `observe(raw: RawEvent): void` — `session.usage.updated` (latest cumulative), `session.usage.recorded` (add to fallback), `session.step.started` (turn count + `model` mapped from `{ providerID, id }` to `{ providerID, modelID: id }`), `session.step.ended`/`session.step.failed` (add cost/tokens to fallback when present).
-  - `recordTool(event: FoundryEvent): void` — counts started/completed/failed by tool name.
-  - `snapshot(): RunUsage` — current live usage (latest cumulative minus baseline, or fallback sum), used for budget checks.
-  - `reconcile(final: SessionUsage | undefined): RunUsage` — prefers `final - baseline`; else latest cumulative minus baseline; else fallback sum; `reported` true only when one of those produced data.
-- `createAttemptUsageTracker(baseline: SessionUsage | undefined): AttemptUsageTracker`.
-- `totalTokens` = input + output + reasoning + cache.read + cache.write.
+  - `observe(raw: RawEvent): void` — only after the session filter. Handles `session.usage.updated` (latest cumulative), `session.usage.recorded` (fallback sum), `session.step.started` (turn + model mapped to `{ providerID, modelID: id }`), `session.step.ended`/`session.step.failed` (fallback sum when cost/tokens exist), and raw `session.tool.input.started`/`session.tool.success`/`session.tool.failed` (count per call id, dedupe).
+  - `snapshot(): RunUsage` — monotonic maximum of the live sources; zero before any baseline/value.
+  - `reconcile(final: SessionUsage | undefined): RunUsage` — max of `final - baseline`, the live snapshot, and the fallback sum; `reported` true when any source delivered values.
+- `createAttemptUsageTracker(baseline: SessionUsage | undefined)` — if `baseline` is undefined, the first cumulative value becomes the baseline (state machine), so the initial delta is zero; never `NaN`.
+- `totalTokens` = input + output + reasoning + cache.read + cache.write; missing optional fields default to 0.
 
-- [ ] **Step 1: Write failing tests**: baseline delta for a reused session; fresh baseline 0; latest cumulative wins; fallback to summed step/recorded events; reconcile prefers final; turns and model; tool counts; `reported` false with no events.
+- [ ] **Step 1: Write failing tests**: explicit zero baseline; undefined-baseline state machine; reused-session delta; latest cumulative; fallback to step/recorded; monotonic max (a lower final cannot regress); turns/model mapping; tool dedupe across raw events; `reported` true for zero values, false with no source; `totalTokens` across two steps; `usageToJson`.
 - [ ] **Step 2: Run** `mise run test -- test/runtime/usage.test.ts`; expect failures.
 - [ ] **Step 3: Implement** the tracker and helpers.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`.
@@ -97,22 +100,25 @@
 
 **Files:**
 - Modify: `src/runtime/runtime.ts`, `src/runtime/foundry.ts`
-- Test: `test/runtime/foundry.test.ts`, `test/runtime/runtime.test.ts` (adapter mapping)
-- Modify test fakes: `test/factory-workflow.test.ts`, `test/orchestration/run.test.ts` if the `Host` fake needs the new methods.
+- Test: `test/runtime/foundry.test.ts`, `test/runtime/runtime.test.ts`, `test/runtime/isolated/wiring.test.ts` (fakes)
 
 **Interfaces:**
-- `Host.sessions.get(input: { sessionID: string }): Promise<SessionUsage | undefined>` and `Host.sessions.interrupt(input: { sessionID: string }): Promise<void>`; add the same to `ClientLike`/`EmbeddedLike` and map `SessionInfo.cost`/`tokens` in `adaptClientToHost`/`adaptEmbeddedToHost`.
-- A run budget is tracked across attempts:
-  - `baseline = await sessions.get({sessionID})` at attempt start (catch → undefined); `createAttemptUsageTracker(baseline)`. If `get` is unavailable, use a zero baseline for a fresh isolated session and leave it undefined for a reused caller session (first observed cumulative, documented).
-  - On each raw event: `tracker.observe(raw)`; on translated tool events: `tracker.recordTool(event)`; after each update, if `input.budget` is defined and `isBudgetExhausted(input.budget, addRunUsage(runUsage, tracker.snapshot()))`, set `budgetExceeded = true` and call `sessions.interrupt({sessionID})` once.
-  - A `setTimeout` for `maxDurationMs` (remaining from run start) does the same.
-  - At attempt end: `final = await sessions.get(...)`; `attemptUsage = tracker.reconcile(final)`; `runUsage = addRunUsage(runUsage, attemptUsage)`.
-  - Budget stop: `state.status = "failed"`; `state.error = new FoundryError({ code: "BUDGET_EXCEEDED", message: "Run budget exceeded", kind: "environment", retryable: false, details: { output: state.output.slice(-65536), usage } })`; do not retry.
-  - Caller abort wins: if `input.signal?.aborted`, the result is aborted with `usage`, not `BUDGET_EXCEEDED`.
-- `RunResult.usage` on completed and aborted; `run.failed` carries `usage` for every failure. `attempts` and `durationMs` (run wall-clock) are filled.
-- Retries: a failed retryable attempt adds its usage and preserves the run budget; an exhausted budget prevents a retry.
+- `Host.sessions.get?(input: { sessionID: string }): Promise<SessionUsage | undefined>` and `Host.sessions.interrupt?(input: { sessionID: string }): Promise<void>`.
+- `ClientLike.session.get(input): Promise<SessionInfo>` and `interrupt(input): Promise<unknown>` (raw return types, so the compatibility assertion holds); `EmbeddedLike.sessions.get?`/`interrupt?` returning `unknown`. `adaptClientToHost`/`adaptEmbeddedToHost` map `SessionInfo.cost`/`tokens` to `SessionUsage` and normalise interrupt to `void`.
+- `stream()`:
+  - Validate `input.budget` before `run.started`; invalid → `run.failed` `INVALID_DESCRIPTOR` with `usage: emptyRunUsage()`.
+  - `runStartedAt = Date.now()`; `runUsage = emptyRunUsage()`; `runAttempts = 0` (outside the model loop).
+  - Per attempt: `runAttempts += 1`; baseline from `sessions.get` when present, else a zero baseline in isolated and `undefined` (state machine) for a reused caller session; `createAttemptUsageTracker(baseline)`.
+  - A `RunBudgetState { limit, prior: RunUsage, tripped, tripUsage?, interrupt() }` is created per attempt. `runAttempt` observes raw events after the session filter, checks `isBudgetExhausted(limit, addRunUsage(prior, tracker.snapshot()))` after every update, and on a trip stores `tripUsage`, calls `interrupt` once (`.catch(() => {})`), sets `tripped`, and breaks. A duration timer races the existing loop and does the same.
+  - On trip: `failure = budgetError(...)`; `outcome = "failed"`; ignore `session.execution.interrupted`/`succeeded`; caller abort overrides to aborted. The attempt is not retried.
+  - At attempt end: `final = await sessions.get?.(...)`; `runUsage = addRunUsage(runUsage, tracker.reconcile(final))`.
+- `budgetError(budget, used, output)` → `FoundryError` `BUDGET_EXCEEDED`, kind `environment`, `retryable: false`, `details: { dimension, limit, usage: usageToJson(used), output: output.slice(-65536) }`.
+- `withAttemptDetails` merges `error.details` with `{ attempts, models }`.
+- Attach `usage` to every terminal event: pre-attempt `run.failed` (empty usage), setup/abort `run.completed`, repo-capture abort, retry-sleep abort, model-unavailable/failure yields, success and budget failures. Set `attempts` and `durationMs` (run wall-clock) once at the terminal point.
+- `RunResult.usage` on completed/aborted; `run.failed.usage` on every failure.
+- Clear the duration timer in `finally`.
 
-- [ ] **Step 1: Write failing tests**: budget exceeded on tokens/turns/cost/duration interrupts and fails `BUDGET_EXCEEDED` with partial output and usage; no retry; cumulative across a retry; abort wins; unreported usage (`reported:false`) does not trip cost/tokens but turns/duration still do; success/abort/failure usage; `sessions.get` baseline for a reused session; adapter mapping; interrupt called once.
+- [ ] **Step 1: Write failing tests**: token/turn/cost/duration trips fail `BUDGET_EXCEEDED` with the tripping snapshot, partial output, `reported`, and no `run.completed`; a later `succeeded`/`interrupted` does not change the outcome; `withAttemptDetails` preserves details; interrupt rejection swallowed; duration trip wakes promptly; no retry (trip with no progress); cumulative across retry/fallback; caller abort wins; usage on every early-exit path; `get` mapping; missing `get` state machine; totalTokens/turns from a two-step fake.
 - [ ] **Step 2: Run** `mise run test -- test/runtime/foundry.test.ts test/runtime/runtime.test.ts`; expect failures.
 - [ ] **Step 3: Implement** the adapters and runtime tracking.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`.
@@ -128,17 +134,19 @@
 
 **Interfaces:**
 - `StepDescriptor.budget?: Budget` (static; validate in `defineWorkflow`).
-- `WorkflowInput.budget?: Budget`; validate at `runWorkflow`/`streamWorkflow` entry.
-- `WorkflowResult.usage?: RunUsage`.
-- `executeStep`: after `when`, compute `remaining = remainingBudget(input.budget, workflowUsage)`; if `remaining` is exhausted → `step.failed` `BUDGET_EXCEEDED` before `step.started`. `effective = composeBudgets(step.budget, remaining)`; pass `budget: effective` to `foundry.stream`.
-- `streamWorkflow` creates a shared mutable `WorkflowUsage { usage: RunUsage }` and passes it to `executeStep`/`runBranch`. Collect usage from `run.completed.result.usage` and `run.failed.usage`; add to the shared aggregate even on failure/abort. `StepResult` gains `usage?: RunUsage`; `abortedResult(workflowID, artifacts, loops, usage)` carries it.
-- `WorkflowResult.usage` sums all steps (completed, failed, aborted, skipped adds nothing); `abortedResult` includes it; a failed workflow puts the aggregate in the error `details.usage`.
-- Loop: recompute `remaining` each iteration; step budget per invocation.
-- Parallel: compute the remaining at group start and pass it to each branch; aggregate after. Document the overshoot.
+- `WorkflowInput.budget?: Budget`; validate at `streamWorkflow` entry (throw `INVALID_DESCRIPTOR` before `workflow.started`).
+- `WorkflowResult.usage: RunUsage` always present (zeros/`reported:false` when nothing ran).
+- `executeStep(..., context: { parallelID?: string; used: RunUsage; workflowStart: number })` returns `StepResult` with `usage?: RunUsage`.
+- Preflight: after `when`, after capability/agent/unknown-agent checks, before `step.started`. `remaining = remainingBudget(input.budget, used)`; if `remaining` exists and `exhaustedDimension`/`isBudgetExhausted` is true → `step.failed` `BUDGET_EXCEEDED` before `step.started`. Effective run budget = `composeBudgets(step.budget, remaining)`.
+- Collect `result.usage` / `run.failed.usage` into the returned `StepResult.usage`.
+- `streamWorkflow` maintains `workflowUsage` and adds each `stepResult.usage` exactly once (completed, failed, aborted; skipped adds nothing). For loops, recompute `remaining` each iteration. For parallel, compute the remainder once at group start, pass the same `used` to each branch, and sum the branch results after.
+- `durationMs` for the workflow aggregate = `Date.now() - workflowStart`; `model` omitted; `reported` OR.
+- `abortedResult(workflowID, artifacts, loops, usage)` carries the aggregate. A failed workflow wraps the error at `workflow.failed` with `details: { ...previous, usage: usageToJson(workflowUsage) }`. `step.failed` errors include the run usage in details when present.
+- Remove any double-counting: do not also add usage inside `executeStep`.
 
-- [ ] **Step 1: Write failing tests**: step budget composition; workflow preflight before `step.started`; `when:false` skips and does not fail; aggregate on completion; aborted result usage; loop per-invocation budget; parallel group budget; failure usage.
+- [ ] **Step 1: Write failing tests**: step budget composition; preflight before `step.started`; existing `INVALID_DESCRIPTOR` precedence; `when:false` skips and does not fail; completion aggregate; aborted aggregate including the aborting step; failed-error details; loop per-invocation budget; parallel remainder/group sum; skipped/no-step zeros; no double counting.
 - [ ] **Step 2: Run** `mise run test -- test/orchestration/workflow.test.ts test/orchestration/run.test.ts`; expect failures.
-- [ ] **Step 3: Implement** the workflow budget plumbing.
+- [ ] **Step 3: Implement** the workflow plumbing.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`; regenerate docs.
 - [ ] **Step 5: Commit** `feat: add workflow budgets and usage aggregates`.
 
@@ -147,13 +155,13 @@
 ### Task 5: Gated test, guides, threat model, roadmap
 
 **Files:**
-- Modify: `test/integration/isolated.test.ts` (or the capabilities gated block), `test/integration/isolated-capabilities-stub-provider.mjs` if a new mode is needed
-- Modify: `docs/guide/runtime.md`, `docs/guide/workflows.md`, `docs/security/threat-model.md`, `SECURITY.md` if needed, `docs/roadmap.md`, `docs/isolated-executor-followups.md`
+- Modify: `test/integration/isolated.test.ts`, `test/integration/isolated-capabilities-stub-provider.mjs` if a mode is needed
+- Modify: `docs/guide/runtime.md`, `docs/guide/workflows.md`, `docs/guide/control-flow.md`, `docs/security/threat-model.md`, `SECURITY.md` if needed, `docs/roadmap.md`, `docs/isolated-executor-followups.md`
 
-- [ ] Gated: run the capabilities stub with `budget: { maxTurns: 1 }` (it needs a tool call plus a final step); assert `BUDGET_EXCEEDED`, `run.failed.usage`/`step.failed` usage, partial output, and normal teardown. Add a generous-budget success case that records `usage.reported` and non-zero turns.
-- [ ] Docs: `Budget` shape and units, composition, hard-stop/partial output, retries, unreported usage, workflow/step/loop semantics, preflight-after-`when`, aborted aggregates, and that budgets are guardrails not security boundaries.
-- [ ] Threat model/SECURITY: budgets bound model spend and wall-clock but are soft (in-flight step, provider under-reporting, subagent sessions in embedded/client); no new host boundary.
-- [ ] Roadmap: H10 Done; add follow-ups for a strict shared parallel tracker, descendant-session accounting, and resume (H12/FUP-n), with named locations.
+- [ ] Gated: run the capabilities stub with `budget: { maxTurns: 1 }` and a second case with `maxTokens: 1`; assert `BUDGET_EXCEEDED`, the run/error usage, and normal teardown. A generous-budget run asserts `usage.reported`, `turns >= 1` and `totalTokens > 0`. Partial output is covered by the Task 3 unit test (the stub emits no text before the tool call).
+- [ ] Docs: `Budget` shape/units, composition, hard stop and partial output, no retry, caller abort, unreported usage, per-run/step/loop/workflow semantics, after-`when` preflight, aborted/failed aggregates, and that budgets are guardrails not security boundaries.
+- [ ] Threat model/SECURITY: budgets bound model spend and wall-clock but are soft (in-flight step, provider under-reporting, ignored interrupt, subagent sessions in embedded/client); interrupt is the only stop and there is no per-run container teardown; no new host boundary.
+- [ ] Roadmap: H10 Done; H4 dependency updated; add `Later` rows for a strict shared parallel tracker and descendant-session accounting (resume is already F5); do not invent H12. FUP-n only for isolated-specific gaps.
 - [ ] Run `mise run test && mise run typecheck && mise run typecheck-isolated && mise run build && mise run test-examples && mise run docs-check` and `mise run test-isolated-integration`; regenerate docs.
 - [ ] Commit `test+docs: prove and document budgets and telemetry`.
 
@@ -161,8 +169,8 @@
 
 ## Self-Review
 
-**Spec coverage:** budget types/validation/composition → Task 1; usage tracker → Task 2; adapters/runtime enforcement/usage → Task 3; workflow budgets/aggregates → Task 4; gated/docs/threat model/roadmap → Task 5.
+**Spec coverage:** budget types/validation/composition → Task 1; usage tracker → Task 2; adapters/runtime enforcement/usage/details → Task 3; workflow budgets/aggregates → Task 4; gated/docs/threat model/roadmap → Task 5.
 
 **Placeholder scan:** No TBD/TODO.
 
-**Review Focus coverage:** total tokens/cache → Task 2 tests; reused-session delta → Task 2/3; no retry/partial output → Task 3; abort wins → Task 3; unreported usage → Task 2/3; skipped `when`/aborted aggregate → Task 4.
+**Review Focus coverage:** terminal budget failure/details → Task 3; delta/NaN → Task 2/3; interrupt/duration → Task 3; unreported usage → Task 2/3; skipped/aborted/aggregate → Task 4; tool dedupe/two-step totals → Task 2/3.
