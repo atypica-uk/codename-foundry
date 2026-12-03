@@ -18,6 +18,7 @@ export type WorkflowEvent =
   | { type: "step.started"; workflowID: string; stepID: string; agentID: string; loopID?: string; iteration?: number; parallelID?: string }
   | { type: "step.event"; workflowID: string; stepID: string; event: FoundryEvent; loopID?: string; iteration?: number; parallelID?: string }
   | { type: "step.completed"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number; parallelID?: string }
+  | { type: "artifact.captured"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number }
   | { type: "step.skipped"; workflowID: string; stepID: string; loopID?: string; iteration?: number; parallelID?: string }
   | { type: "step.failed"; workflowID: string; stepID: string; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string }
   | { type: "loop.started"; workflowID: string; loopID: string }

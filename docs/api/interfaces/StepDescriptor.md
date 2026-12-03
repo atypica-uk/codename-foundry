@@ -24,6 +24,16 @@ Narrow this step's capabilities; resolved after `when` and intersected with the 
 
 ***
 
+### capture?
+
+> `optional` **capture**: [`RepoCapture`](../type-aliases/RepoCapture.md)[] \| `"all"`
+
+Capture the repository state after this step and store it as the
+`<step.id>.repo` artifact. Requires isolated mode and is rejected inside a
+`parallel` node. `"all"` selects every field.
+
+***
+
 ### consumes?
 
 > `optional` **consumes**: `string`[]

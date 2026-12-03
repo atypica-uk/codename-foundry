@@ -1,6 +1,7 @@
 import { FoundryError } from "../runtime/errors";
 import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment } from "../runtime/events";
+import { validateRepoCapture, type RepoCapture } from "../runtime/repoState";
 import type { ArtifactSpec } from "./artifacts";
 
 /** Input to a workflow run. */
@@ -32,6 +33,12 @@ export interface StepDescriptor {
   when?: (ctx: WorkflowContext) => boolean;
   /** Narrow this step's capabilities; resolved after `when` and intersected with the workflow baseline. */
   capabilities?: CapabilitySet | ((ctx: WorkflowContext) => CapabilitySet);
+  /**
+   * Capture the repository state after this step and store it as the
+   * `<step.id>.repo` artifact. Requires isolated mode and is rejected inside a
+   * `parallel` node. `"all"` selects every field.
+   */
+  capture?: RepoCapture[] | "all";
 }
 
 /** A loop node: repeats its steps until `until` returns true (bounded by `maxIterations`). */
@@ -84,6 +91,20 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
 
   const ids = new Set<string>();
   const known = new Set<string>();
+  const reserved = new Set<string>();
+
+  const collectReserved = (nodes: unknown): void => {
+    if (!Array.isArray(nodes)) return;
+    for (const node of nodes) {
+      if (!node || typeof node !== "object") continue;
+      const record = node as Record<string, unknown>;
+      if (typeof record.id === "string" && record.id.length > 0 && record.capture !== undefined) {
+        reserved.add(`${record.id}.repo`);
+      }
+      collectReserved(record.steps);
+    }
+  };
+  collectReserved(workflow.steps);
 
   const validateStepShape = (step: StepDescriptor): void => {
     if (!step || typeof step !== "object") invalid("Step entry must be an object");
@@ -108,6 +129,19 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
     if (!step.produces || typeof step.produces.name !== "string" || step.produces.name.length === 0) {
       invalid(`Step "${step.id}" requires produces.name`);
+    }
+    if (step.capture !== undefined) {
+      try {
+        validateRepoCapture(step.capture);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        invalid(`Step "${step.id}" has invalid capture: ${detail}`);
+      }
+    }
+    if (reserved.has(step.produces.name)) {
+      invalid(
+        `Step "${step.id}" produces artifact "${step.produces.name}" which is reserved for repository state`,
+      );
     }
   };
 
@@ -146,6 +180,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         checkConsumes(bodyStep, known);
         bodyScope.add(bodyStep.produces.name);
         known.add(bodyStep.produces.name);
+        if (bodyStep.capture !== undefined) known.add(`${bodyStep.id}.repo`);
       }
       continue;
     }
@@ -163,6 +198,11 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
           invalid(`Parallel "${node.id}" must not contain nested nodes`);
         }
         validateStepShape(branch);
+        if (branch.capture !== undefined) {
+          invalid(
+            `Parallel "${node.id}" branch "${branch.id}" cannot capture repository state`,
+          );
+        }
         if (groupScope.has(branch.produces.name) || known.has(branch.produces.name)) {
           invalid(`Parallel "${node.id}" branch "${branch.id}" artifact "${branch.produces.name}" is already produced`);
         }
@@ -180,6 +220,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     checkConsumes(node, known);
     topScope.add(node.produces.name);
     known.add(node.produces.name);
+    if (node.capture !== undefined) known.add(`${node.id}.repo`);
   }
 
   if (workflow.output !== undefined) {

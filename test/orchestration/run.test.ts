@@ -5,8 +5,9 @@ import { defineWorkflow } from "../../src/orchestration/workflow";
 import { defineAgent } from "../../src/descriptors/agent";
 import { FoundryError } from "../../src/runtime/errors";
 import type { Foundry } from "../../src/runtime/foundry";
-import type { FoundryEvent } from "../../src/runtime/events";
+import type { FoundryEvent, RunInput } from "../../src/runtime/events";
 import type { CapabilitySet } from "../../src/runtime/capabilities";
+import type { RepoState } from "../../src/runtime/repoState";
 import type { WorkflowEvent } from "../../src/orchestration/events";
 
 function completed(output: string): FoundryEvent[] {
@@ -16,30 +17,38 @@ function completed(output: string): FoundryEvent[] {
   ];
 }
 
-function fakeFoundry(scripts: Record<string, FoundryEvent[]>) {
+function fakeFoundry(
+  scripts: Record<string, FoundryEvent[] | ((call: number) => FoundryEvent[])>,
+  options: { mode?: Foundry["mode"] } = {},
+) {
   const prompts: Record<string, string> = {};
   const capabilities: Record<string, CapabilitySet | undefined> = {};
+  const captures: Record<string, Array<RunInput["capture"]>> = {};
+  const calls: Record<string, number> = {};
   const agents = new Map(
     Object.keys(scripts).map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
   );
   const foundry: Foundry = {
-    mode: "embedded",
+    mode: options.mode ?? "embedded",
     agents,
     run: async () => {
       throw new Error("not used");
     },
     stream: (agent, input) => {
       const id = String(agent);
+      calls[id] = (calls[id] ?? 0) + 1;
       prompts[id] = input.prompt;
       capabilities[id] = input.capabilities;
-      const events = scripts[id] ?? [];
+      (captures[id] ??= []).push(input.capture);
+      const script = scripts[id];
+      const events = typeof script === "function" ? script(calls[id]!) : (script ?? []);
       return (async function* () {
         for (const event of events) yield event;
       })();
     },
     close: async () => {},
   };
-  return { foundry, prompts, capabilities };
+  return { foundry, prompts, capabilities, captures };
 }
 
 describe("streamWorkflow", () => {
@@ -860,5 +869,308 @@ describe("streamWorkflow capabilities", () => {
     const failure = events.find((event) => event.type === "step.failed");
     expect(failure?.type === "step.failed" && failure.error.code).toBe("INVALID_DESCRIPTOR");
     expect(failure?.type === "step.failed" && failure.error.message).toMatch(/boom/);
+  });
+});
+
+function repoState(tag: string): RepoState {
+  return {
+    head: `head-${tag}`,
+    tree: `tree-${tag}`,
+    dirty: true,
+    status: ` M ${tag}.txt`,
+    changedFiles: [`${tag}.txt`],
+    diff: `diff-${tag}`,
+  };
+}
+
+function completedWithRepo(output: string, repo: RepoState): FoundryEvent[] {
+  return [
+    { type: "text.delta", text: output },
+    {
+      type: "run.completed",
+      result: { runID: "r", sessionID: "ses", output, status: "completed", repo },
+    },
+  ];
+}
+
+describe("streamWorkflow repo capture", () => {
+  it("stores the repository artifact, exposes it downstream and emits artifact.captured", async () => {
+    const repo = repoState("a");
+    const workflow = defineWorkflow({
+      id: "w",
+      output: "a.repo",
+      steps: [
+        { id: "a", agent: "agent-a", capture: "all", produces: { name: "one" }, prompt: () => "a" },
+        {
+          id: "b",
+          agent: "agent-b",
+          consumes: ["a.repo"],
+          produces: { name: "two" },
+          prompt: ({ artifacts }) => `repo:${(artifacts["a.repo"] as RepoState).head}`,
+        },
+      ],
+    });
+    const { foundry, prompts, captures } = fakeFoundry(
+      { "agent-a": completedWithRepo("A", repo), "agent-b": completed("B") },
+      { mode: "isolated" },
+    );
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(captures["agent-a"]).toEqual(["all"]);
+    expect(captures["agent-b"]).toEqual([undefined]);
+    expect(result?.artifacts.one).toBe("A");
+    expect(result?.artifacts["a.repo"]).toEqual(repo);
+    expect(result?.output).toEqual(repo);
+    expect(prompts["agent-b"]).toBe("repo:head-a");
+
+    const captured = events.find((event) => event.type === "artifact.captured");
+    const capturedIndex = events.findIndex((event) => event.type === "artifact.captured");
+    const completedIndex = events.findIndex(
+      (event) => event.type === "step.completed" && event.stepID === "a",
+    );
+    expect(captured?.type === "artifact.captured" && captured.artifact).toEqual({
+      name: "a.repo",
+      value: repo,
+    });
+    expect(capturedIndex).toBeGreaterThan(-1);
+    expect(capturedIndex).toBeLessThan(completedIndex);
+  });
+
+  it("does not capture or pass capture when a step does not opt in", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" }],
+    });
+    const { foundry, captures } = fakeFoundry(
+      { "agent-a": completedWithRepo("A", repoState("a")) },
+      { mode: "isolated" },
+    );
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(captures["agent-a"]).toEqual([undefined]);
+    expect(events.some((event) => event.type === "artifact.captured")).toBe(false);
+    expect(result?.artifacts).toEqual({ one: "A" });
+  });
+
+  it("stores the repository artifact without changing the step's own artifact or output", async () => {
+    const repo = repoState("a");
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", capture: "all", produces: { name: "one" }, prompt: () => "a" }],
+    });
+    const { foundry } = fakeFoundry(
+      { "agent-a": completedWithRepo("A", repo) },
+      { mode: "isolated" },
+    );
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    const completed = events.find((event) => event.type === "step.completed");
+    expect(completed?.type === "step.completed" && completed.artifact).toEqual({
+      name: "one",
+      value: "A",
+    });
+    expect(result?.artifacts).toEqual({ "a.repo": repo, one: "A" });
+    expect(result?.output).toBe("A");
+  });
+
+  for (const mode of ["embedded", "client"] as const) {
+    it(`rejects capture in ${mode} mode before step.started`, async () => {
+      const workflow = defineWorkflow({
+        id: "w",
+        steps: [{ id: "a", agent: "agent-a", capture: "all", produces: { name: "one" }, prompt: () => "a" }],
+      });
+      const { foundry, prompts } = fakeFoundry({ "agent-a": completed("A") }, { mode });
+
+      const events: WorkflowEvent[] = [];
+      for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+        events.push(event);
+      }
+
+      expect(events.map((event) => event.type)).toEqual([
+        "workflow.started",
+        "step.failed",
+        "workflow.failed",
+      ]);
+      const failure = events.find((event) => event.type === "step.failed");
+      expect(failure?.type === "step.failed" && failure.error.code).toBe("INVALID_DESCRIPTOR");
+      expect(prompts["agent-a"]).toBeUndefined();
+    });
+  }
+
+  it("maps a REPO_STATE_FAILED run failure to step.failed and workflow.failed without an artifact", async () => {
+    const failure = {
+      type: "run.failed",
+      error: new FoundryError({ code: "REPO_STATE_FAILED", message: "capture failed" }),
+    } as const;
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", capture: "all", produces: { name: "one" }, prompt: () => "a" }],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": [failure as never] }, { mode: "isolated" });
+
+    const events: WorkflowEvent[] = [];
+    let last;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      last = event;
+    }
+
+    const failed = events.find((event) => event.type === "step.failed");
+    expect(failed?.type === "step.failed" && failed.error.code).toBe("REPO_STATE_FAILED");
+    expect(last?.type).toBe("workflow.failed");
+    expect(last?.type === "workflow.failed" && last.error.code).toBe("REPO_STATE_FAILED");
+    expect(events.some((event) => event.type === "artifact.captured")).toBe(false);
+  });
+
+  it("fails defensively with REPO_STATE_FAILED when a capture result has no repository state", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", capture: "all", produces: { name: "one" }, prompt: () => "a" }],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": completed("A") }, { mode: "isolated" });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failed = events.find((event) => event.type === "step.failed");
+    expect(failed?.type === "step.failed" && failed.error.code).toBe("REPO_STATE_FAILED");
+    expect(events.some((event) => event.type === "artifact.captured")).toBe(false);
+  });
+
+  it("tags loop captures with the loop position and keeps the last executed capture", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 3,
+          until: ({ artifacts }) =>
+            (artifacts["s.repo"] as RepoState | undefined)?.head === "head-3",
+          steps: [
+            {
+              id: "s",
+              agent: "agent-a",
+              capture: "all",
+              produces: { name: "one" },
+              prompt: () => "s",
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {
+        "agent-a": (call) => completedWithRepo(`out-${call}`, repoState(String(call))),
+      },
+      { mode: "isolated" },
+    );
+
+    const captured: Array<{ loopID?: string; iteration?: number; value: RepoState }> = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      if (event.type === "artifact.captured") {
+        captured.push({
+          loopID: event.loopID,
+          iteration: event.iteration,
+          value: event.artifact.value as RepoState,
+        });
+      }
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(captured.map((entry) => [entry.loopID, entry.iteration])).toEqual([
+      ["loop", 0],
+      ["loop", 1],
+      ["loop", 2],
+    ]);
+    expect(captured.map((entry) => entry.value.head)).toEqual(["head-1", "head-2", "head-3"]);
+    expect(result?.artifacts["s.repo"]).toEqual(repoState("3"));
+    expect(result?.artifacts.one).toBe("out-3");
+  });
+
+  it("leaves the previous repository artifact when a later iteration is skipped", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 2,
+          until: () => false,
+          steps: [
+            {
+              id: "s",
+              agent: "agent-a",
+              capture: "all",
+              when: ({ artifacts }) => artifacts["s.repo"] === undefined,
+              produces: { name: "one" },
+              prompt: () => "s",
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {
+        "agent-a": (call) => completedWithRepo(`out-${call}`, repoState(`call-${call}`)),
+      },
+      { mode: "isolated" },
+    );
+
+    const captured: RepoState[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      if (event.type === "artifact.captured") captured.push(event.artifact.value as RepoState);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(captured).toHaveLength(1);
+    expect(result?.loops?.loop).toEqual({ iterations: 2, converged: false });
+    expect(result?.artifacts["s.repo"]).toEqual(repoState("call-1"));
+    expect(result?.artifacts.one).toBe("out-1");
+  });
+
+  it("re-validates a raw descriptor before streaming", async () => {
+    const raw = {
+      id: "w",
+      steps: [
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            { id: "a", agent: "agent-a", capture: "all", produces: { name: "fa" }, prompt: () => "a" },
+          ],
+        },
+      ],
+    } as never;
+    const { foundry } = fakeFoundry({ "agent-a": completed("A") });
+
+    await expect(
+      (async () => {
+        for await (const _event of streamWorkflow(foundry, raw, { prompt: "go" })) {
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
   });
 });
