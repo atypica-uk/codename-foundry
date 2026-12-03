@@ -235,6 +235,9 @@ function createFakeControl(options: FakeControlOptions = {}) {
       options.timeline?.push("clear");
       await options.onClear?.(sessionID, signal, clears.length);
     },
+    async captureRepoState() {
+      throw new Error("repository state capture is not expected here");
+    },
   };
   return { client, sets, setSignals, clears, clearSignals };
 }

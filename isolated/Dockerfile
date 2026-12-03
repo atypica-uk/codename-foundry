@@ -20,7 +20,8 @@ RUN npm run build \
   && test -f dist/proxy.js \
   && test -f dist/control.js \
   && test -f dist/capabilityState.js \
-  && test -f dist/handshake.js
+  && test -f dist/handshake.js \
+  && test -f dist/repoCapture.js
 RUN npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24-bookworm-slim
@@ -43,6 +44,7 @@ COPY --from=build /build/dist/proxy.js /opt/foundry/proxy.js
 COPY --from=build /build/dist/control.js /opt/foundry/control.js
 COPY --from=build /build/dist/capabilityState.js /opt/foundry/capabilityState.js
 COPY --from=build /build/dist/handshake.js /opt/foundry/handshake.js
+COPY --from=build /build/dist/repoCapture.js /opt/foundry/repoCapture.js
 COPY --from=build /build/node_modules /opt/foundry/node_modules
 COPY --from=build /build/package.json /opt/foundry/package.json
 COPY config/curated /opt/foundry/config/curated
@@ -53,6 +55,7 @@ RUN test -f /opt/foundry/plugins/guard/index.js \
   && test -f /opt/foundry/control.js \
   && test -f /opt/foundry/capabilityState.js \
   && test -f /opt/foundry/handshake.js \
+  && test -f /opt/foundry/repoCapture.js \
   && command -v rg
 
 ENV FOUNDRY_ROLE=agent \

@@ -66,6 +66,10 @@ beforeAll(() => {
     join(imageRoot, "opt/foundry/capabilityState.js"),
   );
   copyFileSync(
+    join(buildRoot, "repoCapture.js"),
+    join(imageRoot, "opt/foundry/repoCapture.js"),
+  );
+  copyFileSync(
     join(isolatedRoot, "src/guard/package.json"),
     join(buildRoot, "guard/package.json"),
   );
@@ -257,12 +261,15 @@ describe("isolated image", () => {
     expect(dockerfile).toContain(
       "/build/dist/capabilityState.js /opt/foundry/capabilityState.js",
     );
+    expect(dockerfile).toContain("/build/dist/repoCapture.js /opt/foundry/repoCapture.js");
     expect(dockerfile).toContain("test -f dist/control.js");
     expect(dockerfile).toContain("test -f dist/capabilityState.js");
     expect(dockerfile).toContain("test -f dist/handshake.js");
+    expect(dockerfile).toContain("test -f dist/repoCapture.js");
     expect(dockerfile).toContain("test -f /opt/foundry/control.js");
     expect(dockerfile).toContain("test -f /opt/foundry/capabilityState.js");
     expect(dockerfile).toContain("test -f /opt/foundry/handshake.js");
+    expect(dockerfile).toContain("test -f /opt/foundry/repoCapture.js");
     expect(dockerfile).toContain("/opt/foundry/config/curated");
     expect(dockerfile).toContain("ARG FOUNDRY_UID");
     expect(dockerfile).toContain("ARG FOUNDRY_GID");
@@ -280,6 +287,29 @@ describe("isolated image", () => {
     expect(entry.default.id).toBe(GUARD_PLUGIN_ID);
     expect(entry.default.id).toBe("foundry.guard");
     expect(typeof entry.default.setup).toBe("function");
+  });
+
+  it("ships the compiled repo capture module", async () => {
+    const module = (await import(
+      pathToFileURL(join(imageRoot, "opt/foundry/repoCapture.js")).href
+    )) as {
+      captureRepoState: unknown;
+      RepoCaptureError: unknown;
+    };
+
+    expect(typeof module.captureRepoState).toBe("function");
+    expect(typeof module.RepoCaptureError).toBe("function");
+  });
+
+  it("fails when the image lacks the compiled repo capture module", async () => {
+    const missingRoot = mkdtempSync(join(tmpdir(), "foundry-image-missing-"));
+    try {
+      await expect(
+        import(pathToFileURL(join(missingRoot, "opt/foundry/repoCapture.js")).href),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(missingRoot, { recursive: true, force: true });
+    }
   });
 
   it("adds the isolated-image mise task", () => {

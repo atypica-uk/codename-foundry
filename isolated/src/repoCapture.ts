@@ -264,22 +264,34 @@ function succeed(result: GitRun, what: string, limit: number): Buffer {
   return result.stdout;
 }
 
-function normalizeCapture(value: RepoCapture[] | "all"): Set<RepoCapture> {
-  if (value === "all") return new Set(CAPTURES);
+/**
+ * Validates a capture selection and returns the normalized selection.
+ *
+ * Accepts `"all"` or a non-empty array of known capture names without
+ * duplicates. Anything else throws a {@link RepoCaptureError}; the control
+ * server uses this to reject a bad request before running Git.
+ */
+export function validateRepoCapture(value: unknown): RepoCapture[] | "all" {
+  if (value === "all") return "all";
   if (!Array.isArray(value) || value.length === 0) {
     throw failure('Invalid repository capture: expected "all" or a non-empty array');
   }
-  const selected = new Set<RepoCapture>();
+  const selected: RepoCapture[] = [];
   for (const entry of value) {
     if (typeof entry !== "string" || !CAPTURES.includes(entry as RepoCapture)) {
       throw failure(`Unknown repository capture "${String(entry)}"`);
     }
-    if (selected.has(entry as RepoCapture)) {
+    if (selected.includes(entry as RepoCapture)) {
       throw failure(`Duplicate repository capture "${entry}"`);
     }
-    selected.add(entry as RepoCapture);
+    selected.push(entry as RepoCapture);
   }
   return selected;
+}
+
+function normalizeCapture(value: RepoCapture[] | "all"): Set<RepoCapture> {
+  const validated = validateRepoCapture(value);
+  return new Set(validated === "all" ? CAPTURES : validated);
 }
 
 interface StatusEntry {

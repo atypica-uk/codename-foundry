@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -5,16 +6,19 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { connect as netConnect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CONTROL_CAPTURE_TIMEOUT_MS,
   CONTROL_SOCKET_PATH,
   CONTROL_STATE_DIRECTORY,
   CONTROL_TOKEN_PATH,
+  CONTROL_WORKSPACE_ROOT,
   resolveControlToken,
   startControlServer,
   type RunningControlServer,
@@ -132,27 +136,72 @@ let root = "";
 const servers: RunningControlServer[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const server of servers.splice(0)) await server.close();
   if (root !== "") rmSync(root, { recursive: true, force: true });
   root = "";
 });
 
-async function startServer(options: { maxBodyBytes?: number } = {}): Promise<{
+interface StartServerOptions {
+  maxBodyBytes?: number;
+  workspaceRoot?: string;
+  captureTimeoutMs?: number;
+  requestTimeoutMs?: number;
+}
+
+async function startServer(options: StartServerOptions = {}): Promise<{
   server: RunningControlServer;
   socketPath: string;
   stateDirectory: string;
+  workspaceRoot: string;
 }> {
   root = mkdtempSync(path.join(tmpdir(), "foundry-control-"));
   const socketPath = path.join(root, "control.sock");
   const stateDirectory = path.join(root, "state");
+  const workspaceRoot = options.workspaceRoot ?? path.join(root, "workspace");
+  mkdirSync(workspaceRoot, { recursive: true });
   const server = await startControlServer({
     token: TOKEN,
     socketPath,
     stateDirectory,
+    workspaceRoot,
     ...options,
   });
   servers.push(server);
-  return { server, socketPath, stateDirectory };
+  return { server, socketPath, stateDirectory, workspaceRoot };
+}
+
+const GIT_ENV: NodeJS.ProcessEnv = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+};
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" });
+}
+
+function initRepo(directory: string): string {
+  mkdirSync(directory, { recursive: true });
+  git(directory, ["init", "-q", "-b", "main"]);
+  writeFileSync(path.join(directory, "tracked.txt"), "one\n");
+  git(directory, ["add", "-A"]);
+  git(directory, ["commit", "-q", "-m", "initial"]);
+  return directory;
+}
+
+function repoStateRequest(socketPath: string, body: string, authorization?: string) {
+  return rawRequest(socketPath, TOKEN, {
+    method: "POST",
+    path: "/repo-state",
+    body,
+    ...(authorization === undefined ? {} : { authorization }),
+  });
 }
 
 function capsFile(stateDirectory: string, sessionID: string): string {
@@ -399,10 +448,158 @@ describe("control server", () => {
     expect(postHealth.status).toBe(405);
   });
 
+  it("requires authorization and POST for repo-state", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    initRepo(path.join(workspaceRoot, "repo"));
+    const body = JSON.stringify({ directory: path.join(workspaceRoot, "repo"), capture: "all" });
+
+    const unauthorized = await repoStateRequest(socketPath, body);
+    const wrongMethod = await rawRequest(socketPath, TOKEN, {
+      method: "GET",
+      path: "/repo-state",
+      authorization: `Bearer ${TOKEN}`,
+    });
+
+    expect(unauthorized.status).toBe(401);
+    expect(wrongMethod.status).toBe(405);
+  });
+
+  it("rejects malformed repo-state bodies and unknown fields", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    const repo = initRepo(path.join(workspaceRoot, "repo"));
+    const bodies = [
+      "{",
+      "[]",
+      JSON.stringify({ capture: "all" }),
+      JSON.stringify({ directory: repo }),
+      JSON.stringify({ directory: repo, capture: "all", extra: true }),
+      JSON.stringify({ directory: 7, capture: "all" }),
+      JSON.stringify({ directory: "repo", capture: "all" }),
+    ];
+
+    for (const body of bodies) {
+      const response = await repoStateRequest(socketPath, body, `Bearer ${TOKEN}`);
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it("rejects a directory outside the workspace root", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    const outside = initRepo(path.join(path.dirname(workspaceRoot), "outside"));
+
+    const response = await repoStateRequest(
+      socketPath,
+      JSON.stringify({ directory: outside, capture: "all" }),
+      `Bearer ${TOKEN}`,
+    );
+
+    expect(response.status).toBe(400);
+  });
+
+  it("rejects traversal and symlink escapes from the workspace root", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    const outside = initRepo(path.join(path.dirname(workspaceRoot), "outside"));
+    const traversal = path.join(workspaceRoot, "..", "outside");
+    const link = path.join(workspaceRoot, "link");
+    symlinkSync(outside, link);
+
+    for (const directory of [traversal, link]) {
+      const response = await repoStateRequest(
+        socketPath,
+        JSON.stringify({ directory, capture: "all" }),
+        `Bearer ${TOKEN}`,
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it("rejects invalid capture selections", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    const repo = initRepo(path.join(workspaceRoot, "repo"));
+
+    for (const capture of [[], ["head", "head"], ["index"], "nope", 7, null]) {
+      const response = await repoStateRequest(
+        socketPath,
+        JSON.stringify({ directory: repo, capture }),
+        `Bearer ${TOKEN}`,
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it("captures repository state for a real git repository", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    const repo = initRepo(path.join(workspaceRoot, "repo"));
+    writeFileSync(path.join(repo, "tracked.txt"), "two\n");
+    writeFileSync(path.join(repo, "new.txt"), "new\n");
+    const head = git(repo, ["rev-parse", "HEAD"]).trim();
+
+    const response = await repoStateRequest(
+      socketPath,
+      JSON.stringify({ directory: repo, capture: "all" }),
+      `Bearer ${TOKEN}`,
+    );
+
+    expect(response.status).toBe(200);
+    const state = JSON.parse(response.body) as {
+      dirty: boolean;
+      head: string;
+      status: string;
+      changedFiles: string[];
+      diff: string;
+    };
+    expect(state.dirty).toBe(true);
+    expect(state.head).toBe(head);
+    expect(state.status).toContain("tracked.txt");
+    expect(state.changedFiles).toEqual(expect.arrayContaining(["tracked.txt", "new.txt"]));
+    expect(state.diff).toContain("+two");
+  });
+
+  it("reports a capture failure as a 500", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    const repo = initRepo(path.join(workspaceRoot, "repo"));
+    const subdirectory = path.join(repo, "sub");
+    mkdirSync(subdirectory);
+
+    const response = await repoStateRequest(
+      socketPath,
+      JSON.stringify({ directory: subdirectory, capture: "all" }),
+      `Bearer ${TOKEN}`,
+    );
+
+    expect(response.status).toBe(500);
+    expect(JSON.parse(response.body).error).toMatch(/does not match/i);
+  });
+
+  it("keeps the socket alive across a slow capture", async () => {
+    const { socketPath, workspaceRoot } = await startServer({
+      requestTimeoutMs: 10,
+      captureTimeoutMs: 2_000,
+    });
+    const repo = initRepo(path.join(workspaceRoot, "repo"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const shimDirectory = path.join(path.dirname(socketPath), "shim");
+    mkdirSync(shimDirectory);
+    const shim = path.join(shimDirectory, "git");
+    writeFileSync(shim, `#!/bin/sh\nsleep 0.1\nexec ${realGit} "$@"\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${shimDirectory}${path.delimiter}${process.env.PATH ?? ""}`);
+
+    const response = await repoStateRequest(
+      socketPath,
+      JSON.stringify({ directory: repo, capture: ["head"] }),
+      `Bearer ${TOKEN}`,
+    );
+
+    expect(response.status, response.body).toBe(200);
+    expect(JSON.parse(response.body).head).toBe(git(repo, ["rev-parse", "HEAD"]).trim());
+  });
+
   it("pins the container paths and resolves the token from a file or env", () => {
     expect(CONTROL_SOCKET_PATH).toBe("/run/foundry/control.sock");
     expect(CONTROL_STATE_DIRECTORY).toBe("/run/foundry/state");
     expect(CONTROL_TOKEN_PATH).toBe("/opt/foundry/secrets/control-token");
+    expect(CONTROL_WORKSPACE_ROOT).toBe("/workspace");
+    expect(CONTROL_CAPTURE_TIMEOUT_MS).toBe(15_000);
     expect(resolveControlToken({ FOUNDRY_CONTROL_TOKEN: "abc" })).toBe("abc");
     const directory = mkdtempSync(path.join(tmpdir(), "foundry-token-"));
     try {
