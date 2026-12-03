@@ -46,6 +46,23 @@ describe("validateBudget", () => {
     expectInvalid(() => validateBudget({}));
   });
 
+  it("rejects budgets whose dimensions are all explicitly undefined", () => {
+    expectInvalid(() => validateBudget({ maxCost: undefined }));
+    expectInvalid(() =>
+      validateBudget({
+        maxCost: undefined,
+        maxTokens: undefined,
+        maxTurns: undefined,
+        maxDurationMs: undefined,
+      }),
+    );
+  });
+
+  it("rejects prototype keys and inherited dimensions", () => {
+    expectInvalid(() => validateBudget(JSON.parse('{"__proto__":{"maxCost":-1}}')));
+    expectInvalid(() => validateBudget(Object.create({ maxCost: 1 })));
+  });
+
   it("rejects non-object inputs", () => {
     for (const input of [undefined, null, "budget", 42, true, [], ["maxCost"]]) {
       expectInvalid(() => validateBudget(input));
@@ -127,6 +144,14 @@ describe("composeBudgets", () => {
         { maxDurationMs: 5000, maxTurns: 2 },
       ),
     ).toEqual({ maxCost: 3, maxTokens: 500, maxTurns: 2, maxDurationMs: 5000 });
+  });
+
+  it("keeps a zero limit as the minimum", () => {
+    expect(composeBudgets({ maxCost: 0 }, { maxCost: 5 })).toEqual({ maxCost: 0 });
+    expect(composeBudgets({ maxCost: 0 }, { maxTokens: 5 })).toEqual({
+      maxCost: 0,
+      maxTokens: 5,
+    });
   });
 });
 
@@ -229,6 +254,17 @@ describe("remainingBudget", () => {
     expect(remainingBudget({ maxTokens: 20 }, used)).toEqual({ maxTokens: 5 });
     expect(remainingBudget({ maxTokens: 20 }, { ...used, totalTokens: 6 })).toEqual({
       maxTokens: 14,
+    });
+  });
+
+  it("keeps a zero limit at zero remaining", () => {
+    expect(remainingBudget({ maxCost: 0 }, usage())).toEqual({ maxCost: 0 });
+  });
+
+  it("returns full turn and duration limits when usage omits them", () => {
+    expect(remainingBudget({ maxTurns: 4, maxDurationMs: 10_000 }, usage())).toEqual({
+      maxTurns: 4,
+      maxDurationMs: 10_000,
     });
   });
 });

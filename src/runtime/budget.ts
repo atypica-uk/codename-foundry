@@ -53,12 +53,12 @@ export function validateBudget(value: unknown): Budget {
   if (!isPlainObject(value)) {
     throw invalid("Invalid budget: expected an object");
   }
-  if (Object.keys(value).length === 0) {
-    throw invalid("Invalid budget: at least one limit is required");
-  }
   const result = budgetSchema.safeParse(value);
   if (!result.success) {
     throw fromZodError(result.error, "INVALID_DESCRIPTOR", "Invalid budget");
+  }
+  if (!dimensionNames.some((dimension) => result.data[dimension] !== undefined)) {
+    throw invalid("Invalid budget: at least one limit is required");
   }
   return result.data;
 }
@@ -119,6 +119,7 @@ export function exceededDimension(budget: Budget, used: RunUsage): keyof Budget 
   }
   return undefined;
 }
+
 /**
  * Subtracts used amounts from a budget, clamping every dimension at zero.
  *
