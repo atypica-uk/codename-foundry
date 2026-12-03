@@ -11,6 +11,7 @@ describe("WorkflowEvent", () => {
       { type: "step.started", workflowID: "w", stepID: "s1", agentID: "a" },
       { type: "step.event", workflowID: "w", stepID: "s1", event: { type: "text.delta", text: "hi" } },
       { type: "step.completed", workflowID: "w", stepID: "s1", artifact: { name: "art", value: 1 } },
+      { type: "artifact.captured", workflowID: "w", stepID: "s1", artifact: { name: "s1.repo", value: {} } },
       { type: "step.failed", workflowID: "w", stepID: "s1", error: stepError },
       {
         type: "workflow.completed",
@@ -24,6 +25,7 @@ describe("WorkflowEvent", () => {
       "step.started",
       "step.event",
       "step.completed",
+      "artifact.captured",
       "step.failed",
       "workflow.completed",
       "workflow.failed",

@@ -2,13 +2,14 @@ import { parseArtifact } from "./artifacts";
 import { WorkflowError } from "./errors";
 import { isFoundryError, normalizeError } from "../runtime/errors";
 import type { WorkflowEvent, WorkflowInput, WorkflowResult } from "./events";
-import type {
-  LoopDescriptor,
-  ParallelDescriptor,
-  StepDescriptor,
-  WorkflowContext,
-  WorkflowDescriptor,
-  WorkflowNode,
+import {
+  defineWorkflow,
+  type LoopDescriptor,
+  type ParallelDescriptor,
+  type StepDescriptor,
+  type WorkflowContext,
+  type WorkflowDescriptor,
+  type WorkflowNode,
 } from "./workflow";
 import type { Foundry } from "../runtime/foundry";
 import type { RunResult } from "../runtime/events";
@@ -144,6 +145,16 @@ async function* executeStep(
   const tagFields: StepTag = tag ?? {};
   const readContext = { ...artifacts };
 
+  if (step.capture !== undefined && foundry.mode !== "isolated") {
+    const error = new WorkflowError({
+      code: "INVALID_DESCRIPTOR",
+      message: `Workflow "${workflow.id}" step "${step.id}" cannot capture repository state in ${foundry.mode} mode`,
+      stepID: step.id,
+    });
+    yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
+    return { outcome: "failed", error };
+  }
+
   if (step.when && !step.when({ input, artifacts: readContext })) {
     yield { type: "step.skipped", workflowID: workflow.id, stepID: step.id, ...tagFields };
     return { outcome: "skipped" };
@@ -181,6 +192,7 @@ async function* executeStep(
     files: input.files,
     signal: input.signal,
     capabilities,
+    ...(step.capture !== undefined ? { capture: step.capture } : {}),
   })) {
     yield { type: "step.event", workflowID: workflow.id, stepID: step.id, event, ...tagFields };
     if (event.type === "run.completed") result = event.result;
@@ -232,6 +244,28 @@ async function* executeStep(
     return { outcome: "failed", error };
   }
 
+  if (step.capture !== undefined) {
+    if (!result.repo) {
+      const error = new WorkflowError({
+        code: "REPO_STATE_FAILED",
+        message: `Workflow "${workflow.id}" step "${step.id}" did not return captured repository state`,
+        stepID: step.id,
+      });
+      yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
+      return { outcome: "failed", error };
+    }
+    const name = `${step.id}.repo`;
+    artifacts[name] = result.repo;
+    yield {
+      type: "artifact.captured",
+      workflowID: workflow.id,
+      stepID: step.id,
+      artifact: { name, value: result.repo },
+      ...(tagFields.loopID !== undefined ? { loopID: tagFields.loopID } : {}),
+      ...(tagFields.iteration !== undefined ? { iteration: tagFields.iteration } : {}),
+    };
+  }
+
   artifacts[step.produces.name] = parsed.value;
   yield {
     type: "step.completed",
@@ -273,12 +307,18 @@ async function runBranch(
   }
 }
 
-/** Streams a workflow's canonical events. */
+/**
+ * Streams a workflow's canonical events.
+ *
+ * Re-validates the descriptor at entry, so an invalid or raw descriptor throws
+ * `FoundryError("INVALID_DESCRIPTOR")` instead of yielding `workflow.failed`.
+ */
 export async function* streamWorkflow(
   foundry: Foundry,
   workflow: WorkflowDescriptor,
   input: WorkflowInput,
 ): AsyncIterable<WorkflowEvent> {
+  workflow = defineWorkflow(workflow);
   const runID = newID("wf");
   const artifacts: Record<string, unknown> = {};
   const loops: Record<string, { iterations: number; converged: boolean }> = {};

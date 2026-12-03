@@ -10,6 +10,9 @@
 
 Streams a workflow's canonical events.
 
+Re-validates the descriptor at entry, so an invalid or raw descriptor throws
+`FoundryError("INVALID_DESCRIPTOR")` instead of yielding `workflow.failed`.
+
 ## Parameters
 
 ### foundry
