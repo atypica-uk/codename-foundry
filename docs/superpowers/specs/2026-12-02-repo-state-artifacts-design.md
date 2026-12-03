@@ -55,7 +55,7 @@ interface RepoState {
   head?: string;          // git rev-parse HEAD (omitted in an unborn repo)
   tree?: string;          // git rev-parse HEAD^{tree}
   dirty: boolean;         // status entries or untracked files exist
-  status?: string;        // rendered porcelain v1 lines
+  status: string;         // rendered porcelain v1 lines
   changedFiles: string[]; // status paths plus untracked files
   diff?: string;          // changes vs HEAD (or the empty tree), capped
   truncated?: boolean;    // diff exceeded the cap

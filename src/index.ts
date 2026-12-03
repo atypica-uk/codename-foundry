@@ -61,6 +61,12 @@ export {
   validateCapabilities,
   type CapabilitySet,
 } from "./runtime/capabilities";
+export {
+  validateRepoCapture,
+  isRepoState,
+  type RepoCapture,
+  type RepoState,
+} from "./runtime/repoState";
 
 export {
   defineWorkflow,

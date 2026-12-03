@@ -18,6 +18,8 @@ describe("public API", () => {
       "defineWorkflow",
       "runWorkflow",
       "streamWorkflow",
+      "validateRepoCapture",
+      "isRepoState",
     ] as const) {
       expect(api[name]).toBeTypeOf("function");
     }
