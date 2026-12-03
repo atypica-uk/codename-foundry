@@ -2,7 +2,8 @@ import http from "node:http";
 import net from "node:net";
 import type { Socket } from "node:net";
 import type { CapabilitySet } from "../capabilities";
-import { FoundryError } from "../errors";
+import { FoundryError, type FoundryErrorCode } from "../errors";
+import { isRepoState, type RepoCapture, type RepoState } from "../repoState";
 import {
   assertHostSocketPath,
   performClientHandshake,
@@ -15,6 +16,15 @@ export const DEFAULT_CONTROL_TIMEOUT_MS = 2_000;
 /** The default deadline for the control handshake. */
 export const DEFAULT_CONTROL_HANDSHAKE_TIMEOUT_MS = 2_000;
 
+/** The default total deadline for one repository state capture. */
+export const DEFAULT_CAPTURE_TIMEOUT_MS = 15_000;
+
+/** Extra slack over the capture deadline for transport and response delivery. */
+const CAPTURE_REQUEST_GRACE_MS = 5_000;
+
+/** The maximum repository state response the client will collect. */
+const MAX_CAPTURE_RESPONSE_BYTES = 16 * 1024 * 1024;
+
 /** The session identifier shape accepted by the control server. */
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -24,9 +34,15 @@ export interface ControlClientOptions {
   controlToken: string;
   timeoutMs?: number;
   handshakeTimeoutMs?: number;
+  /**
+   * The total repository capture deadline. Keep it in step with the control
+   * server's `captureTimeoutMs`; that server uses its default unless
+   * configured.
+   */
+  captureTimeoutMs?: number;
 }
 
-/** The host surface for writing and clearing per-session capabilities. */
+/** The host surface for capabilities and repository state over the control socket. */
 export interface ControlClient {
   health(signal?: AbortSignal): Promise<void>;
   setCapabilities(
@@ -35,6 +51,11 @@ export interface ControlClient {
     signal?: AbortSignal,
   ): Promise<void>;
   clearCapabilities(sessionID: string, signal?: AbortSignal): Promise<void>;
+  captureRepoState(
+    directory: string,
+    capture: RepoCapture[] | "all",
+    signal?: AbortSignal,
+  ): Promise<RepoState>;
 }
 
 interface ControlResponse {
@@ -42,28 +63,62 @@ interface ControlResponse {
   body: string;
 }
 
+interface RequestLimits {
+  timeoutMs?: number;
+  maxBytes?: number;
+  code?: FoundryErrorCode;
+}
+
 function abortError(): Error {
   return new DOMException("The operation was aborted", "AbortError");
 }
 
-function controlFailed(message: string, cause?: unknown): FoundryError {
+function controlFailed(
+  code: FoundryErrorCode,
+  message: string,
+  cause?: unknown,
+): FoundryError {
   return new FoundryError({
-    code: "RUN_FAILED",
+    code,
     message,
     kind: "environment",
     ...(cause === undefined ? {} : { cause }),
   });
 }
 
+const MAX_ERROR_DETAIL_CHARS = 200;
+
+function responseErrorDetail(response: ControlResponse): string {
+  try {
+    const parsed: unknown = JSON.parse(response.body);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "";
+    const error = (parsed as Record<string, unknown>).error;
+    if (typeof error !== "string") return "";
+    const text = error.trim();
+    if (text === "") return "";
+    const detail =
+      text.length > MAX_ERROR_DETAIL_CHARS
+        ? `${text.slice(0, MAX_ERROR_DETAIL_CHARS)}…`
+        : text;
+    return `: ${detail}`;
+  } catch {
+    return "";
+  }
+}
+
 function assertSessionID(sessionID: string): void {
   if (!SESSION_ID_PATTERN.test(sessionID)) {
-    throw controlFailed(`Invalid control session id: ${JSON.stringify(sessionID)}`);
+    throw controlFailed(
+      "RUN_FAILED",
+      `Invalid control session id: ${JSON.stringify(sessionID)}`,
+    );
   }
 }
 
 function connect(
   options: ControlClientOptions,
   signal: AbortSignal,
+  code: FoundryErrorCode,
 ): Promise<Socket> {
   return new Promise<Socket>((resolve, reject) => {
     let socket: Socket | undefined;
@@ -90,7 +145,9 @@ function connect(
     try {
       assertHostSocketPath(options.controlSocketPath);
     } catch (error) {
-      finish(controlFailed(error instanceof Error ? error.message : String(error), error));
+      finish(
+        controlFailed(code, error instanceof Error ? error.message : String(error), error),
+      );
       return;
     }
 
@@ -98,7 +155,7 @@ function connect(
 
     socket = net.createConnection({ path: options.controlSocketPath });
     socket.once("error", (error) => {
-      finish(controlFailed(`Control connection failed: ${error.message}`, error));
+      finish(controlFailed(code, `Control connection failed: ${error.message}`, error));
     });
     socket.once("connect", () => {
       const active = socket!;
@@ -109,7 +166,7 @@ function connect(
       } satisfies HandshakeOptions).then((authenticated) => {
         if (!authenticated) {
           active.destroy();
-          finish(controlFailed("Control handshake failed"));
+          finish(controlFailed(code, "Control handshake failed"));
           return;
         }
         finish(undefined, active);
@@ -125,8 +182,22 @@ function send(
   body: string | undefined,
   headers: Record<string, string>,
   signal: AbortSignal,
+  code: FoundryErrorCode,
+  maxBytes: number,
 ): Promise<ControlResponse> {
   return new Promise<ControlResponse>((resolve, reject) => {
+    let settled = false;
+    const finish = (error?: Error, value?: ControlResponse) => {
+      if (settled) return;
+      settled = true;
+      if (error !== undefined) {
+        socket.destroy();
+        reject(error);
+        return;
+      }
+      resolve(value!);
+    };
+
     const request = http.request({
       method,
       path,
@@ -146,17 +217,34 @@ function send(
     });
     request.on("response", (response) => {
       const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      let total = 0;
+      response.on("data", (chunk: Buffer) => {
+        if (settled) return;
+        total += chunk.length;
+        if (total > maxBytes) {
+          response.destroy();
+          finish(
+            controlFailed(
+              code,
+              `Control response exceeded the ${maxBytes}-byte cap`,
+            ),
+          );
+          return;
+        }
+        chunks.push(chunk);
+      });
       response.on("end", () => {
-        resolve({
+        finish(undefined, {
           status: response.statusCode ?? 500,
           body: Buffer.concat(chunks).toString("utf8"),
         });
       });
+      response.on("error", (error) => {
+        finish(controlFailed(code, `Control response failed: ${error.message}`, error));
+      });
     });
     request.on("error", (error) => {
-      socket.destroy();
-      reject(controlFailed(`Control request failed: ${error.message}`, error));
+      finish(controlFailed(code, `Control request failed: ${error.message}`, error));
     });
     request.end(body);
   });
@@ -168,9 +256,12 @@ async function request(
   path: string,
   body: string | undefined,
   signal?: AbortSignal,
+  limits: RequestLimits = {},
 ): Promise<ControlResponse> {
+  const code = limits.code ?? "RUN_FAILED";
+  const timeoutMs = limits.timeoutMs ?? options.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
+  const maxBytes = limits.maxBytes ?? Number.POSITIVE_INFINITY;
   if (signal?.aborted) throw abortError();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -181,7 +272,7 @@ async function request(
   signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
-    const socket = await connect(options, controller.signal);
+    const socket = await connect(options, controller.signal, code);
     try {
       const response = await send(
         socket,
@@ -190,10 +281,13 @@ async function request(
         body,
         { authorization: `Bearer ${options.controlToken}` },
         controller.signal,
+        code,
+        maxBytes,
       );
       if (response.status < 200 || response.status >= 300) {
         throw controlFailed(
-          `Control request ${method} ${path} failed with status ${response.status}`,
+          code,
+          `Control request ${method} ${path} failed with status ${response.status}${responseErrorDetail(response)}`,
         );
       }
       return response;
@@ -204,7 +298,7 @@ async function request(
   } catch (error) {
     if (signal?.aborted) throw abortError();
     if (timedOut) {
-      throw controlFailed(`Control request timed out after ${timeoutMs}ms`);
+      throw controlFailed(code, `Control request timed out after ${timeoutMs}ms`);
     }
     throw error;
   } finally {
@@ -221,6 +315,11 @@ async function request(
  * timeout. `setCapabilities` accepts the run signal so an abort can surface as
  * an aborted run; callers should invoke `clearCapabilities` without the run
  * signal so clearing after an abort still gets a fresh deadline.
+ *
+ * `captureRepoState` asks the agent to capture a repository state inside the
+ * container. It allows the capture deadline plus transport slack, caps the
+ * response at 16 MiB, validates the shape, and reports every failure except an
+ * abort as a `REPO_STATE_FAILED` environment error.
  */
 export function createControlClient(options: ControlClientOptions): ControlClient {
   return {
@@ -250,6 +349,42 @@ export function createControlClient(options: ControlClientOptions): ControlClien
         undefined,
         signal,
       );
+    },
+    async captureRepoState(
+      directory: string,
+      capture: RepoCapture[] | "all",
+      signal?: AbortSignal,
+    ): Promise<RepoState> {
+      const timeoutMs = options.captureTimeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
+      const response = await request(
+        options,
+        "POST",
+        "/repo-state",
+        JSON.stringify({ directory, capture }),
+        signal,
+        {
+          timeoutMs: timeoutMs + CAPTURE_REQUEST_GRACE_MS,
+          maxBytes: MAX_CAPTURE_RESPONSE_BYTES,
+          code: "REPO_STATE_FAILED",
+        },
+      );
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(response.body);
+      } catch (error) {
+        throw controlFailed(
+          "REPO_STATE_FAILED",
+          "Control repository state response was not valid JSON",
+          error,
+        );
+      }
+      if (!isRepoState(parsed)) {
+        throw controlFailed(
+          "REPO_STATE_FAILED",
+          "Control repository state response was not a valid RepoState",
+        );
+      }
+      return parsed;
     },
   };
 }

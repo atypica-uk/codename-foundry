@@ -8,7 +8,8 @@ export type FoundryErrorCode =
   | "RUNTIME_BOOT_FAILED"
   | "RUN_FAILED"
   | "MODEL_UNAVAILABLE"
-  | "ARTIFACT_VALIDATION_FAILED";
+  | "ARTIFACT_VALIDATION_FAILED"
+  | "REPO_STATE_FAILED";
 
 /** The failure disposition used to decide whether a run may be retried or failed over. */
 export type FoundryErrorKind = "environment" | "retryable" | "model_unavailable";

@@ -3,7 +3,9 @@ import {
   chmodSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -23,6 +25,12 @@ import {
   type CapabilityState,
 } from "./capabilityState.js";
 import { performServerHandshake } from "./handshake.js";
+import {
+  captureRepoState,
+  RepoCaptureError,
+  validateRepoCapture,
+  type RepoCapture,
+} from "./repoCapture.js";
 
 /** The Unix socket the agent control server listens on. */
 export const CONTROL_SOCKET_PATH = "/run/foundry/control.sock";
@@ -42,13 +50,26 @@ export const CONTROL_REQUEST_TIMEOUT_MS = 5_000;
 /** The default maximum control request body size. */
 export const CONTROL_MAX_BODY_BYTES = 64 * 1024;
 
+/** The default workspace root repository capture is confined to. */
+export const CONTROL_WORKSPACE_ROOT = "/workspace";
+
+/** The default total deadline for one repository state capture. */
+export const CONTROL_CAPTURE_TIMEOUT_MS = 15_000;
+
 /** Options for starting the agent control server. */
 export interface ControlServerOptions {
   token: string;
   socketPath?: string;
   stateDirectory?: string;
+  workspaceRoot?: string;
   handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /**
+   * The total deadline for one repository state capture. The host client's
+   * `captureTimeoutMs` must match this value; the image server uses the default
+   * unless configured.
+   */
+  captureTimeoutMs?: number;
   maxBodyBytes?: number;
 }
 
@@ -195,15 +216,90 @@ function sessionFromQuery(url: URL): string {
   return sessionID;
 }
 
+function parseRepoStateBody(text: string): {
+  directory: string;
+  capture: RepoCapture[] | "all";
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new ControlRequestError(400, "control request body is not valid JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ControlRequestError(400, "control request body must be an object");
+  }
+  const record = parsed as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "directory" && key !== "capture") {
+      throw new ControlRequestError(400, `unknown control request field: ${key}`);
+    }
+  }
+  if (typeof record.directory !== "string") {
+    throw new ControlRequestError(400, "repository directory is required");
+  }
+  if (!Object.hasOwn(record, "capture")) {
+    throw new ControlRequestError(400, "repository capture is required");
+  }
+  let capture: RepoCapture[] | "all";
+  try {
+    capture = validateRepoCapture(record.capture);
+  } catch (error) {
+    throw new ControlRequestError(
+      400,
+      error instanceof Error ? error.message : "invalid repository capture",
+    );
+  }
+  return { directory: record.directory, capture };
+}
+
+function containedDirectory(directory: string, workspaceRoot: string): string {
+  if (!path.isAbsolute(directory)) {
+    throw new ControlRequestError(400, "repository directory must be absolute");
+  }
+  let resolved: string;
+  let root: string;
+  try {
+    resolved = realpathSync(directory);
+  } catch {
+    throw new ControlRequestError(400, "repository directory is not accessible");
+  }
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(resolved);
+  } catch {
+    throw new ControlRequestError(400, "repository directory is not accessible");
+  }
+  if (!info.isDirectory()) {
+    throw new ControlRequestError(400, "repository directory is not a directory");
+  }
+  try {
+    root = realpathSync(workspaceRoot);
+  } catch {
+    throw new ControlRequestError(500, "workspace root is not accessible");
+  }
+  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  if (resolved !== root && !resolved.startsWith(prefix)) {
+    throw new ControlRequestError(400, "repository directory is outside the workspace");
+  }
+  return resolved;
+}
+
+interface HandlerOptions {
+  token: string;
+  stateDirectory: string;
+  workspaceRoot: string;
+  captureTimeoutMs: number;
+  maxBodyBytes: number;
+}
+
 function createHandler(
-  token: string,
-  stateDirectory: string,
-  maxBodyBytes: number,
+  options: HandlerOptions,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
     void (async () => {
       try {
-        if (!authorized(request.headers.authorization, token)) {
+        if (!authorized(request.headers.authorization, options.token)) {
           sendJSON(response, 401, { error: "unauthorized" });
           return;
         }
@@ -216,18 +312,47 @@ function createHandler(
           sendJSON(response, 200, { ok: true });
           return;
         }
+        if (url.pathname === "/repo-state") {
+          if (request.method !== "POST") {
+            sendJSON(response, 405, { error: "method not allowed" });
+            return;
+          }
+          let text: string;
+          try {
+            text = await readBody(request, options.maxBodyBytes);
+          } catch (error) {
+            if (error instanceof ControlRequestError && error.status === 413) {
+              throw new ControlRequestError(400, error.message);
+            }
+            throw error;
+          }
+          const body = parseRepoStateBody(text);
+          const directory = containedDirectory(body.directory, options.workspaceRoot);
+          try {
+            const state = await captureRepoState(directory, body.capture, {
+              timeoutMs: options.captureTimeoutMs,
+            });
+            sendJSON(response, 200, state);
+          } catch (error) {
+            if (error instanceof RepoCaptureError) {
+              throw new ControlRequestError(500, error.message);
+            }
+            throw error;
+          }
+          return;
+        }
         if (url.pathname !== "/capabilities") {
           sendJSON(response, 404, { error: "not found" });
           return;
         }
         if (request.method === "PUT") {
-          const body = parsePutBody(await readBody(request, maxBodyBytes));
-          writeCapabilityState(stateDirectory, body.sessionID, body.capabilities);
+          const body = parsePutBody(await readBody(request, options.maxBodyBytes));
+          writeCapabilityState(options.stateDirectory, body.sessionID, body.capabilities);
           sendEmpty(response, 204);
           return;
         }
         if (request.method === "DELETE") {
-          removeCapabilityState(stateDirectory, sessionFromQuery(url));
+          removeCapabilityState(options.stateDirectory, sessionFromQuery(url));
           sendEmpty(response, 204);
           return;
         }
@@ -276,11 +401,12 @@ export function resolveControlToken(env: NodeJS.ProcessEnv = process.env): strin
 }
 
 /**
- * Starts the authenticated control server for capability state.
+ * Starts the authenticated control server for capabilities and repository state.
  *
  * Every connection must complete the control-token handshake and every request
  * must carry `Authorization: Bearer <token>`. `PUT /capabilities` writes one
- * session file atomically at mode 0600; `DELETE /capabilities` removes it and
+ * session file atomically at mode 0600; `DELETE /capabilities` removes it;
+ * `POST /repo-state` captures a repository under `workspaceRoot`; and
  * `GET /health` reports readiness.
  */
 export async function startControlServer(
@@ -291,7 +417,10 @@ export async function startControlServer(
   const stateDirectory = options.stateDirectory ?? CONTROL_STATE_DIRECTORY;
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? CONTROL_HANDSHAKE_TIMEOUT_MS;
   const requestTimeoutMs = options.requestTimeoutMs ?? CONTROL_REQUEST_TIMEOUT_MS;
+  const captureTimeoutMs = options.captureTimeoutMs ?? CONTROL_CAPTURE_TIMEOUT_MS;
+  const workspaceRoot = options.workspaceRoot ?? CONTROL_WORKSPACE_ROOT;
   const maxBodyBytes = options.maxBodyBytes ?? CONTROL_MAX_BODY_BYTES;
+  const socketTimeoutMs = Math.max(requestTimeoutMs, captureTimeoutMs + 5_000);
 
   mkdirSync(path.dirname(socketPath), { recursive: true });
   mkdirSync(capabilityStateDirectory(stateDirectory), { recursive: true, mode: 0o700 });
@@ -304,11 +433,17 @@ export async function startControlServer(
 
   const sockets = new Set<Socket>();
   const httpServer = createHttpServer(
-    createHandler(options.token, stateDirectory, maxBodyBytes),
+    createHandler({
+      token: options.token,
+      stateDirectory,
+      workspaceRoot,
+      captureTimeoutMs,
+      maxBodyBytes,
+    }),
   );
-  httpServer.requestTimeout = requestTimeoutMs;
+  httpServer.requestTimeout = socketTimeoutMs;
   httpServer.headersTimeout = requestTimeoutMs;
-  httpServer.setTimeout(requestTimeoutMs);
+  httpServer.setTimeout(socketTimeoutMs);
 
   const netServer = createNetServer((socket) => {
     sockets.add(socket);
