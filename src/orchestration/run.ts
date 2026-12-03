@@ -262,10 +262,7 @@ async function* executeStep(
     return { outcome: "failed", error };
   }
 
-  const workflowUsed: RunUsage = {
-    ...context.used,
-    durationMs: Date.now() - context.workflowStart,
-  };
+  const workflowUsed = aggregateUsage(context.used, context.workflowStart);
   const remaining = remainingBudget(input.budget, workflowUsed);
   if (
     input.budget !== undefined &&
