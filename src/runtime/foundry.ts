@@ -1,5 +1,6 @@
 import type { FoundryConfig } from "../config/config";
 import type { AgentDescriptor } from "../descriptors/agent";
+import type { Json } from "../types";
 import { resolveModels, type ConcreteModel } from "../descriptors/model";
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
@@ -12,7 +13,22 @@ import {
   type RawEvent,
   type RunInput,
   type RunResult,
+  type RunUsage,
 } from "./events";
+import {
+  exceededDimension,
+  isBudgetExhausted,
+  validateBudget,
+  type Budget,
+} from "./budget";
+import {
+  addRunUsage,
+  createAttemptUsageTracker,
+  emptyRunUsage,
+  usageToJson,
+  type AttemptUsageTracker,
+  type SessionUsage,
+} from "./usage";
 import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
 import { adaptClientToHost, createClient, createHost, type Host } from "./runtime";
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
@@ -40,6 +56,7 @@ type StreamOutcome =
   | { kind: "wait" }
   | { kind: "abort" }
   | { kind: "deadline"; stage: DeadlineStage }
+  | { kind: "budget" }
   | { kind: "event"; result: IteratorResult<RawEvent> }
   | { kind: "readError"; error: unknown };
 
@@ -80,6 +97,148 @@ interface AttemptState {
 type PrepareResult =
   | { ok: true; sessionID: string; created: boolean }
   | { ok: false; error: FoundryError; createdSessionID?: string };
+
+interface RunBudgetState {
+  limit: Budget;
+  prior: RunUsage;
+  attempts: number;
+  tripped: boolean;
+  tripUsage?: RunUsage;
+  interrupt(): void;
+}
+
+function zeroSessionUsage(): SessionUsage {
+  return {
+    cost: 0,
+    tokens: {
+      input: 0,
+      output: 0,
+      reasoning: 0,
+      cache: { read: 0, write: 0 },
+    },
+  };
+}
+
+async function attemptBaseline(
+  runtime: Host,
+  sessionID: string,
+  created: boolean,
+): Promise<SessionUsage | undefined> {
+  if (runtime.sessions.get) {
+    try {
+      const usage = await runtime.sessions.get({ sessionID });
+      if (usage !== undefined || !created) return usage;
+    } catch {
+      return created ? zeroSessionUsage() : undefined;
+    }
+  }
+  return created ? zeroSessionUsage() : undefined;
+}
+
+async function finalSessionUsage(
+  runtime: Host,
+  sessionID: string,
+): Promise<SessionUsage | undefined> {
+  if (!runtime.sessions.get) return undefined;
+  try {
+    return await runtime.sessions.get({ sessionID });
+  } catch {
+    return undefined;
+  }
+}
+
+function budgetError(budget: Budget, used: RunUsage, output: string): FoundryError {
+  const dimension = exceededDimension(budget, used);
+  return new FoundryError({
+    code: "BUDGET_EXCEEDED",
+    kind: "environment",
+    retryable: false,
+    message:
+      dimension === undefined
+        ? "Run budget exceeded"
+        : `Run exceeded its ${dimension} budget`,
+    details: {
+      dimension: dimension ?? "unknown",
+      limit: dimension === undefined ? 0 : (budget[dimension] ?? 0),
+      usage: usageToJson(used),
+      output: output.slice(-65536),
+    },
+  });
+}
+
+function mergeableDetails(value: Json | undefined): { [key: string]: Json } {
+  if (value === undefined) return {};
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { details: value };
+  }
+  return value;
+}
+
+function combineAbortSignals(
+  ...signals: Array<AbortSignal | undefined>
+): AbortSignal | undefined {
+  const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
+  if (active.length === 0) return undefined;
+  if (active.length === 1) return active[0];
+  const controller = new AbortController();
+  for (const signal of active) {
+    if (signal.aborted) {
+      controller.abort();
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
+  return controller.signal;
+}
+
+interface RunDeadline {
+  signal: AbortSignal;
+  promise: Promise<void>;
+  expired(): boolean;
+  clear(): void;
+}
+
+function createRunDeadline(limitMs: number, startedAt: number): RunDeadline {
+  const controller = new AbortController();
+  const remaining = Math.max(0, limitMs - (Date.now() - startedAt));
+  const timer = setTimeout(() => controller.abort(), remaining);
+  const promise = new Promise<void>((resolve) => {
+    if (controller.signal.aborted) {
+      resolve();
+      return;
+    }
+    controller.signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  return {
+    signal: controller.signal,
+    promise,
+    expired: () => controller.signal.aborted,
+    clear: () => clearTimeout(timer),
+  };
+}
+
+function interruptSession(runtime: Host, sessionID: string): void {
+  if (!runtime.sessions.interrupt) return;
+  try {
+    void runtime.sessions.interrupt({ sessionID }).catch(() => {});
+  } catch {
+    return;
+  }
+}
+
+const RUN_DEADLINE = Symbol("run-deadline");
+
+async function raceRunDeadline<T>(
+  work: Promise<T>,
+  deadline: RunDeadline | undefined,
+): Promise<T | typeof RUN_DEADLINE> {
+  if (deadline === undefined) return work;
+  void work.catch(() => {});
+  return Promise.race<T | typeof RUN_DEADLINE>([
+    work,
+    deadline.promise.then((): typeof RUN_DEADLINE => RUN_DEADLINE),
+  ]);
+}
 
 function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
@@ -145,6 +304,7 @@ function withAttemptDetails(
     kind: error.kind,
     retryable: error.retryable,
     details: {
+      ...mergeableDetails(error.details),
       attempts,
       models: models.map((model) => ({
         providerID: model.providerID,
@@ -374,6 +534,10 @@ export async function createFoundry(
     sessionID: string,
     input: RunInput,
     state: AttemptState,
+    tracker: AttemptUsageTracker,
+    runStartedAt: number,
+    runDeadline: RunDeadline | undefined,
+    budgetState?: RunBudgetState,
   ): AsyncGenerator<FoundryEvent> {
     const deltas: string[] = [];
     let failure: FoundryError | undefined;
@@ -409,6 +573,35 @@ export async function createFoundry(
       });
     };
 
+    const currentBudgetUsage = (): RunUsage =>
+      addRunUsage(budgetState?.prior ?? emptyRunUsage(), tracker.snapshot());
+
+    const durationBudgetUsage = (): RunUsage => {
+      const usage = currentBudgetUsage();
+      usage.durationMs = Date.now() - runStartedAt;
+      return usage;
+    };
+
+    const tripBudget = (usage: RunUsage) => {
+      if (budgetState === undefined || budgetState.tripped) return;
+      budgetState.tripped = true;
+      usage.attempts = budgetState.attempts;
+      budgetState.tripUsage = usage;
+      budgetState.interrupt();
+    };
+
+    const checkBudget = (): boolean => {
+      if (budgetState === undefined || budgetState.tripped) return false;
+      const usage = currentBudgetUsage();
+      if (!isBudgetExhausted(budgetState.limit, usage)) return false;
+      tripBudget(usage);
+      return true;
+    };
+
+    const budgetDeadline = runDeadline?.promise.then(
+      (): StreamOutcome => ({ kind: "budget" }),
+    );
+
     const callerSignal = input.signal;
     const abortResolved = callerSignal
       ? new Promise<StreamOutcome>((resolve) => {
@@ -437,16 +630,24 @@ export async function createFoundry(
 
       let pending = startRead();
 
-      await runtime.sessions.prompt({
-        sessionID,
-        text: input.prompt,
-        files: input.files,
-      });
-
-      const waitResolved = runtime.sessions.wait({ sessionID }).then(
-        (): StreamOutcome => ({ kind: "wait" }),
-        (): StreamOutcome => ({ kind: "wait" }),
+      const promptOutcome = await raceRunDeadline(
+        runtime.sessions.prompt({
+          sessionID,
+          text: input.prompt,
+          files: input.files,
+        }),
+        runDeadline,
       );
+      const promptExpired = promptOutcome === RUN_DEADLINE;
+      if (promptExpired) tripBudget(durationBudgetUsage());
+
+      let waitResolved: Promise<StreamOutcome> | undefined;
+      if (!promptExpired) {
+        waitResolved = runtime.sessions.wait({ sessionID }).then(
+          (): StreamOutcome => ({ kind: "wait" }),
+          (): StreamOutcome => ({ kind: "wait" }),
+        );
+      }
 
       let waitSettled = false;
       let executionSeen = false;
@@ -467,15 +668,23 @@ export async function createFoundry(
       };
 
       for (;;) {
+        if (promptExpired) break;
+
         const racers: Array<Promise<StreamOutcome>> = [pending];
-        if (!waitSettled) racers.push(waitResolved);
+        if (!waitSettled && waitResolved) racers.push(waitResolved);
         if (deadline) racers.push(deadline);
         if (abortResolved) racers.push(abortResolved);
+        if (budgetDeadline && !budgetState?.tripped) racers.push(budgetDeadline);
 
         const winner = await Promise.race(racers);
 
         if (winner.kind === "abort") {
           outcome = "aborted";
+          break;
+        }
+
+        if (winner.kind === "budget") {
+          tripBudget(durationBudgetUsage());
           break;
         }
 
@@ -515,6 +724,9 @@ export async function createFoundry(
 
         lastEventAt = Date.now();
         if (deadlineStage === "final") installDeadline(FINAL_DEADLINE_MS, "final");
+
+        tracker.observe(raw);
+        if (checkBudget()) break;
 
         if (raw.type.startsWith("session.execution.")) {
           executionSeen = true;
@@ -564,7 +776,9 @@ export async function createFoundry(
     aborted = aborted || (input.signal?.aborted ?? false);
 
     state.output = deltas.join("");
-    if (failure) {
+    if (budgetState?.tripped) {
+      state.status = aborted ? "aborted" : "failed";
+    } else if (failure) {
       state.status = "failed";
       state.error = failure;
     } else {
@@ -578,6 +792,42 @@ export async function createFoundry(
   ): AsyncIterable<FoundryEvent> {
     const descriptor = resolveDescriptor(ref);
     const runID = newID("run");
+    const runStartedAt = Date.now();
+    let runUsage = emptyRunUsage();
+    let runAttempts = 0;
+    const terminalUsage = (): RunUsage => ({
+      ...runUsage,
+      attempts: runAttempts,
+      durationMs: Date.now() - runStartedAt,
+    });
+    const runBudgetUsage = (): RunUsage => ({
+      ...runUsage,
+      attempts: runAttempts,
+      durationMs: Date.now() - runStartedAt,
+    });
+    const tried: ConcreteModel[] = [];
+    let budget: Budget | undefined;
+    if (input.budget !== undefined) {
+      try {
+        budget = validateBudget(input.budget);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid budget"),
+          usage: terminalUsage(),
+        };
+        return;
+      }
+    }
+    const budgetTerminal = (output: string): FoundryEvent => ({
+      type: "run.failed",
+      error: withAttemptDetails(
+        budgetError(budget!, runBudgetUsage(), output),
+        runAttempts,
+        tried,
+      ),
+      usage: terminalUsage(),
+    });
     if (input.capabilities !== undefined && !isolated) {
       yield {
         type: "run.failed",
@@ -585,6 +835,7 @@ export async function createFoundry(
           code: "INVALID_DESCRIPTOR",
           message: "Capabilities require the isolated runtime mode",
         }),
+        usage: terminalUsage(),
       };
       return;
     }
@@ -595,6 +846,7 @@ export async function createFoundry(
         yield {
           type: "run.failed",
           error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid capability set"),
+          usage: terminalUsage(),
         };
         return;
       }
@@ -608,6 +860,7 @@ export async function createFoundry(
             code: "INVALID_DESCRIPTOR",
             message: "Repository capture requires the isolated runtime mode",
           }),
+          usage: terminalUsage(),
         };
         return;
       }
@@ -617,6 +870,7 @@ export async function createFoundry(
         yield {
           type: "run.failed",
           error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid repository capture"),
+          usage: terminalUsage(),
         };
         return;
       }
@@ -629,6 +883,7 @@ export async function createFoundry(
           code: "INVALID_DESCRIPTOR",
           message: `Agent "${descriptor.id}" resolved to no models`,
         }),
+        usage: terminalUsage(),
       };
       return;
     }
@@ -660,9 +915,15 @@ export async function createFoundry(
         yield {
           type: "run.failed",
           error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid isolated run input"),
+          usage: terminalUsage(),
         };
         return;
       }
+    }
+
+    if (budget !== undefined && isBudgetExhausted(budget, runBudgetUsage())) {
+      yield budgetTerminal("");
+      return;
     }
 
     let runtime: Host;
@@ -673,214 +934,341 @@ export async function createFoundry(
       yield {
         type: "run.failed",
         error: normalizeError(error, "RUN_FAILED", "Failed to prepare run"),
+        usage: terminalUsage(),
       };
       return;
     }
 
-    const tried: ConcreteModel[] = [];
-    let started = false;
+    let runDeadline: RunDeadline | undefined;
+    if (budget?.maxDurationMs !== undefined) {
+      runDeadline = createRunDeadline(budget.maxDurationMs, runStartedAt);
+    }
 
-    for (let index = 0; index < models.length; index += 1) {
-      const model = models[index]!;
-      if (
-        !tried.some(
-          (entry) =>
-            entry.providerID === model.providerID && entry.modelID === model.modelID,
-        )
-      ) {
-        tried.push(model);
-      }
+    try {
+      let started = false;
 
-      let attempts = 0;
-      for (;;) {
-        attempts += 1;
-        const prepared = await prepare(runtime, descriptor, model, input, directory);
-        if (!prepared.ok) {
-          await removeSession(runtime, prepared.createdSessionID);
-          if (!input.sessionID && prepared.error.kind === "model_unavailable") {
-            const next = models[index + 1];
-            if (next) {
-              yield {
-                type: "run.retrying",
-                runID,
-                attempt: 1,
-                model: next,
-                delayMs: 0,
-                error: prepared.error,
-              };
-              break;
-            }
-          }
-          yield {
-            type: "run.failed",
-            error: withAttemptDetails(prepared.error, attempts, tried),
-          };
-          return;
+      for (let index = 0; index < models.length; index += 1) {
+        const model = models[index]!;
+        if (
+          !tried.some(
+            (entry) =>
+              entry.providerID === model.providerID && entry.modelID === model.modelID,
+          )
+        ) {
+          tried.push(model);
         }
 
-        const sessionID = prepared.sessionID;
-        let state: AttemptState | undefined;
-        let setupAborted = false;
-        let setupFailure: FoundryError | undefined;
-        let capabilitiesSet = false;
+        let attempts = 0;
+        for (;;) {
+          if (budget !== undefined && isBudgetExhausted(budget, runBudgetUsage())) {
+            runDeadline?.clear();
+            yield budgetTerminal("");
+            return;
+          }
 
-        try {
-          if (capabilities !== undefined) {
-            if (!controlClient) {
-              setupFailure = capabilityControlFailure(
-                new Error("Capability control channel is unavailable"),
-              );
+          attempts += 1;
+          const prepared = await prepare(runtime, descriptor, model, input, directory);
+          if (budget !== undefined && isBudgetExhausted(budget, runBudgetUsage())) {
+            if (prepared.ok) {
+              interruptSession(runtime, prepared.sessionID);
+              await removeSession(runtime, prepared.created ? prepared.sessionID : undefined);
             } else {
-              try {
-                await controlClient.setCapabilities(sessionID, capabilities, input.signal);
-                capabilitiesSet = true;
-              } catch (error) {
-                if (input.signal?.aborted) setupAborted = true;
-                else setupFailure = capabilityControlFailure(error);
+              await removeSession(runtime, prepared.createdSessionID);
+            }
+            runDeadline?.clear();
+            yield budgetTerminal("");
+            return;
+          }
+          if (!prepared.ok) {
+            await removeSession(runtime, prepared.createdSessionID);
+            if (!input.sessionID && prepared.error.kind === "model_unavailable") {
+              const next = models[index + 1];
+              if (next) {
+                yield {
+                  type: "run.retrying",
+                  runID,
+                  attempt: 1,
+                  model: next,
+                  delayMs: 0,
+                  error: prepared.error,
+                };
+                break;
               }
             }
-          }
-
-          if (!setupAborted && setupFailure === undefined) {
-            if (input.signal?.aborted) {
-              setupAborted = true;
-            } else {
-              if (!started) {
-                started = true;
-                yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
-              }
-              state = { status: "failed", progress: false, output: "" };
-              for await (const event of runAttempt(runtime, sessionID, input, state)) {
-                yield event;
-              }
-            }
-          }
-        } finally {
-          if (capabilitiesSet && controlClient) {
-            try {
-              await controlClient.clearCapabilities(sessionID);
-            } catch {}
-          }
-        }
-
-        if (setupAborted) {
-          await removeSession(runtime, prepared.created ? sessionID : undefined);
-          const result: RunResult = {
-            runID,
-            sessionID,
-            output: "",
-            status: "aborted",
-          };
-          yield { type: "run.completed", result };
-          return;
-        }
-
-        const attemptState: AttemptState = state ?? {
-          status: "failed",
-          progress: false,
-          output: "",
-          error: setupFailure,
-        };
-
-        if (attemptState.status === "completed" && capture !== undefined) {
-          if (!controlClient) {
-            await removeSession(runtime, prepared.created ? sessionID : undefined);
+            runDeadline?.clear();
             yield {
               type: "run.failed",
-              error: withAttemptDetails(
-                repoCaptureFailure(
-                  new Error("Repository capture control channel is unavailable"),
-                ),
-                attempts,
-                tried,
-              ),
+              error: withAttemptDetails(prepared.error, attempts, tried),
+              usage: terminalUsage(),
             };
             return;
           }
+
+          const sessionID = prepared.sessionID;
+          runAttempts += 1;
+          const tracker = createAttemptUsageTracker(
+            await attemptBaseline(runtime, sessionID, prepared.created),
+          );
+          let budgetState: RunBudgetState | undefined;
+          if (budget !== undefined) {
+            let interruptCalled = false;
+            budgetState = {
+              limit: budget,
+              prior: runUsage,
+              attempts: runAttempts,
+              tripped: false,
+              interrupt: () => {
+                if (interruptCalled) return;
+                interruptCalled = true;
+                interruptSession(runtime, sessionID);
+              },
+            };
+          }
+          let state: AttemptState | undefined;
+          let setupAborted = false;
+          let setupFailure: FoundryError | undefined;
+          let capabilitiesSet = false;
+
           try {
-            attemptState.repo = await controlClient.captureRepoState(
-              directory,
-              capture,
-              input.signal,
+            if (capabilities !== undefined) {
+              if (!controlClient) {
+                setupFailure = capabilityControlFailure(
+                  new Error("Capability control channel is unavailable"),
+                );
+              } else {
+                try {
+                  await controlClient.setCapabilities(sessionID, capabilities, input.signal);
+                  capabilitiesSet = true;
+                } catch (error) {
+                  if (input.signal?.aborted) setupAborted = true;
+                  else setupFailure = capabilityControlFailure(error);
+                }
+              }
+            }
+
+            if (!setupAborted && setupFailure === undefined) {
+              if (input.signal?.aborted) {
+                setupAborted = true;
+              } else {
+                if (!started) {
+                  started = true;
+                  yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
+                }
+                state = { status: "failed", progress: false, output: "" };
+                for await (const event of runAttempt(
+                  runtime,
+                  sessionID,
+                  input,
+                  state,
+                  tracker,
+                  runStartedAt,
+                  runDeadline,
+                  budgetState,
+                )) {
+                  yield event;
+                }
+              }
+            }
+          } finally {
+            if (capabilitiesSet && controlClient) {
+              try {
+                await controlClient.clearCapabilities(sessionID);
+              } catch {}
+            }
+          }
+
+          runUsage = addRunUsage(
+            runUsage,
+            tracker.reconcile(await finalSessionUsage(runtime, sessionID)),
+          );
+
+          if (setupAborted) {
+            await removeSession(runtime, prepared.created ? sessionID : undefined);
+            runDeadline?.clear();
+            const result: RunResult = {
+              runID,
+              sessionID,
+              output: "",
+              status: "aborted",
+              usage: terminalUsage(),
+            };
+            yield { type: "run.completed", result };
+            return;
+          }
+
+          if (input.signal?.aborted) {
+            runDeadline?.clear();
+            const result: RunResult = {
+              runID,
+              sessionID,
+              output: state?.output ?? "",
+              status: "aborted",
+              usage: terminalUsage(),
+            };
+            yield { type: "run.completed", result };
+            return;
+          }
+
+          const attemptState: AttemptState = state ?? {
+            status: "failed",
+            progress: false,
+            output: "",
+            error: setupFailure,
+          };
+
+          if (budgetState?.tripped && !(input.signal?.aborted ?? false)) {
+            await removeSession(runtime, prepared.created ? sessionID : undefined);
+            runDeadline?.clear();
+            const error = budgetError(
+              budget!,
+              budgetState.tripUsage ?? runBudgetUsage(),
+              attemptState.output,
             );
-          } catch (error) {
-            if (input.signal?.aborted) {
-              const result: RunResult = {
-                runID,
-                sessionID,
-                output: attemptState.output,
-                status: "aborted",
+            yield {
+              type: "run.failed",
+              error: withAttemptDetails(error, runAttempts, tried),
+              usage: terminalUsage(),
+            };
+            return;
+          }
+
+          if (attemptState.status === "completed" && capture !== undefined) {
+            if (!controlClient) {
+              await removeSession(runtime, prepared.created ? sessionID : undefined);
+              runDeadline?.clear();
+              yield {
+                type: "run.failed",
+                error: withAttemptDetails(
+                  repoCaptureFailure(
+                    new Error("Repository capture control channel is unavailable"),
+                  ),
+                  attempts,
+                  tried,
+                ),
+                usage: terminalUsage(),
               };
-              yield { type: "run.completed", result };
               return;
             }
-            await removeSession(runtime, prepared.created ? sessionID : undefined);
-            yield {
-              type: "run.failed",
-              error: withAttemptDetails(repoCaptureFailure(error), attempts, tried),
+            try {
+              attemptState.repo = await controlClient.captureRepoState(
+                directory,
+                capture,
+                input.signal,
+              );
+            } catch (error) {
+              if (input.signal?.aborted) {
+                runDeadline?.clear();
+                const result: RunResult = {
+                  runID,
+                  sessionID,
+                  output: attemptState.output,
+                  status: "aborted",
+                  usage: terminalUsage(),
+                };
+                yield { type: "run.completed", result };
+                return;
+              }
+              await removeSession(runtime, prepared.created ? sessionID : undefined);
+              runDeadline?.clear();
+              yield {
+                type: "run.failed",
+                error: withAttemptDetails(repoCaptureFailure(error), attempts, tried),
+                usage: terminalUsage(),
+              };
+              return;
+            }
+          }
+
+          if (attemptState.status !== "failed") {
+            runDeadline?.clear();
+            const result: RunResult = {
+              runID,
+              sessionID,
+              output: attemptState.output,
+              status: attemptState.status,
+              usage: terminalUsage(),
             };
+            if (attemptState.repo !== undefined) result.repo = attemptState.repo;
+            yield { type: "run.completed", result };
             return;
           }
-        }
 
-        if (attemptState.status !== "failed") {
-          const result: RunResult = {
-            runID,
-            sessionID,
-            output: attemptState.output,
-            status: attemptState.status,
-          };
-          if (attemptState.repo !== undefined) result.repo = attemptState.repo;
-          yield { type: "run.completed", result };
-          return;
-        }
+          await removeSession(runtime, prepared.created ? sessionID : undefined);
+          const error =
+            attemptState.error ??
+            new FoundryError({ code: "RUN_FAILED", message: "Run failed" });
 
-        await removeSession(runtime, prepared.created ? sessionID : undefined);
-        const error =
-          attemptState.error ??
-          new FoundryError({ code: "RUN_FAILED", message: "Run failed" });
-
-        if (!input.sessionID && !attemptState.progress) {
-          if (error.kind === "model_unavailable") {
-            const next = models[index + 1];
-            if (next) {
+          if (!input.sessionID && !attemptState.progress) {
+            if (error.kind === "model_unavailable") {
+              const next = models[index + 1];
+              if (next) {
+                yield {
+                  type: "run.retrying",
+                  runID,
+                  attempt: 1,
+                  model: next,
+                  delayMs: 0,
+                  error,
+                };
+                break;
+              }
+            } else if (error.kind === "retryable" && attempts < retry.attempts) {
+              const delayMs = retryDelayMs(retry, attempts);
+              const slept = await raceRunDeadline(
+                sleep(delayMs, combineAbortSignals(input.signal, runDeadline?.signal)),
+                runDeadline,
+              );
+              if (slept === RUN_DEADLINE || runDeadline?.expired() === true) {
+                runDeadline?.clear();
+                if (input.signal?.aborted) {
+                  const result: RunResult = {
+                    runID,
+                    sessionID,
+                    output: attemptState.output,
+                    status: "aborted",
+                    usage: terminalUsage(),
+                  };
+                  yield { type: "run.completed", result };
+                  return;
+                }
+                yield budgetTerminal(attemptState.output);
+                return;
+              }
+              if (slept === false) {
+                runDeadline?.clear();
+                const result: RunResult = {
+                  runID,
+                  sessionID,
+                  output: attemptState.output,
+                  status: "aborted",
+                  usage: terminalUsage(),
+                };
+                yield { type: "run.completed", result };
+                return;
+              }
               yield {
                 type: "run.retrying",
                 runID,
-                attempt: 1,
-                model: next,
-                delayMs: 0,
+                attempt: attempts + 1,
+                model,
+                delayMs,
                 error,
               };
-              break;
+              continue;
             }
-          } else if (error.kind === "retryable" && attempts < retry.attempts) {
-            const delayMs = retryDelayMs(retry, attempts);
-            if (!(await sleep(delayMs, input.signal))) {
-              const result: RunResult = {
-                runID,
-                sessionID,
-                output: attemptState.output,
-                status: "aborted",
-              };
-              yield { type: "run.completed", result };
-              return;
-            }
-            yield {
-              type: "run.retrying",
-              runID,
-              attempt: attempts + 1,
-              model,
-              delayMs,
-              error,
-            };
-            continue;
           }
-        }
 
-        yield { type: "run.failed", error: withAttemptDetails(error, attempts, tried) };
-        return;
+          runDeadline?.clear();
+          yield {
+            type: "run.failed",
+            error: withAttemptDetails(error, attempts, tried),
+            usage: terminalUsage(),
+          };
+          return;
+        }
       }
+    } finally {
+      runDeadline?.clear();
     }
   }
 

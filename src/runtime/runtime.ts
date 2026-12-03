@@ -1,8 +1,9 @@
 import { normalizeError } from "./errors";
 import type { Attachment, RawEvent } from "./events";
+import { sessionUsageFromInfo, type SessionUsage } from "./usage";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
-import type { OpenCodeClient } from "@opencode/client";
+import type { OpenCodeClient, SessionInfo } from "@opencode/client";
 import type { OpenCode } from "@opencode/sdk";
 
 export interface HostSession {
@@ -20,6 +21,10 @@ export interface Host {
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
     remove?(input: { sessionID: string }): Promise<unknown>;
+    /** Reads a session's cumulative usage for budget baselines and reconciliation. */
+    get?(input: { sessionID: string }): Promise<SessionUsage | undefined>;
+    /** Interrupts a session when a run budget is exhausted. */
+    interrupt?(input: { sessionID: string }): Promise<void>;
   };
   models?: {
     list(input: {
@@ -44,6 +49,8 @@ interface ClientLike {
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
     remove(input: { sessionID: string }): Promise<unknown>;
+    get(input: { sessionID: string }): Promise<SessionInfo>;
+    interrupt(input: { sessionID: string }): Promise<unknown>;
   };
   agent: {
     list(input: { location: { directory: string } }): Promise<{ data: Array<{ id: string }> }>;
@@ -76,6 +83,8 @@ export interface EmbeddedLike {
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
     remove?(input: { sessionID: string }): Promise<unknown>;
+    get?(input: { sessionID: string }): Promise<unknown>;
+    interrupt?(input: { sessionID: string }): Promise<unknown>;
   };
   events: {
     subscribe(input?: { signal?: AbortSignal }): AsyncIterable<RawEvent>;
@@ -104,6 +113,10 @@ export function adaptClientToHost(client: ClientLike): Host {
       switchModel: (input) => client.session.switchModel(input),
       wait: (input) => client.session.wait(input),
       remove: (input) => client.session.remove(input),
+      get: async (input) => sessionUsageFromInfo(await client.session.get(input)),
+      interrupt: async (input) => {
+        await client.session.interrupt(input);
+      },
     },
     models: {
       list: async (input) => {
@@ -134,6 +147,19 @@ export function adaptEmbeddedToHost(embedded: EmbeddedLike): Host {
       wait: (input) => embedded.sessions.wait(input),
       ...(embedded.sessions.remove
         ? { remove: (input: { sessionID: string }) => embedded.sessions.remove!(input) }
+        : {}),
+      ...(embedded.sessions.get
+        ? {
+            get: async (input: { sessionID: string }) =>
+              sessionUsageFromInfo(await embedded.sessions.get!(input)),
+          }
+        : {}),
+      ...(embedded.sessions.interrupt
+        ? {
+            interrupt: async (input: { sessionID: string }) => {
+              await embedded.sessions.interrupt!(input);
+            },
+          }
         : {}),
     },
     models: {
