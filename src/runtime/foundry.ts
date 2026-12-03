@@ -1,5 +1,6 @@
 import type { FoundryConfig } from "../config/config";
 import type { AgentDescriptor } from "../descriptors/agent";
+import type { Json } from "../types";
 import { resolveModels, type ConcreteModel } from "../descriptors/model";
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
@@ -12,7 +13,22 @@ import {
   type RawEvent,
   type RunInput,
   type RunResult,
+  type RunUsage,
 } from "./events";
+import {
+  exceededDimension,
+  isBudgetExhausted,
+  validateBudget,
+  type Budget,
+} from "./budget";
+import {
+  addRunUsage,
+  createAttemptUsageTracker,
+  emptyRunUsage,
+  usageToJson,
+  type AttemptUsageTracker,
+  type SessionUsage,
+} from "./usage";
 import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
 import { adaptClientToHost, createClient, createHost, type Host } from "./runtime";
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
@@ -40,6 +56,7 @@ type StreamOutcome =
   | { kind: "wait" }
   | { kind: "abort" }
   | { kind: "deadline"; stage: DeadlineStage }
+  | { kind: "budget" }
   | { kind: "event"; result: IteratorResult<RawEvent> }
   | { kind: "readError"; error: unknown };
 
@@ -80,6 +97,78 @@ interface AttemptState {
 type PrepareResult =
   | { ok: true; sessionID: string; created: boolean }
   | { ok: false; error: FoundryError; createdSessionID?: string };
+
+interface RunBudgetState {
+  limit: Budget;
+  prior: RunUsage;
+  tripped: boolean;
+  tripUsage?: RunUsage;
+  interrupt(): void;
+}
+
+function zeroSessionUsage(): SessionUsage {
+  return {
+    cost: 0,
+    tokens: {
+      input: 0,
+      output: 0,
+      reasoning: 0,
+      cache: { read: 0, write: 0 },
+    },
+  };
+}
+
+async function attemptBaseline(
+  runtime: Host,
+  sessionID: string,
+  created: boolean,
+): Promise<SessionUsage | undefined> {
+  if (runtime.sessions.get) {
+    try {
+      const usage = await runtime.sessions.get({ sessionID });
+      if (usage !== undefined || !created) return usage;
+    } catch {
+      return created ? zeroSessionUsage() : undefined;
+    }
+  }
+  return created ? zeroSessionUsage() : undefined;
+}
+
+async function finalSessionUsage(
+  runtime: Host,
+  sessionID: string,
+): Promise<SessionUsage | undefined> {
+  if (!runtime.sessions.get) return undefined;
+  try {
+    return await runtime.sessions.get({ sessionID });
+  } catch {
+    return undefined;
+  }
+}
+
+function budgetError(budget: Budget, used: RunUsage, output: string): FoundryError {
+  const dimension = exceededDimension(budget, used);
+  return new FoundryError({
+    code: "BUDGET_EXCEEDED",
+    kind: "environment",
+    retryable: false,
+    message:
+      dimension === undefined
+        ? "Run budget exceeded"
+        : `Run exceeded its ${dimension} budget`,
+    details: {
+      dimension: dimension ?? "unknown",
+      limit: dimension === undefined ? 0 : (budget[dimension] ?? 0),
+      usage: usageToJson(used),
+      output: output.slice(-65536),
+    },
+  });
+}
+
+function jsonObject(value: Json | undefined): { [key: string]: Json } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  return value;
+}
 
 function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
@@ -145,6 +234,7 @@ function withAttemptDetails(
     kind: error.kind,
     retryable: error.retryable,
     details: {
+      ...jsonObject(error.details),
       attempts,
       models: models.map((model) => ({
         providerID: model.providerID,
@@ -374,6 +464,9 @@ export async function createFoundry(
     sessionID: string,
     input: RunInput,
     state: AttemptState,
+    tracker: AttemptUsageTracker,
+    runStartedAt: number,
+    budgetState?: RunBudgetState,
   ): AsyncGenerator<FoundryEvent> {
     const deltas: string[] = [];
     let failure: FoundryError | undefined;
@@ -391,6 +484,8 @@ export async function createFoundry(
     let deadline: Promise<StreamOutcome> | undefined;
     let deadlineStage: DeadlineStage | undefined;
     let detachAbort: (() => void) | undefined;
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    let budgetDuration: Promise<StreamOutcome> | undefined;
 
     const clearDeadline = () => {
       if (deadlineTimer !== undefined) {
@@ -408,6 +503,40 @@ export async function createFoundry(
         deadlineTimer = setTimeout(() => resolve({ kind: "deadline", stage }), ms);
       });
     };
+
+    const currentBudgetUsage = (): RunUsage =>
+      addRunUsage(budgetState?.prior ?? emptyRunUsage(), tracker.snapshot());
+
+    const durationBudgetUsage = (): RunUsage => {
+      const usage = currentBudgetUsage();
+      usage.durationMs = Date.now() - runStartedAt;
+      return usage;
+    };
+
+    const tripBudget = (usage: RunUsage) => {
+      if (budgetState === undefined || budgetState.tripped) return;
+      budgetState.tripped = true;
+      budgetState.tripUsage = usage;
+      budgetState.interrupt();
+    };
+
+    const checkBudget = (): boolean => {
+      if (budgetState === undefined || budgetState.tripped) return false;
+      const usage = currentBudgetUsage();
+      if (!isBudgetExhausted(budgetState.limit, usage)) return false;
+      tripBudget(usage);
+      return true;
+    };
+
+    if (budgetState?.limit.maxDurationMs !== undefined) {
+      const remaining = Math.max(
+        0,
+        budgetState.limit.maxDurationMs - (Date.now() - runStartedAt),
+      );
+      budgetDuration = new Promise<StreamOutcome>((resolve) => {
+        budgetTimer = setTimeout(() => resolve({ kind: "budget" }), remaining);
+      });
+    }
 
     const callerSignal = input.signal;
     const abortResolved = callerSignal
@@ -471,11 +600,17 @@ export async function createFoundry(
         if (!waitSettled) racers.push(waitResolved);
         if (deadline) racers.push(deadline);
         if (abortResolved) racers.push(abortResolved);
+        if (budgetDuration && !budgetState?.tripped) racers.push(budgetDuration);
 
         const winner = await Promise.race(racers);
 
         if (winner.kind === "abort") {
           outcome = "aborted";
+          break;
+        }
+
+        if (winner.kind === "budget") {
+          tripBudget(durationBudgetUsage());
           break;
         }
 
@@ -515,6 +650,9 @@ export async function createFoundry(
 
         lastEventAt = Date.now();
         if (deadlineStage === "final") installDeadline(FINAL_DEADLINE_MS, "final");
+
+        tracker.observe(raw);
+        if (checkBudget()) break;
 
         if (raw.type.startsWith("session.execution.")) {
           executionSeen = true;
@@ -557,6 +695,10 @@ export async function createFoundry(
       pendingRead?.catch(() => {});
       controller.abort();
       clearDeadline();
+      if (budgetTimer !== undefined) {
+        clearTimeout(budgetTimer);
+        budgetTimer = undefined;
+      }
       detachAbort?.();
       input.signal?.removeEventListener("abort", relayAbort);
     }
@@ -564,7 +706,9 @@ export async function createFoundry(
     aborted = aborted || (input.signal?.aborted ?? false);
 
     state.output = deltas.join("");
-    if (failure) {
+    if (budgetState?.tripped) {
+      state.status = aborted ? "aborted" : "failed";
+    } else if (failure) {
       state.status = "failed";
       state.error = failure;
     } else {
@@ -578,6 +722,27 @@ export async function createFoundry(
   ): AsyncIterable<FoundryEvent> {
     const descriptor = resolveDescriptor(ref);
     const runID = newID("run");
+    const runStartedAt = Date.now();
+    let runUsage = emptyRunUsage();
+    let runAttempts = 0;
+    const terminalUsage = (): RunUsage => ({
+      ...runUsage,
+      attempts: runAttempts,
+      durationMs: Date.now() - runStartedAt,
+    });
+    let budget: Budget | undefined;
+    if (input.budget !== undefined) {
+      try {
+        budget = validateBudget(input.budget);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid budget"),
+          usage: terminalUsage(),
+        };
+        return;
+      }
+    }
     if (input.capabilities !== undefined && !isolated) {
       yield {
         type: "run.failed",
@@ -585,6 +750,7 @@ export async function createFoundry(
           code: "INVALID_DESCRIPTOR",
           message: "Capabilities require the isolated runtime mode",
         }),
+        usage: terminalUsage(),
       };
       return;
     }
@@ -595,6 +761,7 @@ export async function createFoundry(
         yield {
           type: "run.failed",
           error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid capability set"),
+          usage: terminalUsage(),
         };
         return;
       }
@@ -608,6 +775,7 @@ export async function createFoundry(
             code: "INVALID_DESCRIPTOR",
             message: "Repository capture requires the isolated runtime mode",
           }),
+          usage: terminalUsage(),
         };
         return;
       }
@@ -617,6 +785,7 @@ export async function createFoundry(
         yield {
           type: "run.failed",
           error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid repository capture"),
+          usage: terminalUsage(),
         };
         return;
       }
@@ -629,6 +798,7 @@ export async function createFoundry(
           code: "INVALID_DESCRIPTOR",
           message: `Agent "${descriptor.id}" resolved to no models`,
         }),
+        usage: terminalUsage(),
       };
       return;
     }
@@ -660,6 +830,7 @@ export async function createFoundry(
         yield {
           type: "run.failed",
           error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid isolated run input"),
+          usage: terminalUsage(),
         };
         return;
       }
@@ -673,6 +844,7 @@ export async function createFoundry(
       yield {
         type: "run.failed",
         error: normalizeError(error, "RUN_FAILED", "Failed to prepare run"),
+        usage: terminalUsage(),
       };
       return;
     }
@@ -714,11 +886,35 @@ export async function createFoundry(
           yield {
             type: "run.failed",
             error: withAttemptDetails(prepared.error, attempts, tried),
+            usage: terminalUsage(),
           };
           return;
         }
 
         const sessionID = prepared.sessionID;
+        runAttempts += 1;
+        const tracker = createAttemptUsageTracker(
+          await attemptBaseline(runtime, sessionID, prepared.created),
+        );
+        let budgetState: RunBudgetState | undefined;
+        if (budget !== undefined) {
+          let interruptCalled = false;
+          budgetState = {
+            limit: budget,
+            prior: runUsage,
+            tripped: false,
+            interrupt: () => {
+              if (interruptCalled) return;
+              interruptCalled = true;
+              if (!runtime.sessions.interrupt) return;
+              try {
+                void runtime.sessions.interrupt({ sessionID }).catch(() => {});
+              } catch {
+                return;
+              }
+            },
+          };
+        }
         let state: AttemptState | undefined;
         let setupAborted = false;
         let setupFailure: FoundryError | undefined;
@@ -750,7 +946,15 @@ export async function createFoundry(
                 yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
               }
               state = { status: "failed", progress: false, output: "" };
-              for await (const event of runAttempt(runtime, sessionID, input, state)) {
+              for await (const event of runAttempt(
+                runtime,
+                sessionID,
+                input,
+                state,
+                tracker,
+                runStartedAt,
+                budgetState,
+              )) {
                 yield event;
               }
             }
@@ -763,6 +967,11 @@ export async function createFoundry(
           }
         }
 
+        runUsage = addRunUsage(
+          runUsage,
+          tracker.reconcile(await finalSessionUsage(runtime, sessionID)),
+        );
+
         if (setupAborted) {
           await removeSession(runtime, prepared.created ? sessionID : undefined);
           const result: RunResult = {
@@ -770,6 +979,7 @@ export async function createFoundry(
             sessionID,
             output: "",
             status: "aborted",
+            usage: terminalUsage(),
           };
           yield { type: "run.completed", result };
           return;
@@ -781,6 +991,21 @@ export async function createFoundry(
           output: "",
           error: setupFailure,
         };
+
+        if (budgetState?.tripped && !(input.signal?.aborted ?? false)) {
+          await removeSession(runtime, prepared.created ? sessionID : undefined);
+          const error = budgetError(
+            budget!,
+            budgetState.tripUsage ?? runUsage,
+            attemptState.output,
+          );
+          yield {
+            type: "run.failed",
+            error: withAttemptDetails(error, runAttempts, tried),
+            usage: terminalUsage(),
+          };
+          return;
+        }
 
         if (attemptState.status === "completed" && capture !== undefined) {
           if (!controlClient) {
@@ -794,6 +1019,7 @@ export async function createFoundry(
                 attempts,
                 tried,
               ),
+              usage: terminalUsage(),
             };
             return;
           }
@@ -810,6 +1036,7 @@ export async function createFoundry(
                 sessionID,
                 output: attemptState.output,
                 status: "aborted",
+                usage: terminalUsage(),
               };
               yield { type: "run.completed", result };
               return;
@@ -818,6 +1045,7 @@ export async function createFoundry(
             yield {
               type: "run.failed",
               error: withAttemptDetails(repoCaptureFailure(error), attempts, tried),
+              usage: terminalUsage(),
             };
             return;
           }
@@ -829,6 +1057,7 @@ export async function createFoundry(
             sessionID,
             output: attemptState.output,
             status: attemptState.status,
+            usage: terminalUsage(),
           };
           if (attemptState.repo !== undefined) result.repo = attemptState.repo;
           yield { type: "run.completed", result };
@@ -862,6 +1091,7 @@ export async function createFoundry(
                 sessionID,
                 output: attemptState.output,
                 status: "aborted",
+                usage: terminalUsage(),
               };
               yield { type: "run.completed", result };
               return;
@@ -878,7 +1108,11 @@ export async function createFoundry(
           }
         }
 
-        yield { type: "run.failed", error: withAttemptDetails(error, attempts, tried) };
+        yield {
+          type: "run.failed",
+          error: withAttemptDetails(error, attempts, tried),
+          usage: terminalUsage(),
+        };
         return;
       }
     }

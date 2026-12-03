@@ -3,6 +3,8 @@ import { createFoundry } from "../../src/runtime/foundry";
 import { defineAgent } from "../../src/descriptors/agent";
 import type { FoundryConfig } from "../../src/config/config";
 import type { FoundryEvent } from "../../src/runtime/events";
+import type { FoundryError } from "../../src/runtime/errors";
+import type { SessionUsage } from "../../src/runtime/usage";
 
 const policy = {
   tiers: {
@@ -48,6 +50,8 @@ interface FakeHostOptions {
   models?: Array<{ providerID: string; modelID: string }> | Error;
   createIDs?: string[];
   behaviors?: Record<string, FakeBehavior>;
+  usage?: (input: { sessionID: string }) => SessionUsage | undefined;
+  interrupt?: (input: { sessionID: string }) => void | Promise<void>;
 }
 
 function fakeHost(override: FakeHostOptions = {}) {
@@ -115,6 +119,22 @@ function fakeHost(override: FakeHostOptions = {}) {
         const behavior = behaviorOf(input.sessionID);
         if (behavior.removeError !== undefined) throw behavior.removeError;
       },
+      ...(override.usage
+        ? {
+            get: async (input: { sessionID: string }) => {
+              calls.push("get");
+              return override.usage!(input);
+            },
+          }
+        : {}),
+      ...(override.interrupt
+        ? {
+            interrupt: async (input: { sessionID: string }) => {
+              calls.push("interrupt");
+              await override.interrupt!(input);
+            },
+          }
+        : {}),
     },
     models: {
       list: async (input: { location: { directory: string }; signal?: AbortSignal }) => {
@@ -1432,6 +1452,487 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(failed.error.code).toBe("RUN_FAILED");
       expect(failed.error.message).toBe("fetch failed");
     });
+  });
+});
+
+describe("budgets and usage", () => {
+  const retry = { attempts: 3, baseDelayMs: 0, maxDelayMs: 0 };
+  const fallbackPolicy = {
+    tiers: {
+      fast: { providerID: "ollama", modelID: "llama3.2" },
+      balanced: [
+        { providerID: "anthropic", modelID: "claude-sonnet-4" },
+        { providerID: "openrouter", modelID: "big" },
+      ],
+      powerful: { providerID: "openrouter", modelID: "big" },
+    },
+    defaultTier: "balanced" as const,
+  };
+  const first = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+  const second = { providerID: "openrouter", modelID: "big" };
+
+  function usageEvent(
+    sessionID: string,
+    input: number,
+    output = 0,
+    cost = 0,
+  ): Record<string, unknown> {
+    return {
+      type: "session.usage.updated",
+      data: {
+        sessionID,
+        cost,
+        tokens: {
+          input,
+          output,
+          reasoning: 0,
+          cache: { read: 0, write: 0 },
+        },
+      },
+    };
+  }
+
+  function stepStarted(
+    sessionID: string,
+    providerID = "anthropic",
+    id = "claude-sonnet-4",
+  ): Record<string, unknown> {
+    return { type: "session.step.started", data: { sessionID, model: { providerID, id } } };
+  }
+
+  function sessionUsage(input: number): SessionUsage {
+    return {
+      cost: 0,
+      tokens: { input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    };
+  }
+
+  function budgetDetails(error: FoundryError) {
+    return error.details as {
+      dimension: string;
+      limit: number;
+      output: string;
+      usage: {
+        totalTokens: number;
+        turns?: number;
+        reported?: boolean;
+        durationMs?: number;
+        attempts?: number;
+      };
+    };
+  }
+
+  it("fails with BUDGET_EXCEEDED when tokens cross the limit", async () => {
+    const { host, calls } = fakeHost({
+      script: [
+        { event: deltaEvent("ses_1", "partial") },
+        { event: usageEvent("ses_1", 5) },
+        { event: succeededEvent() },
+      ],
+      interrupt: () => {},
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxTokens: 5 } }),
+    );
+
+    expect(events.some((event) => event.type === "run.completed")).toBe(false);
+    const failed = events.at(-1);
+    if (failed?.type !== "run.failed") throw new Error("expected run.failed");
+    expect(failed.error.code).toBe("BUDGET_EXCEEDED");
+    expect(failed.error.kind).toBe("environment");
+    expect(failed.error.retryable).toBe(false);
+
+    const details = budgetDetails(failed.error);
+    expect(details.dimension).toBe("maxTokens");
+    expect(details.limit).toBe(5);
+    expect(details.output).toBe("partial");
+    expect(details.usage.totalTokens).toBe(5);
+    expect(details.usage.reported).toBe(true);
+
+    expect(failed.usage?.totalTokens).toBe(5);
+    expect(failed.usage?.reported).toBe(true);
+    expect(failed.usage?.attempts).toBe(1);
+    expect(typeof failed.usage?.durationMs).toBe("number");
+    expect(calls.filter((call) => call === "interrupt")).toHaveLength(1);
+  });
+
+  it("fails with BUDGET_EXCEEDED when cost crosses the limit", async () => {
+    const { host } = fakeHost({
+      script: [
+        { event: deltaEvent("ses_1", "spent") },
+        { event: usageEvent("ses_1", 1, 0, 0.5) },
+        { event: succeededEvent() },
+      ],
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxCost: 0.25 } }),
+    );
+
+    const error = failedTerminal(events);
+    expect(error.code).toBe("BUDGET_EXCEEDED");
+    const details = budgetDetails(error);
+    expect(details.dimension).toBe("maxCost");
+    expect(details.limit).toBe(0.25);
+    expect(details.output).toBe("spent");
+    expect((details.usage as { cost?: number }).cost).toBe(0.5);
+  });
+
+  it("trips maxTurns on the first step and does not retry", async () => {
+    const { host, created } = fakeHost({
+      createIDs: ["ses_1", "ses_2"],
+      script: [
+        { event: stepStarted("ses_1") },
+        { event: failureEvent("ses_1", transientError) },
+      ],
+    });
+    const foundry = await makeFoundry(host, { retry });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxTurns: 1 } }),
+    );
+
+    expect(created).toEqual(["ses_1"]);
+    expect(retryEvents(events)).toHaveLength(0);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("BUDGET_EXCEEDED");
+    const details = budgetDetails(error);
+    expect(details.dimension).toBe("maxTurns");
+    expect(details.usage.turns).toBe(1);
+  });
+
+  it("wakes a duration trip promptly without waiting for the stream deadline", async () => {
+    const { host, calls } = fakeHost({
+      neverEnd: true,
+      raw: [],
+      interrupt: () => {},
+    });
+    const foundry = await makeFoundry(host);
+
+    const startedAt = Date.now();
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxDurationMs: 20 } }),
+    );
+    const elapsed = Date.now() - startedAt;
+
+    expect(elapsed).toBeLessThan(1000);
+    expect(calls.filter((call) => call === "interrupt")).toHaveLength(1);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("BUDGET_EXCEEDED");
+    const details = budgetDetails(error);
+    expect(details.dimension).toBe("maxDurationMs");
+    expect(details.usage.durationMs).toBeGreaterThanOrEqual(20);
+  });
+
+  it("ignores a later execution success after a budget trip", async () => {
+    const { host } = fakeHost({
+      script: [
+        { event: usageEvent("ses_1", 5) },
+        { event: succeededEvent() },
+      ],
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxTokens: 5 } }),
+    );
+
+    expect(events.some((event) => event.type === "run.completed")).toBe(false);
+    expect(failedTerminal(events).code).toBe("BUDGET_EXCEEDED");
+  });
+
+  it("reports aborted when the caller aborts during a budget trip", async () => {
+    const controller = new AbortController();
+    const { host } = fakeHost({
+      script: [{ event: usageEvent("ses_1", 5) }, { event: succeededEvent() }],
+      interrupt: () => controller.abort(),
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        signal: controller.signal,
+        budget: { maxTokens: 5 },
+      }),
+    );
+
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.completed");
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.status).toBe("aborted");
+    expect(terminal.result.usage).toBeDefined();
+  });
+
+  it("calls interrupt once and swallows its rejection", async () => {
+    const { host, calls } = fakeHost({
+      script: [{ event: usageEvent("ses_1", 5) }],
+      interrupt: async () => {
+        throw new Error("interrupt failed");
+      },
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxTokens: 5 } }),
+    );
+
+    expect(calls.filter((call) => call === "interrupt")).toHaveLength(1);
+    expect(failedTerminal(events).code).toBe("BUDGET_EXCEEDED");
+  });
+
+  it("preserves budget details for run() callers", async () => {
+    const { host } = fakeHost({
+      script: [
+        { event: deltaEvent("ses_1", "partial") },
+        { event: usageEvent("ses_1", 5) },
+      ],
+    });
+    const foundry = await makeFoundry(host);
+
+    const error = await foundry
+      .run("architect", { prompt: "x", budget: { maxTokens: 5 } })
+      .then(
+        () => undefined,
+        (reason: unknown) => reason as FoundryError,
+      );
+
+    expect(error?.code).toBe("BUDGET_EXCEEDED");
+    const details = budgetDetails(error!);
+    expect(details.output).toBe("partial");
+    expect(details.usage.totalTokens).toBe(5);
+    expect((error!.details as { attempts?: number }).attempts).toBe(1);
+    expect((error!.details as { models?: unknown }).models).toEqual([first]);
+  });
+
+  it("accumulates usage across a retry and reports run-scoped attempts", async () => {
+    const { host, created } = fakeHost({
+      createIDs: ["ses_1", "ses_2"],
+      behaviors: {
+        ses_1: {
+          script: [
+            { event: usageEvent("ses_1", 2) },
+            { event: failureEvent("ses_1", transientError) },
+          ],
+        },
+        ses_2: {
+          script: [
+            { event: usageEvent("ses_2", 3) },
+            { event: deltaEvent("ses_2", "ok") },
+          ],
+        },
+      },
+    });
+    const foundry = await makeFoundry(host, { retry });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+
+    expect(created).toEqual(["ses_1", "ses_2"]);
+    expect(result.usage).toMatchObject({
+      totalTokens: 5,
+      attempts: 2,
+      reported: true,
+    });
+  });
+
+  it("accumulates usage across model fallback", async () => {
+    const { host, created } = fakeHost({
+      createIDs: ["ses_1", "ses_2"],
+      behaviors: {
+        ses_1: {
+          script: [
+            { event: stepStarted("ses_1") },
+            { event: usageEvent("ses_1", 3) },
+            { event: failureEvent("ses_1", unavailableError) },
+          ],
+        },
+        ses_2: {
+          script: [
+            { event: stepStarted("ses_2", "openrouter", "big") },
+            { event: usageEvent("ses_2", 4) },
+            { event: deltaEvent("ses_2", "ok") },
+          ],
+        },
+      },
+    });
+    const foundry = await makeFoundry(host, { modelPolicy: fallbackPolicy, retry });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+
+    expect(created).toEqual(["ses_1", "ses_2"]);
+    expect(result.usage).toMatchObject({
+      totalTokens: 7,
+      turns: 2,
+      attempts: 2,
+      reported: true,
+      model: second,
+    });
+  });
+
+  it("uses sessions.get as the baseline for a reused session", async () => {
+    let gets = 0;
+    const { host } = fakeHost({
+      sessionID: "ses_existing",
+      script: [
+        { event: usageEvent("ses_existing", 103) },
+        { event: deltaEvent("ses_existing", "ok") },
+      ],
+      usage: () => {
+        gets += 1;
+        return sessionUsage(gets === 1 ? 100 : 104);
+      },
+    });
+    const foundry = await makeFoundry(host);
+
+    const result = await foundry.run("architect", {
+      prompt: "x",
+      sessionID: "ses_existing",
+    });
+
+    expect(gets).toBe(2);
+    expect(result.usage?.totalTokens).toBe(4);
+    expect(result.usage?.reported).toBe(true);
+  });
+
+  it("uses a baseline state machine when the host has no sessions.get", async () => {
+    const { host } = fakeHost({
+      sessionID: "ses_existing",
+      script: [
+        { event: usageEvent("ses_existing", 50) },
+        { event: usageEvent("ses_existing", 55) },
+        { event: deltaEvent("ses_existing", "ok") },
+      ],
+    });
+    const foundry = await makeFoundry(host);
+
+    const result = await foundry.run("architect", {
+      prompt: "x",
+      sessionID: "ses_existing",
+    });
+
+    expect(result.usage?.totalTokens).toBe(5);
+    expect(result.usage?.reported).toBe(true);
+  });
+
+  it("counts turns and total tokens across two model steps", async () => {
+    const { host } = fakeHost({
+      script: [
+        { event: stepStarted("ses_1") },
+        { event: stepStarted("ses_1", "openrouter", "big") },
+        {
+          event: {
+            type: "session.usage.updated",
+            data: {
+              sessionID: "ses_1",
+              cost: 0,
+              tokens: {
+                input: 3,
+                output: 4,
+                reasoning: 1,
+                cache: { read: 1, write: 1 },
+              },
+            },
+          },
+        },
+      ],
+    });
+    const foundry = await makeFoundry(host);
+
+    const result = await foundry.run("architect", { prompt: "x" });
+
+    expect(result.usage?.turns).toBe(2);
+    expect(result.usage?.totalTokens).toBe(10);
+    expect(result.usage?.model).toEqual(second);
+  });
+
+  it("records usage on a pre-attempt failure", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxTokens: 0 } }),
+    );
+
+    expect(events).toHaveLength(1);
+    const terminal = events[0];
+    if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+    expect(terminal.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(terminal.usage).toMatchObject({
+      inputTokens: 0,
+      outputTokens: 0,
+      cost: 0,
+      reported: false,
+      attempts: 0,
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("records usage on a completed run", async () => {
+    const { host } = fakeHost({ script: [{ event: deltaEvent("ses_1", "ok") }] });
+    const foundry = await makeFoundry(host);
+
+    const result = await foundry.run("architect", { prompt: "x" });
+
+    expect(result.status).toBe("completed");
+    expect(result.usage).toMatchObject({
+      inputTokens: 0,
+      outputTokens: 0,
+      cost: 0,
+      reported: false,
+      attempts: 1,
+    });
+    expect(typeof result.usage?.durationMs).toBe("number");
+  });
+
+  it("records usage on an aborted run", async () => {
+    const controller = new AbortController();
+    const { host } = fakeHost({
+      behaviors: { ses_1: { onPrompt: () => controller.abort() } },
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", signal: controller.signal }),
+    );
+
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.status).toBe("aborted");
+    expect(terminal.result.usage).toMatchObject({ reported: false, attempts: 1 });
+  });
+
+  it("records usage on an ordinary failure", async () => {
+    const { host } = fakeHost({
+      script: [{ event: failureEvent("ses_1", transientError) }],
+    });
+    const foundry = await makeFoundry(host, { retry: { attempts: 1 } });
+
+    const events = await collect(foundry.stream("architect", { prompt: "x" }));
+
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+    expect(terminal.error.code).toBe("RUN_FAILED");
+    expect(terminal.usage).toMatchObject({ reported: false, attempts: 1 });
+  });
+
+  it("records usage on a setup abort", async () => {
+    const controller = new AbortController();
+    const { host } = fakeHost({
+      behaviors: { ses_1: { onSwitchModel: () => controller.abort() } },
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", signal: controller.signal }),
+    );
+
+    const terminal = events.at(-1);
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.status).toBe("aborted");
+    expect(terminal.result.usage).toBeDefined();
   });
 });
 

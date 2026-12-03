@@ -31,6 +31,17 @@ function fakeClient() {
       remove: async (input: unknown, requestOptions?: unknown) => {
         removeCalls.push({ input, requestOptions });
       },
+      get: async (input: unknown) => {
+        seen.push({ method: "get", input });
+        return {
+          cost: 1.5,
+          tokens: { input: 10, output: 20, reasoning: 1, cache: { read: 2, write: 3 } },
+        };
+      },
+      interrupt: async (input: unknown) => {
+        seen.push({ method: "interrupt", input });
+        return { ok: true };
+      },
     },
     model: {
       list: async (...args: unknown[]) => {
@@ -74,6 +85,17 @@ function fakeEmbedded() {
       },
       remove: async (input) => {
         seen.push({ method: "remove", input });
+      },
+      get: async (input) => {
+        seen.push({ method: "get", input });
+        return {
+          cost: 1.5,
+          tokens: { input: 10, output: 20, reasoning: 1, cache: { read: 2, write: 3 } },
+        };
+      },
+      interrupt: async (input) => {
+        seen.push({ method: "interrupt", input });
+        return { ok: true };
       },
     },
     events: {
@@ -138,6 +160,23 @@ describe("adaptClientToHost", () => {
         input: { location: { directory: "/tmp" } },
         requestOptions: { signal: controller.signal },
       },
+    ]);
+  });
+
+  it("maps session usage and interrupt", async () => {
+    const { client, seen } = fakeClient();
+    const host = adaptClientToHost(client as never);
+
+    const usage = await host.sessions.get?.({ sessionID: "ses_x" });
+    await host.sessions.interrupt?.({ sessionID: "ses_x" });
+
+    expect(usage).toEqual({
+      cost: 1.5,
+      tokens: { input: 10, output: 20, reasoning: 1, cache: { read: 2, write: 3 } },
+    });
+    expect(seen).toEqual([
+      { method: "get", input: { sessionID: "ses_x" } },
+      { method: "interrupt", input: { sessionID: "ses_x" } },
     ]);
   });
 
@@ -219,6 +258,23 @@ describe("adaptEmbeddedToHost", () => {
       },
     ]);
     expect(seen).toEqual([{ method: "remove", input: { sessionID: "ses_x" } }]);
+  });
+
+  it("maps session usage and interrupt", async () => {
+    const { embedded, seen } = fakeEmbedded();
+    const host = adaptEmbeddedToHost(embedded);
+
+    const usage = await host.sessions.get?.({ sessionID: "ses_x" });
+    await host.sessions.interrupt?.({ sessionID: "ses_x" });
+
+    expect(usage).toEqual({
+      cost: 1.5,
+      tokens: { input: 10, output: 20, reasoning: 1, cache: { read: 2, write: 3 } },
+    });
+    expect(seen).toEqual([
+      { method: "get", input: { sessionID: "ses_x" } },
+      { method: "interrupt", input: { sessionID: "ses_x" } },
+    ]);
   });
 
   it("passes no request options to model listing without a signal", async () => {
