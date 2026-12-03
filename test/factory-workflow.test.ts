@@ -22,6 +22,7 @@ function scriptedFoundry(reviews: string[]) {
     ["architect", "engineer", "reviewer"].map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
   );
   const foundry: Foundry = {
+    mode: "embedded",
     agents,
     run: async () => {
       throw new Error("not used");

@@ -2,6 +2,7 @@ import type { ConcreteModel } from "../descriptors/model";
 import type { Json } from "../types";
 import type { CapabilitySet } from "./capabilities";
 import { FoundryError } from "./errors";
+import type { RepoCapture, RepoState } from "./repoState";
 
 /** A file attached to a run. */
 export interface Attachment {
@@ -18,6 +19,11 @@ export interface RunInput {
   signal?: AbortSignal;
   /** Narrow the agent manifest for this run; only supported in isolated mode. */
   capabilities?: CapabilitySet;
+  /**
+   * Capture repository state after a successful run; only supported in
+   * isolated mode. `"all"` selects every field.
+   */
+  capture?: RepoCapture[] | "all";
 }
 
 /** Terminal status of a run. */
@@ -38,6 +44,8 @@ export interface RunResult {
   status: RunStatus;
   usage?: RunUsage;
   error?: FoundryError;
+  /** The repository state captured for the successful run, when requested. */
+  repo?: RepoState;
 }
 
 export type ToolResultLike = { content: string; isError?: boolean };

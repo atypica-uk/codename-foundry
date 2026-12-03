@@ -29,6 +29,7 @@ import { createUnixFetch } from "./isolated/fetch";
 import { buildManifest, type AgentManifest } from "./isolated/manifest";
 import { mapWorkspacePath } from "./isolated/workspace";
 import { newID } from "./ids";
+import { validateRepoCapture, type RepoCapture, type RepoState } from "./repoState";
 
 const HINT_DEADLINE_MS = 250;
 const FINAL_DEADLINE_MS = 5000;
@@ -45,6 +46,8 @@ type StreamOutcome =
 /** The runtime handle: run/stream agents over the configured catalog and model policy. */
 export interface Foundry {
   readonly agents: ReadonlyMap<string, AgentDescriptor>;
+  /** The configured runtime mode; repository capture requires `"isolated"`. */
+  readonly mode: "embedded" | "client" | "isolated";
   run(agent: AgentDescriptor | string, input: RunInput): Promise<RunResult>;
   stream(agent: AgentDescriptor | string, input: RunInput): AsyncIterable<FoundryEvent>;
   close(): Promise<void>;
@@ -71,6 +74,7 @@ interface AttemptState {
   progress: boolean;
   output: string;
   error?: FoundryError;
+  repo?: RepoState;
 }
 
 type PrepareResult =
@@ -120,6 +124,16 @@ function capabilityControlFailure(error: unknown): FoundryError {
   });
 }
 
+function repoCaptureFailure(error: unknown): FoundryError {
+  return new FoundryError({
+    code: "REPO_STATE_FAILED",
+    message: error instanceof Error ? error.message : String(error),
+    kind: "environment",
+    retryable: false,
+    cause: error,
+  });
+}
+
 function withAttemptDetails(
   error: FoundryError,
   attempts: number,
@@ -147,6 +161,7 @@ export async function createFoundry(
   internals: FoundryInternals = {},
 ): Promise<Foundry> {
   const retry = resolveRetryConfig(config.retry);
+  const mode = config.runtime?.mode ?? "embedded";
 
   const agents = Array.isArray(config.agents)
     ? config.agents
@@ -584,6 +599,28 @@ export async function createFoundry(
         return;
       }
     }
+    let capture: RepoCapture[] | "all" | undefined;
+    if (input.capture !== undefined) {
+      if (!isolated) {
+        yield {
+          type: "run.failed",
+          error: new FoundryError({
+            code: "INVALID_DESCRIPTOR",
+            message: "Repository capture requires the isolated runtime mode",
+          }),
+        };
+        return;
+      }
+      try {
+        capture = validateRepoCapture(input.capture);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid repository capture"),
+        };
+        return;
+      }
+    }
     const models = resolveModels(descriptor.model, plan.policy);
     if (models.length === 0) {
       yield {
@@ -745,6 +782,47 @@ export async function createFoundry(
           error: setupFailure,
         };
 
+        if (attemptState.status === "completed" && capture !== undefined) {
+          if (!controlClient) {
+            await removeSession(runtime, prepared.created ? sessionID : undefined);
+            yield {
+              type: "run.failed",
+              error: withAttemptDetails(
+                repoCaptureFailure(
+                  new Error("Repository capture control channel is unavailable"),
+                ),
+                attempts,
+                tried,
+              ),
+            };
+            return;
+          }
+          try {
+            attemptState.repo = await controlClient.captureRepoState(
+              directory,
+              capture,
+              input.signal,
+            );
+          } catch (error) {
+            if (input.signal?.aborted) {
+              const result: RunResult = {
+                runID,
+                sessionID,
+                output: attemptState.output,
+                status: "aborted",
+              };
+              yield { type: "run.completed", result };
+              return;
+            }
+            await removeSession(runtime, prepared.created ? sessionID : undefined);
+            yield {
+              type: "run.failed",
+              error: withAttemptDetails(repoCaptureFailure(error), attempts, tried),
+            };
+            return;
+          }
+        }
+
         if (attemptState.status !== "failed") {
           const result: RunResult = {
             runID,
@@ -752,6 +830,7 @@ export async function createFoundry(
             output: attemptState.output,
             status: attemptState.status,
           };
+          if (attemptState.repo !== undefined) result.repo = attemptState.repo;
           yield { type: "run.completed", result };
           return;
         }
@@ -817,6 +896,7 @@ export async function createFoundry(
 
   return {
     agents: catalog,
+    mode,
     run,
     stream,
     async close() {

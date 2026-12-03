@@ -1488,3 +1488,117 @@ describe("createFoundry capabilities rejection", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("createFoundry mode", () => {
+  it("reports embedded by default", async () => {
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host);
+
+    expect(foundry.mode).toBe("embedded");
+  });
+
+  it("reports client from the runtime configuration", async () => {
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, {
+      runtime: { mode: "client", baseURL: "http://127.0.0.1:1" },
+    });
+
+    expect(foundry.mode).toBe("client");
+  });
+
+  it("reports isolated from the runtime configuration", async () => {
+    const { host } = fakeHost();
+    const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+    const foundry = await makeFoundry(host, {
+      modelPolicy: {
+        tiers: { fast: model, balanced: model, powerful: model },
+        defaultTier: "balanced",
+      },
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+      },
+    });
+
+    expect(foundry.mode).toBe("isolated");
+  });
+});
+
+describe("createFoundry capture rejection", () => {
+  it.each<[string, Partial<FoundryConfig>]>([
+    ["embedded", {}],
+    [
+      "client",
+      { runtime: { mode: "client", baseURL: "http://127.0.0.1:1" } },
+    ],
+  ])("rejects capture in %s mode before any host work", async (_label, config) => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host, config);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capture: ["head"] }),
+    );
+
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(error.message).toMatch(/isolated/i);
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects an invalid capture selection in isolated mode before run.started", async () => {
+    const { host, calls } = fakeHost();
+    const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+    const foundry = await makeFoundry(host, {
+      modelPolicy: {
+        tiers: { fast: model, balanced: model, powerful: model },
+        defaultTier: "balanced",
+      },
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+      },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capture: ["nope"] as never }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("INVALID_DESCRIPTOR");
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("createFoundry capture without a control channel", () => {
+  it("fails with REPO_STATE_FAILED instead of silently skipping capture", async () => {
+    const { host, calls, removed } = fakeHost();
+    const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+    const foundry = await makeFoundry(host, {
+      modelPolicy: {
+        tiers: { fast: model, balanced: model, powerful: model },
+        defaultTier: "balanced",
+      },
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+      },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capture: "all" }),
+    );
+
+    expect(events.some((event) => event.type === "run.completed")).toBe(false);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("REPO_STATE_FAILED");
+    expect(error.kind).toBe("environment");
+    expect(error.retryable).toBe(false);
+    expect(error.message).toContain("control channel");
+    expect(calls).toContain("create");
+    expect(removed).toEqual(["ses_1"]);
+  });
+});

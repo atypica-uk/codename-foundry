@@ -22,6 +22,14 @@ The result of a single agent run.
 
 ***
 
+### repo?
+
+> `optional` **repo**: [`RepoState`](RepoState.md)
+
+The repository state captured for the successful run, when requested.
+
+***
+
 ### runID
 
 > **runID**: `string`

@@ -21,6 +21,7 @@ import type {
 import type { Executor, ReadinessClient } from "../../../src/runtime/isolated/executor";
 import { createUnixFetch, type UnixFetchOptions } from "../../../src/runtime/isolated/fetch";
 import { buildManifest } from "../../../src/runtime/isolated/manifest";
+import type { RepoCapture, RepoState } from "../../../src/runtime/repoState";
 import type { Host } from "../../../src/runtime/runtime";
 
 const makeMock = vi.hoisted(() => vi.fn());
@@ -58,6 +59,7 @@ function createFakeClient(options: FakeClientOptions = {}) {
     create: [] as Array<{ location: { directory: string } }>,
     modelList: [] as Array<{ location: { directory: string } }>,
     prompts: [] as string[],
+    removed: [] as string[],
     subscribed: 0,
   };
 
@@ -78,7 +80,9 @@ function createFakeClient(options: FakeClientOptions = {}) {
         model: { providerID: string; id: string };
       }) => {},
       wait: async (_input: { sessionID: string }) => {},
-      remove: async (_input: { sessionID: string }) => {},
+      remove: async (input: { sessionID: string }) => {
+        calls.removed.push(input.sessionID);
+      },
     },
     agent: {
       list: async (_input: { location: { directory: string } }) => {
@@ -214,13 +218,32 @@ interface FakeControlOptions {
     signal: AbortSignal | undefined,
     call: number,
   ) => void | Promise<void>;
+  onCapture?: (
+    directory: string,
+    capture: RepoCapture[] | "all",
+    signal: AbortSignal | undefined,
+    call: number,
+  ) => RepoState | Promise<RepoState>;
 }
+
+const capturedState: RepoState = {
+  head: "a".repeat(40),
+  dirty: true,
+  status: " M src/file.ts\n",
+  changedFiles: ["src/file.ts"],
+  diff: "diff --git a/src/file.ts b/src/file.ts\n",
+};
 
 function createFakeControl(options: FakeControlOptions = {}) {
   const sets: Array<{ sessionID: string; capabilities: CapabilitySet }> = [];
   const setSignals: Array<AbortSignal | undefined> = [];
   const clears: string[] = [];
   const clearSignals: Array<AbortSignal | undefined> = [];
+  const captures: Array<{
+    directory: string;
+    capture: RepoCapture[] | "all";
+    signal: AbortSignal | undefined;
+  }> = [];
   const client: ControlClient = {
     health: async () => {},
     async setCapabilities(sessionID, capabilities, signal) {
@@ -235,11 +258,16 @@ function createFakeControl(options: FakeControlOptions = {}) {
       options.timeline?.push("clear");
       await options.onClear?.(sessionID, signal, clears.length);
     },
-    async captureRepoState() {
-      throw new Error("repository state capture is not expected here");
+    async captureRepoState(directory, capture, signal) {
+      captures.push({ directory, capture, signal });
+      options.timeline?.push("capture");
+      if (options.onCapture) {
+        return await options.onCapture(directory, capture, signal, captures.length);
+      }
+      return capturedState;
     },
   };
-  return { client, sets, setSignals, clears, clearSignals };
+  return { client, sets, setSignals, clears, clearSignals, captures };
 }
 
 interface BootInternals {
@@ -654,6 +682,7 @@ describe("createFoundry (isolated)", () => {
     ["a directory outside the workspace", { prompt: "x", directory: "/tmp" }],
     ["host attachments", { prompt: "x", files: [{ uri: "file:///a.md" }] }],
     ["a caller-supplied session", { prompt: "x", sessionID: "ses_host" }],
+    ["an invalid capture selection", { prompt: "x", capture: ["nope"] as never }],
   ])("rejects %s before starting the executor", async (_label, input) => {
     const { client, calls: clientCalls } = createFakeClient();
     serve(client);
@@ -817,6 +846,7 @@ describe("createFoundry capabilities (isolated)", () => {
         directory: workspace,
         signal: controller.signal,
         capabilities: { tools: ["read"] },
+        capture: "all",
       }),
     );
 
@@ -824,8 +854,10 @@ describe("createFoundry capabilities (isolated)", () => {
     expect(terminal?.type).toBe("run.completed");
     if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
     expect(terminal.result.status).toBe("aborted");
+    expect(terminal.result.repo).toBeUndefined();
     expect(control.setSignals).toEqual([controller.signal]);
     expect(control.clearSignals).toEqual([undefined]);
+    expect(control.captures).toEqual([]);
     expect(timeline).toEqual(["set", "prompt", "clear"]);
   });
 
@@ -1030,6 +1062,239 @@ describe("createFoundry capabilities (isolated)", () => {
     expect(calls.start).toBe(0);
     expect(control.sets).toEqual([]);
     expect(control.clears).toEqual([]);
+  });
+});
+
+describe("createFoundry repo state (isolated)", () => {
+  async function makeCaptureFoundry(
+    control: ReturnType<typeof createFakeControl>,
+    clientOptions: FakeClientOptions = {},
+    overrides: Partial<FoundryConfig> = {},
+  ) {
+    const { client, calls } = createFakeClient(clientOptions);
+    serve(client);
+    const { executor, calls: executorCalls } = createFakeExecutor();
+    const foundry = await makeFoundry(executor, overrides, {
+      __createControlClient: () => control.client,
+    });
+    return { foundry, clientCalls: calls, executorCalls };
+  }
+
+  it("captures after a successful run with the container path and the run signal", async () => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const runDirectory = path.join(workspace, "packages", "core");
+    mkdirSync(runDirectory, { recursive: true });
+    const { foundry } = await makeCaptureFoundry(control, { timeline });
+    const controller = new AbortController();
+
+    const result = await foundry.run("architect", {
+      prompt: "write",
+      directory: runDirectory,
+      capture: ["head", "diff"],
+      signal: controller.signal,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.repo).toEqual(capturedState);
+    expect(control.captures).toEqual([
+      {
+        directory: "/workspace/packages/core",
+        capture: ["head", "diff"],
+        signal: controller.signal,
+      },
+    ]);
+    expect(timeline).toEqual(["prompt", "capture"]);
+  });
+
+  it("clears capabilities before capturing", async () => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const { foundry } = await makeCaptureFoundry(control, { timeline });
+
+    const result = await foundry.run("architect", {
+      prompt: "write",
+      directory: workspace,
+      capabilities: { tools: ["read"] },
+      capture: ["head"],
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.repo).toEqual(capturedState);
+    expect(timeline).toEqual(["set", "prompt", "clear", "capture"]);
+  });
+
+  it('captures "all" without changing the terminal result', async () => {
+    const control = createFakeControl();
+    const { foundry } = await makeCaptureFoundry(control);
+
+    const result = await foundry.run("architect", {
+      prompt: "write",
+      directory: workspace,
+      capture: "all",
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.output).toBe("");
+    expect(result.repo).toEqual(capturedState);
+    expect(control.captures.map((entry) => entry.capture)).toEqual(["all"]);
+  });
+
+  it("fails the run with REPO_STATE_FAILED and no repo when capture fails", async () => {
+    const control = createFakeControl({
+      onCapture: () => {
+        throw new Error("capture exploded");
+      },
+    });
+    const { foundry, clientCalls } = await makeCaptureFoundry(control);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "write",
+        directory: workspace,
+        capture: "all",
+      }),
+    );
+
+    expect(events.some((event) => event.type === "run.completed")).toBe(false);
+    const error = terminalError(events);
+    expect(error.code).toBe("REPO_STATE_FAILED");
+    expect(error.kind).toBe("environment");
+    expect(error.retryable).toBe(false);
+    expect(error.message).toBe("capture exploded");
+    expect(control.captures).toHaveLength(1);
+    expect(clientCalls.removed).toEqual(["ses_1"]);
+  });
+
+  it("maps a capture timeout to REPO_STATE_FAILED", async () => {
+    const control = createFakeControl({
+      onCapture: () => {
+        throw new Error("Control request timed out after 20000ms");
+      },
+    });
+    const { foundry } = await makeCaptureFoundry(control);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "write",
+        directory: workspace,
+        capture: ["diff"],
+      }),
+    );
+
+    const error = terminalError(events);
+    expect(error.code).toBe("REPO_STATE_FAILED");
+    expect(error.message).toContain("timed out");
+  });
+
+  it("reports an aborted run without a repo when the signal aborts during capture", async () => {
+    const controller = new AbortController();
+    const control = createFakeControl({
+      onCapture: () => {
+        controller.abort();
+        throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      },
+    });
+    const { foundry } = await makeCaptureFoundry(control);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "write",
+        directory: workspace,
+        signal: controller.signal,
+        capture: "all",
+      }),
+    );
+
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.completed");
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.status).toBe("aborted");
+    expect(terminal.result.repo).toBeUndefined();
+    expect(control.captures).toHaveLength(1);
+  });
+
+  it("captures only the successful attempt of a retry", async () => {
+    const control = createFakeControl();
+    const { foundry } = await makeCaptureFoundry(
+      control,
+      {
+        events: [
+          [
+            {
+              type: "session.execution.failed",
+              data: {
+                sessionID: "ses_1",
+                error: { type: "provider.timeout", message: "fetch failed" },
+              },
+            },
+          ],
+          [{ type: "session.execution.succeeded", data: {} }],
+        ],
+      },
+      { retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0 } },
+    );
+
+    const result = await foundry.run("architect", {
+      prompt: "write",
+      directory: workspace,
+      capture: ["head"],
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.sessionID).toBe("ses_2");
+    expect(result.repo).toEqual(capturedState);
+    expect(control.captures).toHaveLength(1);
+    expect(control.captures[0]?.capture).toEqual(["head"]);
+  });
+
+  it("does not capture a failed attempt", async () => {
+    const control = createFakeControl();
+    const { foundry } = await makeCaptureFoundry(
+      control,
+      {
+        events: [
+          [
+            {
+              type: "session.execution.failed",
+              data: {
+                sessionID: "ses_1",
+                error: { type: "provider.timeout", message: "fetch failed" },
+              },
+            },
+          ],
+        ],
+      },
+      { retry: { attempts: 1 } },
+    );
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "write",
+        directory: workspace,
+        capture: "all",
+      }),
+    );
+
+    expect(events.at(-1)?.type).toBe("run.failed");
+    expect(terminalError(events).code).not.toBe("REPO_STATE_FAILED");
+    expect(control.captures).toEqual([]);
+  });
+
+  it("makes no control calls when capture is not requested", async () => {
+    const timeline: string[] = [];
+    const control = createFakeControl({ timeline });
+    const { foundry } = await makeCaptureFoundry(control, { timeline });
+
+    const result = await foundry.run("architect", {
+      prompt: "write",
+      directory: workspace,
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.repo).toBeUndefined();
+    expect(control.captures).toEqual([]);
+    expect(timeline).toEqual(["prompt"]);
   });
 });
 
