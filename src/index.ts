@@ -49,6 +49,7 @@ export {
 } from "./runtime/resilience";
 export type {
   FoundryEvent,
+  RawEvent,
   RunInput,
   RunResult,
   RunStatus,
@@ -69,6 +70,15 @@ export {
   validateBudget,
   type Budget,
 } from "./runtime/budget";
+export {
+  AttemptUsageTracker,
+  addRunUsage,
+  createAttemptUsageTracker,
+  emptyRunUsage,
+  sessionUsageFromInfo,
+  usageToJson,
+  type SessionUsage,
+} from "./runtime/usage";
 export {
   validateRepoCapture,
   isRepoState,

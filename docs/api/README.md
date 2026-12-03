@@ -6,6 +6,7 @@
 
 ## Classes
 
+- [AttemptUsageTracker](classes/AttemptUsageTracker.md)
 - [FoundryError](classes/FoundryError.md)
 - [WorkflowError](classes/WorkflowError.md)
 
@@ -21,11 +22,13 @@
 - [IsolatedRuntimeOptions](interfaces/IsolatedRuntimeOptions.md)
 - [LoopDescriptor](interfaces/LoopDescriptor.md)
 - [ParallelDescriptor](interfaces/ParallelDescriptor.md)
+- [RawEvent](interfaces/RawEvent.md)
 - [RepoState](interfaces/RepoState.md)
 - [RetryConfig](interfaces/RetryConfig.md)
 - [RunInput](interfaces/RunInput.md)
 - [RunResult](interfaces/RunResult.md)
 - [RunUsage](interfaces/RunUsage.md)
+- [SessionUsage](interfaces/SessionUsage.md)
 - [StepDescriptor](interfaces/StepDescriptor.md)
 - [ToolContext](interfaces/ToolContext.md)
 - [ToolDescriptor](interfaces/ToolDescriptor.md)
@@ -65,14 +68,17 @@
 
 ## Functions
 
+- [addRunUsage](functions/addRunUsage.md)
 - [classifyRunError](functions/classifyRunError.md)
 - [composeBudgets](functions/composeBudgets.md)
+- [createAttemptUsageTracker](functions/createAttemptUsageTracker.md)
 - [createFoundry](functions/createFoundry.md)
 - [defineAgent](functions/defineAgent.md)
 - [defineConfig](functions/defineConfig.md)
 - [defineModelPolicy](functions/defineModelPolicy.md)
 - [defineTool](functions/defineTool.md)
 - [defineWorkflow](functions/defineWorkflow.md)
+- [emptyRunUsage](functions/emptyRunUsage.md)
 - [exceededDimension](functions/exceededDimension.md)
 - [intersectCapabilities](functions/intersectCapabilities.md)
 - [isBudgetExhausted](functions/isBudgetExhausted.md)
@@ -85,7 +91,9 @@
 - [resolveRetryConfig](functions/resolveRetryConfig.md)
 - [retryDelayMs](functions/retryDelayMs.md)
 - [runWorkflow](functions/runWorkflow.md)
+- [sessionUsageFromInfo](functions/sessionUsageFromInfo.md)
 - [streamWorkflow](functions/streamWorkflow.md)
+- [usageToJson](functions/usageToJson.md)
 - [validateBudget](functions/validateBudget.md)
 - [validateCapabilities](functions/validateCapabilities.md)
 - [validateRepoCapture](functions/validateRepoCapture.md)
