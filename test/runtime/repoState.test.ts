@@ -63,7 +63,7 @@ describe("validateRepoCapture", () => {
 
 describe("isRepoState", () => {
   it("accepts a minimal state", () => {
-    expect(isRepoState({ dirty: false, changedFiles: [] })).toBe(true);
+    expect(isRepoState({ dirty: false, status: "", changedFiles: [] })).toBe(true);
   });
 
   it("accepts a full state", () => {
@@ -81,32 +81,37 @@ describe("isRepoState", () => {
   });
 
   it("rejects a missing or non-boolean dirty flag", () => {
-    expect(isRepoState({ changedFiles: [] })).toBe(false);
-    expect(isRepoState({ dirty: "yes", changedFiles: [] })).toBe(false);
+    expect(isRepoState({ status: "", changedFiles: [] })).toBe(false);
+    expect(isRepoState({ dirty: "yes", status: "", changedFiles: [] })).toBe(false);
+  });
+
+  it("rejects a missing or non-string status", () => {
+    expect(isRepoState({ dirty: false, changedFiles: [] })).toBe(false);
+    expect(isRepoState({ dirty: false, status: 1, changedFiles: [] })).toBe(false);
+    expect(isRepoState({ dirty: false, status: null, changedFiles: [] })).toBe(false);
   });
 
   it("rejects malformed changedFiles", () => {
-    expect(isRepoState({ dirty: false })).toBe(false);
-    expect(isRepoState({ dirty: false, changedFiles: "file.txt" })).toBe(false);
-    expect(isRepoState({ dirty: false, changedFiles: [1] })).toBe(false);
-    expect(isRepoState({ dirty: false, changedFiles: [null] })).toBe(false);
+    expect(isRepoState({ dirty: false, status: "" })).toBe(false);
+    expect(isRepoState({ dirty: false, status: "", changedFiles: "file.txt" })).toBe(false);
+    expect(isRepoState({ dirty: false, status: "", changedFiles: [1] })).toBe(false);
+    expect(isRepoState({ dirty: false, status: "", changedFiles: [null] })).toBe(false);
   });
 
   it("rejects wrong optional field types", () => {
     for (const value of [
-      { dirty: false, changedFiles: [], head: 1 },
-      { dirty: false, changedFiles: [], tree: null },
-      { dirty: false, changedFiles: [], status: 2 },
-      { dirty: false, changedFiles: [], diff: {} },
-      { dirty: false, changedFiles: [], truncated: "yes" },
+      { dirty: false, status: "", changedFiles: [], head: 1 },
+      { dirty: false, status: "", changedFiles: [], tree: null },
+      { dirty: false, status: "", changedFiles: [], diff: {} },
+      { dirty: false, status: "", changedFiles: [], truncated: "yes" },
     ]) {
       expect(isRepoState(value)).toBe(false);
     }
   });
 
   it("rejects unknown keys", () => {
-    expect(isRepoState({ dirty: false, changedFiles: [], extra: true })).toBe(false);
-    expect(isRepoState({ dirty: false, changedFiles: [], HEAD: "abc" })).toBe(false);
+    expect(isRepoState({ dirty: false, status: "", changedFiles: [], extra: true })).toBe(false);
+    expect(isRepoState({ dirty: false, status: "", changedFiles: [], HEAD: "abc" })).toBe(false);
   });
 
   it("rejects non-object values", () => {

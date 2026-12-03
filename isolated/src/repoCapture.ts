@@ -23,7 +23,7 @@ export interface RepoState {
   /** Whether status entries or non-ignored untracked files exist. */
   dirty: boolean;
   /** Rendered porcelain v1 status lines, empty when clean. */
-  status?: string;
+  status: string;
   /** Status paths plus non-ignored untracked files, relative to the run directory. */
   changedFiles: string[];
   /** Changes versus HEAD (or the empty tree when unborn), possibly truncated. */
@@ -119,9 +119,7 @@ function configArgs(directory: string): string[] {
 }
 
 function abortError(): Error {
-  const error = new Error("Repository state capture was aborted");
-  error.name = "AbortError";
-  return error;
+  return new DOMException("Repository state capture was aborted", "AbortError");
 }
 
 function failure(message: string, cause?: unknown): RepoCaptureError {
@@ -304,7 +302,7 @@ function parseStatus(raw: Buffer): ParsedStatus {
     if (record === "") continue;
     const code = record.slice(0, 2);
     const path = record.slice(3);
-    if (code[0] === "R" || code[0] === "C") {
+    if (code.includes("R") || code.includes("C")) {
       const originalPath = parts[index + 1] ?? "";
       index += 1;
       entries.push({ code, path, originalPath });

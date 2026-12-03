@@ -1,9 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureRepoState, RepoCaptureError } from "../../isolated/src/repoCapture";
+import {
+  captureRepoState,
+  RepoCaptureError,
+  type RepoCapture,
+} from "../../isolated/src/repoCapture";
 
 const tempDirs: string[] = [];
 
@@ -53,13 +66,29 @@ function commitAll(dir: string, message = "commit"): void {
   git(dir, ["commit", "-q", "-m", message]);
 }
 
-async function failureOf(promise: Promise<unknown>): Promise<Error & { code?: string }> {
+async function failureOf(promise: Promise<unknown>): Promise<Error & { code?: unknown }> {
   try {
     await promise;
   } catch (error) {
-    return error as Error & { code?: string };
+    return error as Error & { code?: unknown };
   }
   throw new Error("expected capture to fail");
+}
+
+function realGitPath(): string {
+  for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (directory === "") continue;
+    const candidate = path.join(directory, "git");
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error("git was not found on PATH");
+}
+
+function createSleepShim(script: string): string {
+  const shimDir = makeTempDir("foundry-git-shim-");
+  writeFileSync(path.join(shimDir, "git"), script);
+  chmodSync(path.join(shimDir, "git"), 0o755);
+  return shimDir;
 }
 
 describe("captureRepoState preconditions", () => {
@@ -83,6 +112,32 @@ describe("captureRepoState preconditions", () => {
     const dir = path.join(makeTempDir(), "missing");
     const error = await failureOf(captureRepoState(dir, "all"));
     expect(error.code).toBe("REPO_STATE_FAILED");
+  });
+
+  it("captures a run directory that is a symlink to the repository root", async () => {
+    const repo = initRepo();
+    write(repo, "a.txt", "a\n");
+    commitAll(repo);
+    const link = path.join(makeTempDir(), "workdir-link");
+    symlinkSync(repo, link);
+
+    const state = await captureRepoState(link, "all");
+    expect(state.head).toBe(git(repo, ["rev-parse", "HEAD"]).trim());
+    expect(state.dirty).toBe(false);
+    expect(state.changedFiles).toEqual([]);
+  });
+
+  it("fails when the run directory is a symlink to a subdirectory", async () => {
+    const repo = initRepo();
+    write(repo, "a.txt", "a\n");
+    commitAll(repo);
+    mkdirSync(path.join(repo, "sub"));
+    const link = path.join(makeTempDir(), "sub-link");
+    symlinkSync(path.join(repo, "sub"), link);
+
+    const error = await failureOf(captureRepoState(link, "all"));
+    expect(error.code).toBe("REPO_STATE_FAILED");
+    expect(error.message).toMatch(/root/i);
   });
 });
 
@@ -154,6 +209,35 @@ describe("captureRepoState state", () => {
     expect(state.diff).not.toContain("secret untracked content");
   });
 
+  it("ignores ignored untracked files", async () => {
+    const dir = initRepo();
+    write(dir, "a.txt", "a\n");
+    write(dir, ".gitignore", "ignored.txt\n");
+    commitAll(dir);
+    write(dir, "ignored.txt", "ignored content\n");
+
+    const state = await captureRepoState(dir, "all");
+    expect(state.dirty).toBe(false);
+    expect(state.changedFiles).toEqual([]);
+    expect(state.status).toBe("");
+    expect(state.status).not.toContain("ignored.txt");
+    expect(state.diff).toBe("");
+  });
+
+  it("parses filenames with spaces and quotes", async () => {
+    const dir = initRepo();
+    write(dir, "a.txt", "a\n");
+    commitAll(dir);
+    const names = ["with space.txt", 'double"quote.txt', "single'quote.txt"];
+    for (const name of names) write(dir, name, "x\n");
+
+    const state = await captureRepoState(dir, "all");
+    expect([...state.changedFiles].sort()).toEqual([...names].sort());
+    for (const name of names) {
+      expect(state.status).toContain(`?? ${name}`);
+    }
+  });
+
   it("renders a rename and includes both paths", async () => {
     const dir = initRepo();
     write(dir, "old.txt", "content\n");
@@ -164,6 +248,21 @@ describe("captureRepoState state", () => {
     expect([...state.changedFiles].sort()).toEqual(["new.txt", "old.txt"]);
     expect(state.diff).toContain("rename from old.txt");
     expect(state.diff).toContain("rename to new.txt");
+  });
+
+  it("renders a copy and includes both paths", async () => {
+    const dir = initRepo();
+    const content = Array.from({ length: 6 }, (_, index) => `line number ${index}`).join("\n");
+    write(dir, "old.txt", `${content}\n`);
+    commitAll(dir);
+    write(dir, "copy.txt", `${content}\n`);
+    write(dir, "old.txt", `${content}\nextra line\n`);
+    git(dir, ["add", "old.txt", "copy.txt"]);
+    git(dir, ["config", "status.renames", "copies"]);
+
+    const state = await captureRepoState(dir, "all");
+    expect(state.status).toContain("C  old.txt -> copy.txt");
+    expect([...state.changedFiles].sort()).toEqual(["copy.txt", "old.txt"]);
   });
 
   it("handles a filename containing a newline", async () => {
@@ -234,6 +333,21 @@ describe("captureRepoState diff truncation", () => {
     expect(Buffer.byteLength(state.diff!, "utf8")).toBeLessThanOrEqual(64);
   });
 
+  it("truncates ASCII at exactly the cap", async () => {
+    const dir = initRepo();
+    write(dir, "big.txt", "start\n");
+    commitAll(dir);
+    const lines = Array.from({ length: 500 }, (_, index) => `line-${index}`).join("\n");
+    write(dir, "big.txt", `${lines}\n`);
+    const limit = 64;
+    const full = await captureRepoState(dir, ["diff"]);
+    const state = await captureRepoState(dir, ["diff"], { diffLimitBytes: limit });
+    expect(state.truncated).toBe(true);
+    expect(state.diff!.length).toBe(limit);
+    expect(Buffer.byteLength(state.diff!, "utf8")).toBe(limit);
+    expect(state.diff).toBe(full.diff!.slice(0, limit));
+  });
+
   it("does not split a UTF-8 code point at the cap", async () => {
     const dir = initRepo();
     write(dir, "big.txt", "start\n");
@@ -278,18 +392,56 @@ describe("captureRepoState caps and failures", () => {
     expect(error.message).toMatch(/untracked/i);
   });
 
-  it("fails when the total timeout expires", async () => {
+  it("fails when a single command exceeds the timeout", async () => {
     const dir = initRepo();
-    const shimDir = makeTempDir("foundry-git-shim-");
-    const shim = path.join(shimDir, "git");
-    writeFileSync(shim, "#!/bin/sh\nexec sleep 5\n");
-    chmodSync(shim, 0o755);
+    const shimDir = createSleepShim("#!/bin/sh\nexec sleep 5\n");
     vi.stubEnv("PATH", `${shimDir}${path.delimiter}${process.env.PATH ?? ""}`);
 
     const error = await failureOf(captureRepoState(dir, "all", { timeoutMs: 100 }));
     expect(error).toBeInstanceOf(RepoCaptureError);
     expect(error.code).toBe("REPO_STATE_FAILED");
     expect(error.message).toMatch(/timed out/i);
+  });
+
+  it("enforces the total deadline across several commands", async () => {
+    const dir = initRepo();
+    const realGit = realGitPath();
+    const log = path.join(makeTempDir("foundry-git-log-"), "calls");
+    const shimDir = createSleepShim(
+      `#!/bin/sh\necho "$*" >> '${log}'\nsleep 0.2\nexec '${realGit}' "$@"\n`,
+    );
+    vi.stubEnv("PATH", `${shimDir}${path.delimiter}${process.env.PATH ?? ""}`);
+
+    const started = Date.now();
+    const error = await failureOf(captureRepoState(dir, "all", { timeoutMs: 500 }));
+    const elapsed = Date.now() - started;
+
+    expect(error).toBeInstanceOf(RepoCaptureError);
+    expect(error.code).toBe("REPO_STATE_FAILED");
+    expect(error.message).toMatch(/timed out/i);
+    expect(readFileSync(log, "utf8").trim().split("\n").length).toBeGreaterThanOrEqual(2);
+    expect(elapsed).toBeLessThan(3_000);
+  });
+
+  it("fails when git is not on PATH", async () => {
+    const dir = initRepo();
+    const emptyPath = makeTempDir("foundry-no-git-");
+    vi.stubEnv("PATH", emptyPath);
+
+    const error = await failureOf(captureRepoState(dir, "all"));
+    expect(error).toBeInstanceOf(RepoCaptureError);
+    expect(error.code).toBe("REPO_STATE_FAILED");
+    expect(error.message).toMatch(/could not be started/i);
+  });
+
+  it("fails on an invalid capture selection", async () => {
+    const dir = initRepo();
+    const invalid: unknown[] = [[], ["head", "head"], ["index"], "nope"];
+    for (const capture of invalid) {
+      const error = await failureOf(captureRepoState(dir, capture as RepoCapture[]));
+      expect(error).toBeInstanceOf(RepoCaptureError);
+      expect(error.code).toBe("REPO_STATE_FAILED");
+    }
   });
 
   it("fails on a non-zero git exit", async () => {
@@ -360,7 +512,8 @@ describe("captureRepoState abort", () => {
     controller.abort();
     const error = await failureOf(captureRepoState(dir, "all", { signal: controller.signal }));
     expect(error.name).toBe("AbortError");
-    expect(error.code).toBeUndefined();
+    expect(error).not.toBeInstanceOf(RepoCaptureError);
+    expect(error.code).not.toBe("REPO_STATE_FAILED");
   });
 
   it("rejects with AbortError while a command is running", async () => {
@@ -379,6 +532,7 @@ describe("captureRepoState abort", () => {
     setTimeout(() => controller.abort(), 25);
     const error = await failureOf(promise);
     expect(error.name).toBe("AbortError");
-    expect(error.code).toBeUndefined();
+    expect(error).not.toBeInstanceOf(RepoCaptureError);
+    expect(error.code).not.toBe("REPO_STATE_FAILED");
   });
 });

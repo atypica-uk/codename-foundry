@@ -28,7 +28,7 @@ export interface RepoState {
   /** Whether status entries or non-ignored untracked files exist. */
   dirty: boolean;
   /** Rendered porcelain v1 status lines, empty when clean. */
-  status?: string;
+  status: string;
   /** Status paths plus non-ignored untracked files, relative to the run directory. */
   changedFiles: string[];
   /** Changes versus HEAD (or the empty tree when unborn), possibly truncated. */
@@ -91,9 +91,9 @@ export function validateRepoCapture(value: unknown): RepoCapture[] | "all" {
  * Narrows an untrusted value to a well-formed {@link RepoState}.
  *
  * Used by the host client to validate the container's control response. The
- * value must be a plain object with known keys, a boolean `dirty`, an array of
- * string `changedFiles`, and string `head`/`tree`/`status`/`diff` and boolean
- * `truncated` when present.
+ * value must be a plain object with known keys, a boolean `dirty`, a string
+ * `status`, an array of string `changedFiles`, and string
+ * `head`/`tree`/`diff` and boolean `truncated` when present.
  */
 export function isRepoState(value: unknown): value is RepoState {
   if (!isPlainObject(value)) return false;
@@ -101,6 +101,7 @@ export function isRepoState(value: unknown): value is RepoState {
     if (!repoStateKeys.has(key)) return false;
   }
   if (typeof value.dirty !== "boolean") return false;
+  if (typeof value.status !== "string") return false;
   if (
     !Array.isArray(value.changedFiles) ||
     !value.changedFiles.every((entry) => typeof entry === "string")
