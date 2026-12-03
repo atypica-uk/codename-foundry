@@ -70,8 +70,7 @@ Nothing queued — pick the next item from `Next`.
   `status` and `diff`, harness-run inside the isolated container; direct
   `RunInput.capture`/`RunResult.repo`, `artifact.captured`, reserved names,
   loop/parallel rules, guides, threat model and a gated end-to-end test
-  (#57–#60; final test/docs PR pending). Embedded/client capture is parked as
-  H11.
+  (#57–#61). Embedded/client capture is parked as H11.
 - H7b: Per-turn capabilities: a narrow-only `CapabilitySet` on runs and steps,
   an authenticated control token/socket and per-session state, guard
   enforcement, set/clear wiring, gated end-to-end coverage and docs (#55). H4
