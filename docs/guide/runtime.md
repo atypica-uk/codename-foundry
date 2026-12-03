@@ -393,7 +393,13 @@ repository OpenCode configuration and instructions, and general egress. It does
   key for any allowed model path under the configured base URL, including on
   custom/unknown routes where the path allowlist is `*` (any path under that
   base URL). There are no per-call credentials or budgets.
-- **No budgets or usage records yet (roadmap H10).**
+- **Budgets are operational guardrails, not a security boundary.** `RunInput.budget`,
+  `StepDescriptor.budget` and `WorkflowInput.budget` bound normal model spend and
+  wall-clock, and every run records usage, but enforcement is soft: a provider
+  step already in flight can overshoot, a custom or compromised provider can
+  under-report usage, and `interrupt` is the only stop. A failed or budget-stopped
+  run does not tear down the container set; an ignored interrupt keeps spending
+  until `foundry.close()`. There is no per-run container teardown.
 - **Per-turn capabilities are defense-in-depth, not a boundary.** The agent can
   read its control token and rewrite or delete its own capability state, so a
   compromised agent can drop its own narrowing and fall back to the agent
@@ -469,7 +475,7 @@ type FoundryEvent =
   | { type: "tool.completed"; tool: string; result: { content: string; isError?: boolean } }
   | { type: "tool.failed"; tool: string; error: FoundryError }
   | { type: "run.completed"; result: RunResult }
-  | { type: "run.failed"; error: FoundryError };
+  | { type: "run.failed"; error: FoundryError; usage?: RunUsage };
 ```
 
 ```ts
@@ -607,6 +613,85 @@ the last model, and `models` lists every model actually tried, in order, as
 `{ providerID, modelID }` objects. These details replace any details the
 underlying error carried.
 
+## Budgets and usage
+
+A budget caps model spend and wall-clock for a run. Enforcement is opt-in;
+usage is recorded for every run, budget or not:
+
+```ts
+interface Budget {
+  maxCost?: number;        // USD, finite and >= 0; 0 forbids spending
+  maxTokens?: number;      // total tokens, positive integer
+  maxTurns?: number;       // model steps, positive integer
+  maxDurationMs?: number;  // wall-clock, positive integer
+}
+
+interface RunUsage {
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  totalTokens?: number;
+  cost: number;
+  turns?: number;
+  durationMs?: number;
+  model?: ConcreteModel;
+  attempts?: number;
+  tools?: Record<string, { started: number; completed: number; failed: number }>;
+  reported?: boolean;
+}
+
+const result = await foundry.run("engineer", {
+  prompt: "Implement the fix.",
+  budget: { maxTokens: 50_000, maxTurns: 20, maxDurationMs: 120_000, maxCost: 0.5 },
+});
+console.log(result.usage?.totalTokens, result.usage?.reported);
+```
+
+- **Shape and units.** At least one dimension is required; unknown keys,
+  non-finite values and out-of-range limits are `INVALID_DESCRIPTOR` before
+  `run.started`. `maxCost` is provider-reported USD and may be `0`. `maxTokens`
+  uses OpenCode's total formula: input + output + reasoning + cache read + cache
+  write. `maxTurns` counts model steps (one provider request each).
+  `maxDurationMs` is wall-clock from the start of `stream()`, including host
+  preparation and retry backoff.
+- **Recording.** `RunResult.usage` is always populated on a completed or aborted
+  run, and `run.failed.usage` on a failed one. The record includes token fields,
+  cost, turns, run wall-clock `durationMs`, the last model that produced a step,
+  run-scoped `attempts` across retries and fallback, per-tool counts, and
+  `reported`. Retries and model fallback share one run budget; an attempt does
+  not reset it.
+- **Hard stop.** When usage reaches a limit, the runtime stores the tripping
+  snapshot, interrupts the session and fails the run with `BUDGET_EXCEEDED`
+  (`kind: "environment"`, `retryable: false`). It does not retry or fall back.
+  Partial output and workspace changes are kept. The error `details` carry the
+  exceeded `dimension`, the `limit`, the `usage` that tripped it and the last
+  64 KiB of output. A later success or interrupted event cannot turn the stop
+  into a completed or aborted run.
+- **Duration.** A duration deadline races the event loop and wakes it directly.
+  It still cannot interrupt a host call that never returns (`prepare`,
+  `sessions.get`, session removal or repository capture); that call holds the
+  run until it settles (tracked as roadmap H12).
+- **Caller abort wins.** If `input.signal` is aborted, the run reports
+  `status: "aborted"`, not `BUDGET_EXCEEDED`. Budget stops are failures.
+- **Unreported usage.** `reported: true` means a usage source delivered values,
+  even if they are zero. With `reported: false`, cost and token budgets cannot
+  constrain the provider; turn and duration budgets still work. This is
+  recorded honestly rather than treated as enforcement.
+- **Accounting boundary.** Usage covers the primary session. Embedded and client
+  mode can delegate to subagent sessions through `task`/`subagent`; those are
+  assumed outside the primary session's budget. Isolated mode denies those
+  tools, so the production path has no descendants. Descendant accounting is a
+  tracked follow-up.
+- **It is a guardrail, not a security boundary.** A provider step already in
+  flight can overshoot before the next event, a custom or compromised provider
+  can under-report usage, and `interrupt` is the only stop. A budget failure
+  does not tear down the executable host or the isolated container set: an
+  ignored interrupt keeps spending until `Foundry.close()`. Use budgets to bound
+  normal operation, not to contain a hostile agent. See the
+  [threat model](../security/threat-model.md).
+
 ## The first-run model check
 
 After the host exists and before the first run in a directory, the runtime calls
@@ -653,6 +738,7 @@ All failures across the foundation normalize to a single `FoundryError` with a
 | `MODEL_UNAVAILABLE` | A configured or resolved model is unavailable: an unknown model at the first-run check, a missing isolated provider key or route, or a failure classified as `model_unavailable`. |
 | `ARTIFACT_VALIDATION_FAILED` | A step's output was not valid structured JSON or did not satisfy its artifact schema; the message names the failing field when schema validation fails. |
 | `REPO_STATE_FAILED` | A requested repository-state capture failed: not a repository, a repository root other than the run directory, a status/untracked-list cap, a timeout, a transport or control error, or an invalid response. No partial `repo` is returned. |
+| `BUDGET_EXCEEDED` | A run, step or workflow budget was exhausted. A run fails with kind `environment` and is not retried; a workflow fails before starting a step whose remaining budget is exhausted. Details carry the dimension, limit, usage and up to 64 KiB of output. |
 
 Isolated configuration errors are thrown by `createFoundry` before any container
 starts. Container start, readiness and connection failures surface as

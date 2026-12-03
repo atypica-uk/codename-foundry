@@ -34,6 +34,7 @@ interface StepDescriptor {
   produces: { name: string; schema?: ZodType };
   prompt: (ctx: WorkflowContext) => string;
   when?: (ctx: WorkflowContext) => boolean;
+  budget?: Budget;
   capture?: RepoCapture[] | "all";
 }
 ```
@@ -48,11 +49,14 @@ interface StepDescriptor {
 - `prompt` — builds the prompt from `ctx.input` and `ctx.artifacts`.
 - `when` — an optional predicate; returning `false` skips the step. See
   [Control flow](control-flow.md).
+- `budget` — optional limits for this step's run, composed narrow-only with the
+  remaining workflow budget. See [Budgets and usage](#budgets-and-usage).
 - `capture` — opt in to a `<step.id>.repo` artifact; see
   [Repo-state artifacts](#repo-state-artifacts).
 
 `WorkflowContext` is `{ input: WorkflowInput; artifacts: Readonly<Record<string, unknown>> }`,
-where `WorkflowInput` is `{ prompt, directory?, files?, signal? }`.
+where `WorkflowInput` is
+`{ prompt, directory?, files?, signal?, capabilities?, budget? }`.
 
 ## Artifacts
 
@@ -150,6 +154,73 @@ for the direct-run form.
 > rewrite history or hide changes — so use it for review convenience, not as
 > proof of what happened.
 
+## Budgets and usage
+
+A workflow can bound what its steps spend. `StepDescriptor.budget` limits one
+step's run; `WorkflowInput.budget` limits the whole workflow. Both use the same
+[`Budget`](runtime.md#budgets-and-usage) shape as a direct run
+(`maxCost` USD, `maxTokens`, `maxTurns`, `maxDurationMs`):
+
+```ts
+const review = defineWorkflow({
+  id: "bounded-review",
+  steps: [
+    {
+      id: "review",
+      agent: "reviewer",
+      consumes: ["change"],
+      produces: { name: "review" },
+      budget: { maxTurns: 8 },
+      prompt: ({ artifacts }) => `Review this change:\n${artifacts.change}`,
+    },
+  ],
+});
+
+const result = await runWorkflow(foundry, review, {
+  prompt: "Review the change.",
+  budget: { maxCost: 0.25, maxDurationMs: 300_000 },
+});
+console.log(result.usage);
+```
+
+- **Composition.** The run budget for a step is the minimum per dimension of its
+  `budget` and the workflow's remaining budget. A step can narrow the workflow
+  budget, never widen it. An invalid step budget fails `defineWorkflow`;
+  `streamWorkflow` re-validates a raw descriptor and workflow budget before
+  `workflow.started`.
+- **Preflight.** The workflow checks the remaining budget after `when` and the
+  existing capability, agent and unknown-agent checks, immediately before
+  `step.started`. A skipped step neither consumes budget nor fails an exhausted
+  workflow. If any defined remaining dimension is at or below zero, the step
+  fails with `BUDGET_EXCEEDED` before it starts; `INVALID_DESCRIPTOR` keeps
+  precedence over the budget check.
+- **Hard stop.** Each step run is enforced by the runtime. If it trips, the run
+  fails `BUDGET_EXCEEDED`, the step fails with the same code and the workflow
+  fails. The runtime keeps partial output and workspace changes and does not
+  retry. A caller `signal` abort still wins and reports an aborted run.
+- **Loops.** The remainder is recomputed before every step, including each loop
+  iteration. A step budget therefore applies **per invocation** and a loop
+  multiplies it; declare a workflow budget for a total cap. See
+  [Control flow](control-flow.md#budgets-across-control-flow).
+- **Parallel.** A group computes the workflow remainder once at group start and
+  gives every branch the same remaining budget. Branches cannot see each other's
+  spend while running, so the group can overshoot by the runs already in flight;
+  the results are summed after the group. This is best-effort, not a shared
+  tracker (roadmap H13).
+- **Aggregate.** `WorkflowResult.usage` is always populated: zeros with
+  `reported: false` when nothing ran. Completed, aborted and failed steps all
+  contribute exactly once through one accounting path. An aborted result includes
+  the aborting step; a failed workflow carries the aggregate in the
+  `workflow.failed` error as `details.usage`, and each `step.failed` includes the
+  run usage when present. The aggregate's `durationMs` is workflow wall-clock,
+  `model` is omitted, `reported` is the OR of the steps, and turns, attempts,
+  tokens, cost and tool counts are summed.
+- **Unreported usage.** If the host reports no usage (`reported: false`), token
+  and cost budgets cannot constrain that step; turn and duration budgets still
+  do. Subagent sessions in embedded/client mode are outside the primary
+  session's budget. Budgets are operational guardrails, not a security
+  boundary.
+
 ## Running a workflow
 
 `runWorkflow` executes the workflow and resolves the final `WorkflowResult`,
@@ -202,6 +273,7 @@ interface WorkflowResult {
   artifacts: Record<string, unknown>;
   output: unknown;
   loops?: Record<string, { iterations: number; converged: boolean }>;
+  usage?: RunUsage;
 }
 ```
 
@@ -212,6 +284,9 @@ interface WorkflowResult {
   - omitted → the last-produced artifact's value.
 - `loops` — one entry per loop node, with the number of iterations run and
   whether `until` was satisfied. Present only when the workflow contains loops.
+- `usage` — the aggregate run usage for the workflow; always populated but
+  optional in the type so existing result literals keep compiling. See
+  [Budgets and usage](#budgets-and-usage).
 
 `runWorkflow` throws the terminal `WorkflowError` when the workflow fails; on
 abort it resolves with `status: "aborted"`.

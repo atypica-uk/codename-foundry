@@ -66,8 +66,9 @@ provider keys, repository configuration and instructions suppressed, and
 tool/path guards; see [Runtime](docs/guide/runtime.md#isolated-executor). It is
 still not a complete sandbox: the workspace is writable (including any secrets
 in it), shell is arbitrary inside the container, the local server API and proxy
-token are reachable, and budgets and per-turn capabilities remain roadmap work.
-Read [SECURITY.md](SECURITY.md) and the
+token are reachable, and budgets are operational guardrails rather than a
+security boundary. Per-turn capabilities are shipped. Read
+[SECURITY.md](SECURITY.md) and the
 [threat model](docs/security/threat-model.md) before pointing it at a repository
 you do not control.
 

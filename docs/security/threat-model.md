@@ -33,6 +33,7 @@ on and how the caller configures agents and tools.
 | Model providers | External | Receive prompts, attachments and workflow artifacts. |
 | Events, logs and rendered output | Sensitive | May contain code, file contents, tool input and secrets. |
 | Captured repository state (`RepoState`) | Derived, **sensitive** | Status and diff can contain tracked secrets; best-effort, not tamper-evident. |
+| Usage records (`RunUsage`) | Derived, **sensitive** | Token, cost, model and tool counts reveal provider, model and activity. |
 
 ## 3. Executor modes
 
@@ -109,6 +110,12 @@ session operations, and receives events.
   set of read-only Git commands over the authenticated control socket; the host
   never runs Git on the worktree, caps the response, and validates its shape
   before returning it. Capture is opt-in and isolated-only.
+- A run, step or workflow may carry an opt-in `Budget` (`maxCost`, `maxTokens`,
+  `maxTurns`, `maxDurationMs`), and every run records usage. The runtime
+  interrupts the session and fails `BUDGET_EXCEEDED` when a limit is reached.
+  This is an operational guardrail, not a security boundary: an in-flight
+  provider step can overshoot, the provider controls reported usage, an ignored
+  interrupt keeps spending, and there is no per-run container teardown.
 - Startup inspects the local image (it never pulls), starts the proxy and agent,
   and polls until the guard is active, every configured agent and model is
   listed, and the control socket passes an authenticated health probe. Failure
@@ -128,8 +135,9 @@ shell inside the container; the local server API, server password, proxy token
 and control token; the scope of the proxy's provider key; an agent that rewrites
 or deletes its own per-turn capability state; the authenticity or secrecy of
 captured repository state; the container daemon or a caller-supplied image;
-orphaned IPC directories after `SIGKILL`; or budgets and usage records (H10).
-Section 7 details these boundaries.
+orphaned IPC directories after `SIGKILL`; or hard enforcement of budgets and
+usage (they are operational guardrails, not a boundary). Section 7 details these
+boundaries.
 
 ## 4. Threats
 
@@ -273,13 +281,22 @@ every mode.
 
 ### T11. Cost and denial of service
 
-Loops are bounded by `maxIterations`, and retries by `attempts`, but there are
-no token, cost or wall-clock budgets per run (roadmap H10). A hostile or
-confused run can still consume significant model spend.
+Loops are bounded by `maxIterations`, retries by `attempts`, and an opt-in
+`Budget` can cap cost, total tokens, model steps and wall-clock per run, step and
+workflow. Usage is recorded for every run. Those limits are operational
+guardrails, not a security boundary: a run can start before any usage is known,
+a single provider step can overshoot before the next event, a custom or
+compromised provider can under-report usage, an ignored interrupt keeps spending
+until the host stops, and `maxDurationMs` bounds wall-clock without killing a
+process. Embedded and client mode can also delegate to subagent sessions that
+are outside the primary session's budget; isolated mode denies those tools.
 
-**Today:** not prevented in any mode. Isolated mode adds no budget or usage
-record, and the proxy can use the provider key for allowed model paths while the
-run lives.
+**Today:** use budgets to bound normal model spend and wall-clock; do not rely on
+them to contain a hostile agent or provider. `interrupt` is the only stop. A
+budget-failed run does not tear down the embedded host or the isolated container
+set, so an unresponsive provider call can continue until `Foundry.close()`. The
+isolated proxy can use the provider key for allowed model paths while the run
+lives.
 
 ### T12. Workspace secrets and Git configuration (isolated)
 
@@ -367,7 +384,11 @@ to run Git in (host-side capture would need its own sandbox).
 - Running untrusted agent definitions, custom tools or plugins. Isolated mode
   rejects custom tools and repository plugins, but agent markdown is still
   untrusted instructions.
-- Budgets and usage records (H10) do not exist yet.
+- Hard budget enforcement. Budgets bound normal model spend and wall-clock, but
+  an in-flight provider step can overshoot, a provider can under-report usage,
+  an ignored interrupt keeps running until the host stops, and descendant
+  sessions in embedded/client are outside the primary budget. There is no
+  per-run container teardown.
 
 Permission rules are OpenCode policy, not a security boundary. They are not a
 sandbox, do not default to deny, and cannot be answered by Foundry. The isolated
@@ -415,8 +436,11 @@ Isolated mode:
     and pair a path cap with `allowShell: false` when a read-only turn is
     intended. Caps cannot widen the manifest, do not constrain shell, and are
     not a boundary against an agent that tampers with its own state.
-16. Remember the remaining gaps: no per-run budgets or usage record (H10), and a
-    hard kill can leave IPC directories behind.
+16. Use `budget` as a spend and wall-clock guardrail, not a security control.
+    Check `usage.reported`: an in-flight step, provider under-reporting, an
+    ignored interrupt, or a subagent session in embedded/client can exceed it.
+    A hard kill can still leave IPC directories behind; a budget failure does
+    not tear down the container set.
 17. Treat `<step>.repo` artifacts as sensitive and best-effort. Capture is run in
     the container, not on the host, but it is not tamper-evident and its
     `status`/`diff` can contain secrets; do not use it as attestation, and do
@@ -459,7 +483,8 @@ Isolated mode:
   boundary.
 - **Proxy key scope.** While the run lives, the proxy can use the real key for
   any allowed model path under the configured base URL; there are no per-call
-  capabilities or budgets.
+  credentials or budgets. Run budgets are enforced by Foundry from reported
+  usage, not by the proxy.
 - **Per-turn capability tampering.** The agent can delete or rewrite its own
   capability state and fall back to the manifest. A cap cannot exceed the
   manifest, path caps do not constrain shell, and the control token is readable
@@ -478,7 +503,12 @@ Isolated mode:
   automatically; remove containers/networks by the `foundry.instance` label and
   delete any leftover `foundry-ipc-*` directory (it contains the proxy env-file
   with provider keys) with the container CLI or `rm -rf`.
-- **Budgets.** H10 remains open.
+- **Hard budget enforcement.** Budgets are operational guardrails: an in-flight
+  provider step can overshoot before the next event, a custom or compromised
+  provider can under-report usage, and an ignored interrupt lets the agent keep
+  spending until `Foundry.close()`. `interrupt` is the only stop; a budget
+  failure does not tear down the container set. Subagent sessions are outside the
+  primary budget in embedded/client; isolated mode denies `task`/`subagent`.
 
 ## 8. Reporting
 
