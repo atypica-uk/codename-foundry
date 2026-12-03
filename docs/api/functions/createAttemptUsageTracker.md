@@ -1,0 +1,21 @@
+[**@foundry/core**](../README.md)
+
+***
+
+[@foundry/core](../README.md) / createAttemptUsageTracker
+
+# Function: createAttemptUsageTracker()
+
+> **createAttemptUsageTracker**(`baseline`): [`AttemptUsageTracker`](../classes/AttemptUsageTracker.md)
+
+Creates a tracker for one attempt with the given session baseline.
+
+## Parameters
+
+### baseline
+
+`undefined` | [`SessionUsage`](../interfaces/SessionUsage.md)
+
+## Returns
+
+[`AttemptUsageTracker`](../classes/AttemptUsageTracker.md)
