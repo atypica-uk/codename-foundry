@@ -101,6 +101,7 @@ type PrepareResult =
 interface RunBudgetState {
   limit: Budget;
   prior: RunUsage;
+  attempts: number;
   tripped: boolean;
   tripUsage?: RunUsage;
   interrupt(): void;
@@ -165,9 +166,78 @@ function budgetError(budget: Budget, used: RunUsage, output: string): FoundryErr
   });
 }
 
-function jsonObject(value: Json | undefined): { [key: string]: Json } {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+function mergeableDetails(value: Json | undefined): { [key: string]: Json } {
+  if (value === undefined) return {};
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { details: value };
+  }
   return value;
+}
+
+function combineAbortSignals(
+  ...signals: Array<AbortSignal | undefined>
+): AbortSignal | undefined {
+  const active = signals.filter((signal): signal is AbortSignal => signal !== undefined);
+  if (active.length === 0) return undefined;
+  if (active.length === 1) return active[0];
+  const controller = new AbortController();
+  for (const signal of active) {
+    if (signal.aborted) {
+      controller.abort();
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(), { once: true });
+  }
+  return controller.signal;
+}
+
+interface RunDeadline {
+  signal: AbortSignal;
+  promise: Promise<void>;
+  expired(): boolean;
+  clear(): void;
+}
+
+function createRunDeadline(limitMs: number, startedAt: number): RunDeadline {
+  const controller = new AbortController();
+  const remaining = Math.max(0, limitMs - (Date.now() - startedAt));
+  const timer = setTimeout(() => controller.abort(), remaining);
+  const promise = new Promise<void>((resolve) => {
+    if (controller.signal.aborted) {
+      resolve();
+      return;
+    }
+    controller.signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  return {
+    signal: controller.signal,
+    promise,
+    expired: () => controller.signal.aborted,
+    clear: () => clearTimeout(timer),
+  };
+}
+
+function interruptSession(runtime: Host, sessionID: string): void {
+  if (!runtime.sessions.interrupt) return;
+  try {
+    void runtime.sessions.interrupt({ sessionID }).catch(() => {});
+  } catch {
+    return;
+  }
+}
+
+const RUN_DEADLINE = Symbol("run-deadline");
+
+async function raceRunDeadline<T>(
+  work: Promise<T>,
+  deadline: RunDeadline | undefined,
+): Promise<T | typeof RUN_DEADLINE> {
+  if (deadline === undefined) return work;
+  void work.catch(() => {});
+  return Promise.race<T | typeof RUN_DEADLINE>([
+    work,
+    deadline.promise.then((): typeof RUN_DEADLINE => RUN_DEADLINE),
+  ]);
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
@@ -234,7 +304,7 @@ function withAttemptDetails(
     kind: error.kind,
     retryable: error.retryable,
     details: {
-      ...jsonObject(error.details),
+      ...mergeableDetails(error.details),
       attempts,
       models: models.map((model) => ({
         providerID: model.providerID,
@@ -466,6 +536,7 @@ export async function createFoundry(
     state: AttemptState,
     tracker: AttemptUsageTracker,
     runStartedAt: number,
+    runDeadline: RunDeadline | undefined,
     budgetState?: RunBudgetState,
   ): AsyncGenerator<FoundryEvent> {
     const deltas: string[] = [];
@@ -484,8 +555,6 @@ export async function createFoundry(
     let deadline: Promise<StreamOutcome> | undefined;
     let deadlineStage: DeadlineStage | undefined;
     let detachAbort: (() => void) | undefined;
-    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
-    let budgetDuration: Promise<StreamOutcome> | undefined;
 
     const clearDeadline = () => {
       if (deadlineTimer !== undefined) {
@@ -516,6 +585,7 @@ export async function createFoundry(
     const tripBudget = (usage: RunUsage) => {
       if (budgetState === undefined || budgetState.tripped) return;
       budgetState.tripped = true;
+      usage.attempts = budgetState.attempts;
       budgetState.tripUsage = usage;
       budgetState.interrupt();
     };
@@ -528,15 +598,9 @@ export async function createFoundry(
       return true;
     };
 
-    if (budgetState?.limit.maxDurationMs !== undefined) {
-      const remaining = Math.max(
-        0,
-        budgetState.limit.maxDurationMs - (Date.now() - runStartedAt),
-      );
-      budgetDuration = new Promise<StreamOutcome>((resolve) => {
-        budgetTimer = setTimeout(() => resolve({ kind: "budget" }), remaining);
-      });
-    }
+    const budgetDeadline = runDeadline?.promise.then(
+      (): StreamOutcome => ({ kind: "budget" }),
+    );
 
     const callerSignal = input.signal;
     const abortResolved = callerSignal
@@ -566,16 +630,24 @@ export async function createFoundry(
 
       let pending = startRead();
 
-      await runtime.sessions.prompt({
-        sessionID,
-        text: input.prompt,
-        files: input.files,
-      });
-
-      const waitResolved = runtime.sessions.wait({ sessionID }).then(
-        (): StreamOutcome => ({ kind: "wait" }),
-        (): StreamOutcome => ({ kind: "wait" }),
+      const promptOutcome = await raceRunDeadline(
+        runtime.sessions.prompt({
+          sessionID,
+          text: input.prompt,
+          files: input.files,
+        }),
+        runDeadline,
       );
+      const promptExpired = promptOutcome === RUN_DEADLINE;
+      if (promptExpired) tripBudget(durationBudgetUsage());
+
+      let waitResolved: Promise<StreamOutcome> | undefined;
+      if (!promptExpired) {
+        waitResolved = runtime.sessions.wait({ sessionID }).then(
+          (): StreamOutcome => ({ kind: "wait" }),
+          (): StreamOutcome => ({ kind: "wait" }),
+        );
+      }
 
       let waitSettled = false;
       let executionSeen = false;
@@ -596,11 +668,13 @@ export async function createFoundry(
       };
 
       for (;;) {
+        if (promptExpired) break;
+
         const racers: Array<Promise<StreamOutcome>> = [pending];
-        if (!waitSettled) racers.push(waitResolved);
+        if (!waitSettled && waitResolved) racers.push(waitResolved);
         if (deadline) racers.push(deadline);
         if (abortResolved) racers.push(abortResolved);
-        if (budgetDuration && !budgetState?.tripped) racers.push(budgetDuration);
+        if (budgetDeadline && !budgetState?.tripped) racers.push(budgetDeadline);
 
         const winner = await Promise.race(racers);
 
@@ -695,10 +769,6 @@ export async function createFoundry(
       pendingRead?.catch(() => {});
       controller.abort();
       clearDeadline();
-      if (budgetTimer !== undefined) {
-        clearTimeout(budgetTimer);
-        budgetTimer = undefined;
-      }
       detachAbort?.();
       input.signal?.removeEventListener("abort", relayAbort);
     }
@@ -730,6 +800,12 @@ export async function createFoundry(
       attempts: runAttempts,
       durationMs: Date.now() - runStartedAt,
     });
+    const runBudgetUsage = (): RunUsage => ({
+      ...runUsage,
+      attempts: runAttempts,
+      durationMs: Date.now() - runStartedAt,
+    });
+    const tried: ConcreteModel[] = [];
     let budget: Budget | undefined;
     if (input.budget !== undefined) {
       try {
@@ -743,6 +819,15 @@ export async function createFoundry(
         return;
       }
     }
+    const budgetTerminal = (output: string): FoundryEvent => ({
+      type: "run.failed",
+      error: withAttemptDetails(
+        budgetError(budget!, runBudgetUsage(), output),
+        runAttempts,
+        tried,
+      ),
+      usage: terminalUsage(),
+    });
     if (input.capabilities !== undefined && !isolated) {
       yield {
         type: "run.failed",
@@ -836,6 +921,11 @@ export async function createFoundry(
       }
     }
 
+    if (budget !== undefined && isBudgetExhausted(budget, runBudgetUsage())) {
+      yield budgetTerminal("");
+      return;
+    }
+
     let runtime: Host;
     try {
       runtime = await ensureHost();
@@ -849,7 +939,11 @@ export async function createFoundry(
       return;
     }
 
-    const tried: ConcreteModel[] = [];
+    let runDeadline: RunDeadline | undefined;
+    if (budget?.maxDurationMs !== undefined) {
+      runDeadline = createRunDeadline(budget.maxDurationMs, runStartedAt);
+    }
+
     let started = false;
 
     for (let index = 0; index < models.length; index += 1) {
@@ -865,8 +959,25 @@ export async function createFoundry(
 
       let attempts = 0;
       for (;;) {
+        if (budget !== undefined && isBudgetExhausted(budget, runBudgetUsage())) {
+          runDeadline?.clear();
+          yield budgetTerminal("");
+          return;
+        }
+
         attempts += 1;
         const prepared = await prepare(runtime, descriptor, model, input, directory);
+        if (budget !== undefined && isBudgetExhausted(budget, runBudgetUsage())) {
+          if (prepared.ok) {
+            interruptSession(runtime, prepared.sessionID);
+            await removeSession(runtime, prepared.created ? prepared.sessionID : undefined);
+          } else {
+            await removeSession(runtime, prepared.createdSessionID);
+          }
+          runDeadline?.clear();
+          yield budgetTerminal("");
+          return;
+        }
         if (!prepared.ok) {
           await removeSession(runtime, prepared.createdSessionID);
           if (!input.sessionID && prepared.error.kind === "model_unavailable") {
@@ -883,6 +994,7 @@ export async function createFoundry(
               break;
             }
           }
+          runDeadline?.clear();
           yield {
             type: "run.failed",
             error: withAttemptDetails(prepared.error, attempts, tried),
@@ -902,16 +1014,12 @@ export async function createFoundry(
           budgetState = {
             limit: budget,
             prior: runUsage,
+            attempts: runAttempts,
             tripped: false,
             interrupt: () => {
               if (interruptCalled) return;
               interruptCalled = true;
-              if (!runtime.sessions.interrupt) return;
-              try {
-                void runtime.sessions.interrupt({ sessionID }).catch(() => {});
-              } catch {
-                return;
-              }
+              interruptSession(runtime, sessionID);
             },
           };
         }
@@ -953,6 +1061,7 @@ export async function createFoundry(
                 state,
                 tracker,
                 runStartedAt,
+                runDeadline,
                 budgetState,
               )) {
                 yield event;
@@ -974,10 +1083,24 @@ export async function createFoundry(
 
         if (setupAborted) {
           await removeSession(runtime, prepared.created ? sessionID : undefined);
+          runDeadline?.clear();
           const result: RunResult = {
             runID,
             sessionID,
             output: "",
+            status: "aborted",
+            usage: terminalUsage(),
+          };
+          yield { type: "run.completed", result };
+          return;
+        }
+
+        if (input.signal?.aborted) {
+          runDeadline?.clear();
+          const result: RunResult = {
+            runID,
+            sessionID,
+            output: state?.output ?? "",
             status: "aborted",
             usage: terminalUsage(),
           };
@@ -994,9 +1117,10 @@ export async function createFoundry(
 
         if (budgetState?.tripped && !(input.signal?.aborted ?? false)) {
           await removeSession(runtime, prepared.created ? sessionID : undefined);
+          runDeadline?.clear();
           const error = budgetError(
             budget!,
-            budgetState.tripUsage ?? runUsage,
+            budgetState.tripUsage ?? runBudgetUsage(),
             attemptState.output,
           );
           yield {
@@ -1010,6 +1134,7 @@ export async function createFoundry(
         if (attemptState.status === "completed" && capture !== undefined) {
           if (!controlClient) {
             await removeSession(runtime, prepared.created ? sessionID : undefined);
+            runDeadline?.clear();
             yield {
               type: "run.failed",
               error: withAttemptDetails(
@@ -1031,6 +1156,7 @@ export async function createFoundry(
             );
           } catch (error) {
             if (input.signal?.aborted) {
+              runDeadline?.clear();
               const result: RunResult = {
                 runID,
                 sessionID,
@@ -1042,6 +1168,7 @@ export async function createFoundry(
               return;
             }
             await removeSession(runtime, prepared.created ? sessionID : undefined);
+            runDeadline?.clear();
             yield {
               type: "run.failed",
               error: withAttemptDetails(repoCaptureFailure(error), attempts, tried),
@@ -1052,6 +1179,7 @@ export async function createFoundry(
         }
 
         if (attemptState.status !== "failed") {
+          runDeadline?.clear();
           const result: RunResult = {
             runID,
             sessionID,
@@ -1085,7 +1213,28 @@ export async function createFoundry(
             }
           } else if (error.kind === "retryable" && attempts < retry.attempts) {
             const delayMs = retryDelayMs(retry, attempts);
-            if (!(await sleep(delayMs, input.signal))) {
+            const slept = await raceRunDeadline(
+              sleep(delayMs, combineAbortSignals(input.signal, runDeadline?.signal)),
+              runDeadline,
+            );
+            if (slept === RUN_DEADLINE || runDeadline?.expired() === true) {
+              runDeadline?.clear();
+              if (input.signal?.aborted) {
+                const result: RunResult = {
+                  runID,
+                  sessionID,
+                  output: attemptState.output,
+                  status: "aborted",
+                  usage: terminalUsage(),
+                };
+                yield { type: "run.completed", result };
+                return;
+              }
+              yield budgetTerminal(attemptState.output);
+              return;
+            }
+            if (slept === false) {
+              runDeadline?.clear();
               const result: RunResult = {
                 runID,
                 sessionID,
@@ -1108,6 +1257,7 @@ export async function createFoundry(
           }
         }
 
+        runDeadline?.clear();
         yield {
           type: "run.failed",
           error: withAttemptDetails(error, attempts, tried),

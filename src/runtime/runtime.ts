@@ -21,7 +21,9 @@ export interface Host {
     }): Promise<unknown>;
     wait(input: { sessionID: string }): Promise<unknown>;
     remove?(input: { sessionID: string }): Promise<unknown>;
+    /** Reads a session's cumulative usage for budget baselines and reconciliation. */
     get?(input: { sessionID: string }): Promise<SessionUsage | undefined>;
+    /** Interrupts a session when a run budget is exhausted. */
     interrupt?(input: { sessionID: string }): Promise<void>;
   };
   models?: {

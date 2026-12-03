@@ -12,7 +12,7 @@ import { runWorkflow } from "../../../src/orchestration/run";
 import { defineWorkflow } from "../../../src/orchestration/workflow";
 import type { CapabilitySet } from "../../../src/runtime/capabilities";
 import { FoundryError } from "../../../src/runtime/errors";
-import type { FoundryEvent, RunInput } from "../../../src/runtime/events";
+import type { FoundryEvent, RunInput, RunUsage } from "../../../src/runtime/events";
 import { waitForReadiness } from "../../../src/runtime/isolated/container";
 import type {
   ControlClient,
@@ -191,6 +191,11 @@ function terminalError(events: FoundryEvent[]): FoundryError {
   const terminal = events.at(-1);
   if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
   return terminal.error;
+}
+
+function terminalUsage(events: FoundryEvent[]): RunUsage | undefined {
+  const terminal = events.at(-1);
+  return terminal?.type === "run.failed" ? terminal.usage : undefined;
 }
 
 let options: ClientOptions[] = [];
@@ -693,6 +698,7 @@ describe("createFoundry (isolated)", () => {
 
     expect(events.map((event) => event.type)).toEqual(["run.failed"]);
     expect(terminalError(events).code).toBe("INVALID_DESCRIPTOR");
+    expect(terminalUsage(events)).toBeDefined();
     expect(calls.start).toBe(0);
     expect(options).toHaveLength(0);
     expect(clientCalls.create).toHaveLength(0);
@@ -922,6 +928,7 @@ describe("createFoundry capabilities (isolated)", () => {
     const error = terminalError(events);
     expect(error.code).toBe("RUN_FAILED");
     expect(error.kind).toBe("environment");
+    expect(terminalUsage(events)).toBeDefined();
     expect(control.clears).toEqual([]);
     expect(control.clearSignals).toEqual([]);
   });
@@ -1162,6 +1169,7 @@ describe("createFoundry repo state (isolated)", () => {
     expect(error.kind).toBe("environment");
     expect(error.retryable).toBe(false);
     expect(error.message).toBe("capture exploded");
+    expect(terminalUsage(events)).toBeDefined();
     expect(control.captures).toHaveLength(1);
     expect(clientCalls.removed).toEqual(["ses_1"]);
   });

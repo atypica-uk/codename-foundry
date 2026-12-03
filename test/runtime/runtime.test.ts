@@ -168,7 +168,7 @@ describe("adaptClientToHost", () => {
     const host = adaptClientToHost(client as never);
 
     const usage = await host.sessions.get?.({ sessionID: "ses_x" });
-    await host.sessions.interrupt?.({ sessionID: "ses_x" });
+    await expect(host.sessions.interrupt?.({ sessionID: "ses_x" })).resolves.toBeUndefined();
 
     expect(usage).toEqual({
       cost: 1.5,
@@ -265,7 +265,7 @@ describe("adaptEmbeddedToHost", () => {
     const host = adaptEmbeddedToHost(embedded);
 
     const usage = await host.sessions.get?.({ sessionID: "ses_x" });
-    await host.sessions.interrupt?.({ sessionID: "ses_x" });
+    await expect(host.sessions.interrupt?.({ sessionID: "ses_x" })).resolves.toBeUndefined();
 
     expect(usage).toEqual({
       cost: 1.5,
@@ -288,11 +288,15 @@ describe("adaptEmbeddedToHost", () => {
     ]);
   });
 
-  it("omits session removal when the embedded host has none", () => {
+  it("omits optional session methods when the embedded host has none", () => {
     const { embedded } = fakeEmbedded();
     delete embedded.sessions.remove;
+    delete embedded.sessions.get;
+    delete embedded.sessions.interrupt;
     const host = adaptEmbeddedToHost(embedded);
 
     expect(host.sessions.remove).toBeUndefined();
+    expect(host.sessions.get).toBeUndefined();
+    expect(host.sessions.interrupt).toBeUndefined();
   });
 });
