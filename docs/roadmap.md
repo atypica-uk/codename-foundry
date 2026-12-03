@@ -71,7 +71,7 @@ Nothing queued — pick the next item from `Next`.
 - H10: Budgets and telemetry: opt-in `Budget` on runs, steps and workflows with
   min composition, hard `BUDGET_EXCEEDED` stops, always-on `RunUsage` on runs and
   `WorkflowResult.usage` aggregates, guides, threat model and a gated isolated
-  test against a usage-reporting stub (#63–#66; docs/test follow-up PR pending).
+  test against a usage-reporting stub (#63–#67).
   Strict shared parallel tracking is parked as H13 and descendant accounting as
   H14; resume remains F5.
 - H9: Repo-state artifacts: opt-in `<step>.repo` capture of `head`, `tree`,
