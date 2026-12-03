@@ -1675,7 +1675,7 @@ describe("budgets and usage", () => {
       script: [{ event: failureEvent("ses_1", transientError) }],
     });
     const foundry = await makeFoundry(host, {
-      retry: { attempts: 2, baseDelayMs: 500, maxDelayMs: 500 },
+      retry: { attempts: 2, baseDelayMs: 5000, maxDelayMs: 5000 },
     });
 
     const startedAt = Date.now();
@@ -1690,6 +1690,32 @@ describe("budgets and usage", () => {
     expect(error.code).toBe("BUDGET_EXCEEDED");
     const details = budgetDetails(error);
     expect(details.dimension).toBe("maxDurationMs");
+  });
+
+  it("clears the run deadline when a consumer abandons the stream", async () => {
+    vi.useFakeTimers();
+    const { host } = fakeHost({
+      neverEnd: true,
+      raw: [{ type: "session.text.delta", data: { sessionID: "ses_1", delta: "hi" } }],
+    });
+    const foundry = await makeFoundry(host);
+
+    const seen: string[] = [];
+    const consumer = (async () => {
+      for await (const event of foundry.stream("architect", {
+        prompt: "x",
+        budget: { maxDurationMs: 10_000 },
+      })) {
+        seen.push(event.type);
+        if (event.type === "text.delta") break;
+      }
+    })();
+
+    await vi.advanceTimersByTimeAsync(0);
+    await consumer;
+
+    expect(seen).toContain("text.delta");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("ignores usage and step events from other sessions", async () => {

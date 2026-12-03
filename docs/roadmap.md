@@ -46,6 +46,7 @@ Nothing queued — pick the next item from `Next`.
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
 | F9 | Agent-library defaults: reviewer tier and engineer verification instructions | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
 | H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
+| H12 | Budget duration deadline does not wake a hung host call (`prepare`, `sessions.get`, `remove`, capture) | H10 Task 3 review | — | S |
 
 ## Before going public
 
