@@ -151,6 +151,8 @@ silently weakened:
   reason: a session from another container or host is not valid here.
 - **Capabilities outside isolated mode.** Embedded and client mode reject
   `capabilities` with `INVALID_DESCRIPTOR` rather than silently ignoring it.
+- **Repository capture outside isolated mode.** Embedded and client mode reject
+  `capture` with `INVALID_DESCRIPTOR`; there is no host-side Git path.
 - **Directories outside the workspace**, including symlinked escapes and
   absolute paths elsewhere, fail with `INVALID_DESCRIPTOR`.
 - **Caller-owned transport.** `network` and `token` runtime options are rejected;
@@ -312,6 +314,47 @@ gets a fresh session and its per-attempt capability state is cleared.
 Embedded and client mode reject any capability set with
 `INVALID_DESCRIPTOR` naming isolated mode; they do not silently ignore it.
 
+### Repository state capture
+
+A single isolated run can opt in to returning the repository state alongside its
+output:
+
+```ts
+const result = await foundry.run("engineer", {
+  prompt: "Implement the fix.",
+  directory: "/srv/checkout",
+  capture: "all",                        // or ["head", "tree", "status", "diff"]
+});
+
+console.log(result.repo?.dirty, result.repo?.changedFiles, result.repo?.diff);
+```
+
+- **Isolated mode only.** `Foundry.mode` reports `"embedded"`, `"client"` or
+  `"isolated"`. `RunInput.capture` in embedded or client mode fails the run
+  with `INVALID_DESCRIPTOR`; it is not silently ignored.
+- **Harness-run, in the container.** Capture happens after a successful attempt,
+  inside the same agent container, over the authenticated control socket. The
+  host never runs Git on the agent's worktree; the container's fixed read-only
+  Git commands produce the state and the host caps and validates the response.
+- **Fields.** `RunResult.repo` is a [`RepoState`](../api/interfaces/RepoState.md):
+  `dirty`, `status` and `changedFiles` always; `head`, `tree` and `diff` only
+  when requested. `"status"` is a readability alias. An unborn repository omits
+  `head`/`tree` and diffs against the empty tree; a large diff sets
+  `truncated: true`.
+- **Retries and abort.** Only the successful attempt is captured. An abort
+  before the run completes skips capture and reports `status: "aborted"`; an
+  abort during capture maps to the abort path rather than `REPO_STATE_FAILED`. A
+  timeout, transport error, invalid response or Git failure fails the run with
+  `REPO_STATE_FAILED` and no `repo`.
+- **Repository root.** The repository root must be the run directory (not a
+  subdirectory or a parent checkout); otherwise capture fails closed.
+
+Capture is **best-effort, not tamper-evident**: the agent owns the workspace and
+can rewrite history or hide changes, and `status`/`diff` may contain secrets.
+Use it for review and downstream steps, not as attestation. See the
+[threat model](../security/threat-model.md) and
+[workflow repo artifacts](workflows.md#repo-state-artifacts).
+
 ### Readiness
 
 After both containers start, Foundry polls the authenticated agent until:
@@ -360,6 +403,15 @@ repository OpenCode configuration and instructions, and general egress. It does
   the host; the control token is a read-only file in the host IPC directory
   mounted into the container. Docker may leave an empty host-side mountpoint
   directory for the tmpfs, but not the state.
+- **Repository capture is best-effort, not tamper-evident.** It runs a fixed,
+  read-only Git capture inside the container, so hostile repository metadata
+  executes only where the agent already executes and cannot reach host paths
+  beyond the container's mounts. But the agent owns the workspace, can rewrite
+  history or hide changes (including through `.gitignore` and
+  `.git/info/exclude`), and can read the control token and call the capture
+  endpoint itself. Treat captured `status` and `diff` as sensitive data and as
+  convenience, not attestation. Capture is unsupported in embedded and client
+  mode by design.
 - **The container runtime is trusted.** Docker/Podman and its daemon are
   privileged, and a caller-supplied image is trusted. A hard kill can leave
   labelled containers, the network and the IPC directory behind; the runtime
@@ -594,12 +646,13 @@ All failures across the foundation normalize to a single `FoundryError` with a
 
 | Code | Meaning |
 | --- | --- |
-| `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …), the retry config or a `CapabilitySet` failed validation, or isolated mode rejected an unsupported config or run input (custom tools, a `patch`-only policy, host attachments, a caller session, capabilities outside isolated mode, a directory or capability root outside the workspace/run directory, or OAuth-shaped credentials). |
+| `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …), the retry config or a `CapabilitySet` failed validation, or isolated mode rejected an unsupported config or run input (custom tools, a `patch`-only policy, host attachments, a caller session, capabilities or repository capture outside isolated mode, a directory or capability root outside the workspace/run directory, or OAuth-shaped credentials). |
 | `UNKNOWN_AGENT` | A run or step referenced an agent id that isn't registered. |
 | `RUNTIME_BOOT_FAILED` | The OpenCode host failed to start (for example, the embedded SDK failed to initialise, client mode could not reach its server, or the isolated image, containers or readiness checks failed). |
 | `RUN_FAILED` | A run failed during execution, including a capability control set/authentication failure (`kind: "environment"`). |
 | `MODEL_UNAVAILABLE` | A configured or resolved model is unavailable: an unknown model at the first-run check, a missing isolated provider key or route, or a failure classified as `model_unavailable`. |
 | `ARTIFACT_VALIDATION_FAILED` | A step's output was not valid structured JSON or did not satisfy its artifact schema; the message names the failing field when schema validation fails. |
+| `REPO_STATE_FAILED` | A requested repository-state capture failed: not a repository, a repository root other than the run directory, a status/untracked-list cap, a timeout, a transport or control error, or an invalid response. No partial `repo` is returned. |
 
 Isolated configuration errors are thrown by `createFoundry` before any container
 starts. Container start, readiness and connection failures surface as

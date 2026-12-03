@@ -14,10 +14,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import type { WorkflowEvent } from "../../src/orchestration/events";
 import { defineAgent } from "../../src/descriptors/agent";
 import { defineModelPolicy } from "../../src/descriptors/model";
 import { defineWorkflow } from "../../src/orchestration/workflow";
-import { runWorkflow } from "../../src/orchestration/run";
+import { runWorkflow, streamWorkflow } from "../../src/orchestration/run";
+import type { RepoState } from "../../src/runtime/repoState";
 import type { CapabilitySet } from "../../src/runtime/capabilities";
 import { createFoundry } from "../../src/runtime/foundry";
 import { resolveIsolatedConfig } from "../../src/runtime/isolated/config";
@@ -131,6 +133,28 @@ function bestEffortDocker(args: string[]): void {
   } catch {
     return;
   }
+}
+
+function seedRepository(directory: string): void {
+  execFileSync("git", ["init", "-q"], { cwd: directory, stdio: "pipe" });
+  execFileSync("git", ["config", "user.name", "Foundry Integration"], {
+    cwd: directory,
+    stdio: "pipe",
+  });
+  execFileSync("git", ["config", "user.email", "integration@foundry.test"], {
+    cwd: directory,
+    stdio: "pipe",
+  });
+  execFileSync("git", ["config", "commit.gpgsign", "false"], {
+    cwd: directory,
+    stdio: "pipe",
+  });
+  writeFileSync(join(directory, "tracked.txt"), "tracked-before-h9\n");
+  execFileSync("git", ["add", "tracked.txt"], { cwd: directory, stdio: "pipe" });
+  execFileSync("git", ["commit", "-q", "-m", "seed tracked file"], {
+    cwd: directory,
+    stdio: "pipe",
+  });
 }
 
 function dockerAvailable(): boolean {
@@ -1123,6 +1147,177 @@ describeIntegration("isolated container integration", () => {
       });
       await authenticated.health();
 
+      const ipcDir = isolatedInfo.ipcDir;
+      bestEffortDocker(["rm", "-f", stubName]);
+      await foundry.close();
+      foundry = undefined;
+      expect(existsSync(ipcDir)).toBe(false);
+      expect(labelled("ps", instance)).toEqual([]);
+      expect(labelled("network ls", instance)).toEqual([]);
+    } finally {
+      bestEffortDocker(["rm", "-f", stubName]);
+      try {
+        await foundry?.close();
+      } catch {}
+      if (isolatedInfo !== undefined && existsSync(isolatedInfo.ipcDir)) {
+        rmSync(isolatedInfo.ipcDir, { recursive: true, force: true });
+      }
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 600_000);
+
+  it("captures repository state through a workflow step and a direct run", async () => {
+    ensureImage();
+
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-repo-capture-integration-"));
+    seedRepository(workspace);
+
+    const expectedHead = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: workspace,
+      encoding: "utf8",
+    }).trim();
+    const expectedTree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], {
+      cwd: workspace,
+      encoding: "utf8",
+    }).trim();
+
+    const stubID = randomBytes(6).toString("hex");
+    const stubName = `foundry-${stubID}-repo-capture-stub`;
+    let instance = "";
+    let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+    let isolatedInfo:
+      | {
+          resolved: ReturnType<typeof resolveIsolatedConfig>;
+          controlSocketPath: string;
+          controlToken: string;
+          ipcDir: string;
+        }
+      | undefined;
+
+    try {
+      const policy = defineModelPolicy({
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced",
+      });
+      const agent = defineAgent({
+        id: "caps",
+        description: "Repository capture integration agent",
+        system: "You are the repository capture integration probe.",
+        tools: ["read", "write", "shell", "glob", "grep", "edit"],
+        mode: "primary",
+      });
+
+      foundry = await createFoundry(
+        {
+          modelPolicy: policy,
+          agents: [agent],
+          runtime: {
+            mode: "isolated",
+            workspace,
+            image,
+            proxy: {
+              credentials: { [providerName]: providerKey },
+              providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
+            },
+          },
+        },
+        {
+          __onIsolatedStart: async ({ resolved, controlSocketPath, controlToken }) => {
+            instance = resolved.networkName.replace(/^foundry-/, "");
+            isolatedInfo = {
+              resolved,
+              controlSocketPath,
+              controlToken,
+              ipcDir: dirname(dirname(controlSocketPath)),
+            };
+            startStub({
+              name: stubName,
+              network: resolved.networkName,
+              instance,
+              image: resolved.image,
+              script: capabilitiesStubScript,
+            });
+            await waitForStub(stubName);
+          },
+        },
+      );
+
+      const workflow = defineWorkflow({
+        id: "repo-capture",
+        output: "repocap.repo",
+        steps: [
+          {
+            id: "repocap",
+            agent: "caps",
+            capture: "all",
+            produces: { name: "repocap" },
+            prompt: () => "CAPS_STEP=repocap",
+          },
+        ],
+      });
+
+      const events: WorkflowEvent[] = [];
+      let workflowResult: Awaited<ReturnType<typeof runWorkflow>> | undefined;
+      for await (const event of streamWorkflow(foundry, workflow, {
+        prompt: "capture repository state",
+        directory: workspace,
+      })) {
+        events.push(event);
+        if (event.type === "workflow.completed") workflowResult = event.result;
+      }
+
+      if (workflowResult === undefined) throw new Error("workflow did not complete");
+      expect(String(workflowResult.artifacts.repocap)).toContain(
+        "CAPS_FINAL step=repocap results=1 denied=false",
+      );
+
+      const captured = workflowResult.artifacts["repocap.repo"] as RepoState | undefined;
+      expect(captured?.dirty).toBe(true);
+      expect(captured?.changedFiles).toContain("tracked.txt");
+      expect(captured?.status).toContain("tracked.txt");
+      expect(captured?.head).toBe(expectedHead);
+      expect(captured?.tree).toBe(expectedTree);
+      expect(captured?.diff).toContain("changed-by-h9");
+      expect(captured?.truncated).toBeUndefined();
+      expect(workflowResult.output).toEqual(captured);
+
+      const capturedIndex = events.findIndex(
+        (event) => event.type === "artifact.captured" && event.stepID === "repocap",
+      );
+      const completedIndex = events.findIndex(
+        (event) => event.type === "step.completed" && event.stepID === "repocap",
+      );
+      expect(capturedIndex).toBeGreaterThan(-1);
+      expect(completedIndex).toBeGreaterThan(-1);
+      expect(capturedIndex).toBeLessThan(completedIndex);
+      const capturedEvent = events[capturedIndex];
+      expect(
+        capturedEvent?.type === "artifact.captured" ? capturedEvent.artifact.name : undefined,
+      ).toBe("repocap.repo");
+
+      execFileSync("git", ["checkout", "--", "tracked.txt"], {
+        cwd: workspace,
+        stdio: "pipe",
+      });
+
+      const direct = await foundry.run("caps", {
+        prompt: "CAPS_STEP=repocap",
+        directory: workspace,
+        capture: "all",
+      });
+      expect(direct.status).toBe("completed");
+      expect(direct.repo?.dirty).toBe(true);
+      expect(direct.repo?.changedFiles).toContain("tracked.txt");
+      expect(direct.repo?.status).toContain("tracked.txt");
+      expect(direct.repo?.head).toBe(expectedHead);
+      expect(direct.repo?.tree).toBe(expectedTree);
+      expect(direct.repo?.diff).toContain("changed-by-h9");
+
+      if (isolatedInfo === undefined) throw new Error("isolated runtime was not started");
       const ipcDir = isolatedInfo.ipcDir;
       bestEffortDocker(["rm", "-f", stubName]);
       await foundry.close();

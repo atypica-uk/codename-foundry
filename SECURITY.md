@@ -44,8 +44,9 @@ otherwise.
   loaders and default configurations.
 - The isolated executor: configuration validation, container lifecycle and the
   orphan reaper helper, the guard plugin, the per-turn capability control
-  channel and state, the model proxy, the host↔agent handshake, the transport
-  relays, generated configuration, and the image build.
+  channel and state, repository-state capture (the container module, control
+  endpoint and host response validation), the model proxy, the host↔agent
+  handshake, the transport relays, generated configuration, and the image build.
 - The documented defaults themselves, including implicit allow-all permissions
   in embedded mode and the loading of project-scoped OpenCode configuration,
   plugins or MCP servers from the run directory and its ancestors.
@@ -67,6 +68,9 @@ otherwise.
   secrets, broadening tool or permission access unnecessarily, or running
   against an untrusted directory without accepting the risks in the threat
   model.
+- Treating a captured repository state (`RepoState`) as tamper-evident proof of
+  what an agent did, or sending its `diff`/`status` to a provider you would not
+  send the repository to. Capture is documented as best-effort and sensitive.
 - The correctness or safety of agent output, including code the agents write.
 
 ## Current posture
@@ -99,7 +103,12 @@ best-effort, not a boundary. A run or workflow step may also send a narrow-only
 `CapabilitySet` over an authenticated control socket; the guard reads a
 per-session state file from a container tmpfs. A capability can only remove
 tools or narrow file paths, never widen the agent manifest, and a malformed set
-fails closed. Startup inspects the locally built image (it never pulls) and
+fails closed. A run or step can additionally opt in to repository-state capture;
+the container runs a fixed set of read-only Git commands and the host caps and
+validates the response, so the host never runs Git on the agent's worktree.
+Capture is best-effort, not tamper-evident, and its `status`/`diff` can contain
+secrets; embedded and client mode reject it. Startup inspects the locally built
+image (it never pulls) and
 fails closed with `RUNTIME_BOOT_FAILED` unless the guard, agents, models and
 control health are ready.
 
