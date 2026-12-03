@@ -6,7 +6,7 @@
 
 # Type Alias: FoundryEvent
 
-> **FoundryEvent**: \{ `agentID`: `string`; `runID`: `string`; `sessionID`: `string`; `type`: `"run.started"`; \} \| \{ `attempt`: `number`; `delayMs`: `number`; `error`: [`FoundryError`](../classes/FoundryError.md); `model`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `type`: `"run.retrying"`; \} \| \{ `text`: `string`; `type`: `"text.delta"`; \} \| \{ `input`: [`Json`](Json.md); `tool`: `string`; `type`: `"tool.started"`; \} \| \{ `result`: `ToolResultLike`; `tool`: `string`; `type`: `"tool.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `tool`: `string`; `type`: `"tool.failed"`; \} \| \{ `result`: [`RunResult`](../interfaces/RunResult.md); `type`: `"run.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `type`: `"run.failed"`; \}
+> **FoundryEvent**: \{ `agentID`: `string`; `runID`: `string`; `sessionID`: `string`; `type`: `"run.started"`; \} \| \{ `attempt`: `number`; `delayMs`: `number`; `error`: [`FoundryError`](../classes/FoundryError.md); `model`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `type`: `"run.retrying"`; \} \| \{ `text`: `string`; `type`: `"text.delta"`; \} \| \{ `input`: [`Json`](Json.md); `tool`: `string`; `type`: `"tool.started"`; \} \| \{ `result`: `ToolResultLike`; `tool`: `string`; `type`: `"tool.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `tool`: `string`; `type`: `"tool.failed"`; \} \| \{ `result`: [`RunResult`](../interfaces/RunResult.md); `type`: `"run.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `type`: `"run.failed"`; `usage`: [`RunUsage`](../interfaces/RunUsage.md); \}
 
 The canonical stream of run events (text deltas, tool activity, terminal result).
 
@@ -118,7 +118,7 @@ The canonical stream of run events (text deltas, tool activity, terminal result)
 
 > **type**: `"run.completed"`
 
-\{ `error`: [`FoundryError`](../classes/FoundryError.md); `type`: `"run.failed"`; \}
+\{ `error`: [`FoundryError`](../classes/FoundryError.md); `type`: `"run.failed"`; `usage`: [`RunUsage`](../interfaces/RunUsage.md); \}
 
 ### error
 
@@ -127,3 +127,7 @@ The canonical stream of run events (text deltas, tool activity, terminal result)
 ### type
 
 > **type**: `"run.failed"`
+
+### usage?
+
+> `optional` **usage**: [`RunUsage`](../interfaces/RunUsage.md)

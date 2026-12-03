@@ -62,6 +62,14 @@ export {
   type CapabilitySet,
 } from "./runtime/capabilities";
 export {
+  composeBudgets,
+  exceededDimension,
+  isBudgetExhausted,
+  remainingBudget,
+  validateBudget,
+  type Budget,
+} from "./runtime/budget";
+export {
   validateRepoCapture,
   isRepoState,
   type RepoCapture,

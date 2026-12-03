@@ -10,6 +10,14 @@ Input to a single agent run.
 
 ## Properties
 
+### budget?
+
+> `optional` **budget**: [`Budget`](Budget.md)
+
+Limits applied to the whole run, including retries and model fallback.
+
+***
+
 ### capabilities?
 
 > `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md)
