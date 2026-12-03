@@ -34,6 +34,7 @@ interface StepDescriptor {
   produces: { name: string; schema?: ZodType };
   prompt: (ctx: WorkflowContext) => string;
   when?: (ctx: WorkflowContext) => boolean;
+  capture?: RepoCapture[] | "all";
 }
 ```
 
@@ -47,6 +48,8 @@ interface StepDescriptor {
 - `prompt` — builds the prompt from `ctx.input` and `ctx.artifacts`.
 - `when` — an optional predicate; returning `false` skips the step. See
   [Control flow](control-flow.md).
+- `capture` — opt in to a `<step.id>.repo` artifact; see
+  [Repo-state artifacts](#repo-state-artifacts).
 
 `WorkflowContext` is `{ input: WorkflowInput; artifacts: Readonly<Record<string, unknown>> }`,
 where `WorkflowInput` is `{ prompt, directory?, files?, signal? }`.
@@ -70,6 +73,81 @@ JSON or exactly one fenced block spanning the whole output. Prose around the
 block, raw JSON followed by a fence, or multiple fences fail. Malformed output
 fails the step with `ARTIFACT_VALIDATION_FAILED`: schema failures name the
 failing field, while unparseable output reports that it is not valid JSON.
+
+## Repo-state artifacts
+
+A step can ask the harness to record what changed in the repository, not just
+what the model said:
+
+```ts
+{
+  id: "build",
+  agent: "engineer",
+  capture: "all",                    // or ["head", "tree", "status", "diff"]
+  produces: { name: "change" },
+  prompt: () => "Implement the fix.",
+}
+```
+
+`StepDescriptor.capture` is opt-in and accepts `"all"` or a non-empty,
+duplicate-free subset of `"head"`, `"tree"`, `"status"` and `"diff"`. After the
+step's run succeeds, the state is captured inside the same isolated container
+and stored as the `<step.id>.repo` artifact, a
+[`RepoState`](../api/interfaces/RepoState.md):
+
+- `dirty`, `status` and `changedFiles` are always present. Status is porcelain
+  v1 against `HEAD`; `changedFiles` also lists non-ignored untracked files, and
+  `"status"` in the selection is a readability alias that changes nothing.
+- `head` and `tree` are present when requested, and omitted in an **unborn**
+  repository (a fresh `git init` with no commit). `diff` is computed against the
+  empty tree there, so `capture: "all"` still works.
+- `diff` is `""` when there are no changes. A diff larger than about 1 MiB is
+  cut off and `truncated` is `true`; the rest of the state is unaffected.
+
+Capture records state only: it never creates, amends, squashes or fixes a
+commit, and it does not hash the working tree by mutating the index.
+
+The artifact is **reserved**: no step may `produces.name` equal any capturing
+step's `<id>.repo` (including its own), a `consumes` entry for it is valid only
+after the producing step, and `workflow.output` may name it:
+
+```ts
+const review = defineWorkflow({
+  id: "build-and-review",
+  output: ["change", "build.repo"],
+  steps: [
+    { id: "build", agent: "engineer", capture: "all", produces: { name: "change" }, prompt: build },
+    {
+      id: "audit",
+      agent: "reviewer",
+      consumes: ["change", "build.repo"],
+      produces: { name: "review" },
+      prompt: ({ artifacts }) => `Review this diff:\n${(artifacts["build.repo"] as RepoState).diff}`,
+    },
+  ],
+});
+```
+
+Capture is **isolated mode only**. Embedded and client mode reject it with
+`INVALID_DESCRIPTOR` at run time. The check runs before `when`, so a step that
+would be skipped still fails instead of silently accepting an unsupported mode;
+`streamWorkflow` also re-validates a raw descriptor at entry. Inside a `loop`,
+the capturing step runs after each iteration and overwrites the artifact — place
+it last, and note that a skipped final iteration leaves the previous iteration's
+artifact in place. Capture is rejected on steps inside a `parallel` node.
+
+A capture failure — not a repository, a repository root other than the run
+directory, a status or untracked-list cap, or a timeout — fails the step with
+`REPO_STATE_FAILED` and stores no partial artifact. An aborted run is reported
+as an abort, not as a capture failure. See [Runtime](runtime.md#repository-state-capture)
+for the direct-run form.
+
+> **Security:** a captured `status` and `diff` can contain secrets from tracked
+> files, paths and configuration. Treat `<step>.repo` like the agent's output:
+> it is part of the workflow result and can be sent to a later model call. It is
+> also **best-effort, not tamper-evident** — the agent owns the workspace and can
+> rewrite history or hide changes — so use it for review convenience, not as
+> proof of what happened.
 
 ## Running a workflow
 
@@ -110,7 +188,9 @@ for await (const event of foundry.stream("assistant", { prompt: "…" })) {
 
 To watch step boundaries, switch on the workflow event variants
 (`workflow.started`, `step.started`, `step.completed`, `step.skipped`,
-`loop.*`, `parallel.*`, `workflow.completed`, `workflow.failed`).
+`artifact.captured`, `loop.*`, `parallel.*`, `workflow.completed`,
+`workflow.failed`). An `artifact.captured` event for a repo artifact is emitted
+before that step's `step.completed`.
 
 ## `WorkflowResult`
 

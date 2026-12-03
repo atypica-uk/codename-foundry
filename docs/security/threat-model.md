@@ -1,6 +1,6 @@
 # Foundry Threat Model
 
-**Status:** current as of 2026-12-02. Covers every implemented executor mode:
+**Status:** current as of 2026-12-03. Covers every implemented executor mode:
 `embedded` (default), `client` and `isolated`.
 
 ## 1. What Foundry is
@@ -32,6 +32,7 @@ on and how the caller configures agents and tools.
 | Container runtime and daemon (Docker/Podman) | Trusted and privileged | A compromised daemon or a caller-supplied malicious image defeats the boundary. |
 | Model providers | External | Receive prompts, attachments and workflow artifacts. |
 | Events, logs and rendered output | Sensitive | May contain code, file contents, tool input and secrets. |
+| Captured repository state (`RepoState`) | Derived, **sensitive** | Status and diff can contain tracked secrets; best-effort, not tamper-evident. |
 
 ## 3. Executor modes
 
@@ -103,6 +104,11 @@ session operations, and receives events.
   readiness. The agent can read the token and rewrite its own state, so this is
   defense-in-depth against a cooperative agent, not a boundary against a
   compromised one.
+- A run or step may request repository-state capture (`RepoState`: `head`,
+  `tree`, `dirty`, `status`, `changedFiles`, `diff`). The container runs a fixed
+  set of read-only Git commands over the authenticated control socket; the host
+  never runs Git on the worktree, caps the response, and validates its shape
+  before returning it. Capture is opt-in and isolated-only.
 - Startup inspects the local image (it never pulls), starts the proxy and agent,
   and polls until the guard is active, every configured agent and model is
   listed, and the control socket passes an authenticated health probe. Failure
@@ -113,15 +119,17 @@ session operations, and receives events.
 
 **It protects:** host credentials and files outside the workspace; repository
 OpenCode configuration, plugins, MCP servers and instruction files; general
-egress (models go through the proxy only); and accidental file/network tool use
-through confinement and denial.
+egress (models go through the proxy only); accidental file/network tool use
+through confinement and denial; and the host from executing Git against
+agent-controlled repository metadata during capture.
 
 **It does not protect:** secrets inside the workspace; arbitrary code run by the
 shell inside the container; the local server API, server password, proxy token
 and control token; the scope of the proxy's provider key; an agent that rewrites
-or deletes its own per-turn capability state; the container daemon or a
-caller-supplied image; orphaned IPC directories after `SIGKILL`; or budgets and
-usage records (H10). Section 7 details these boundaries.
+or deletes its own per-turn capability state; the authenticity or secrecy of
+captured repository state; the container daemon or a caller-supplied image;
+orphaned IPC directories after `SIGKILL`; or budgets and usage records (H10).
+Section 7 details these boundaries.
 
 ## 4. Threats
 
@@ -237,7 +245,8 @@ clients is best-effort, but there is no interface to reach.
 Workflow steps receive the artifacts they declare in `consumes`, and those
 values become part of the next prompt. A plan or review can carry sensitive
 repository content into a later model call, possibly on a different provider
-tier.
+tier. A captured `<step>.repo` artifact is especially direct: its `diff` and
+`status` can contain tracked secrets.
 
 **Today:** not redacted in any mode. Keep sensitive material out of the working
 directory, or keep every tier on a provider you trust equally.
@@ -316,6 +325,30 @@ code. Capability state files live on a container tmpfs, never on the host; the
 control token is a read-only host IPC mount. Docker may create an empty
 host-side mountpoint directory for the tmpfs, but not the state contents.
 
+### T15. Repository-state capture (isolated)
+
+A run or step can ask the harness to report `head`, `tree`, `dirty`, `status`,
+`changedFiles` and `diff`. That runs Git against a repository the agent controls:
+repository config, attributes, hooks, filters, `commondir`, alternates and local
+includes can all influence Git. Running that on the host would be host code
+execution and host file disclosure. The agent also owns the workspace, so it can
+rewrite history, hide changes (including via `.gitignore` or
+`.git/info/exclude`), set index flags, or alter Git's output when the capture
+commands run.
+
+**Today:** capture runs only inside the agent container and only on explicit
+opt-in. The host never runs Git on the worktree, so hostile repository metadata
+executes only where the agent already executes and cannot reach a host path
+beyond the container's explicit mounts. The container uses fixed read-only Git
+configuration and disables external diff, textconv, global/system config and
+hooks; the host caps the response and validates the `RepoState` shape before
+returning it. This keeps capture from becoming a new host boundary, but it is
+**not tamper-evident**: treat the result as review convenience, never as
+attestation. `status` and `diff` can contain secrets from tracked files and
+paths, and they flow into workflow artifacts and later model calls like any
+other artifact. Embedded and client mode reject capture because there is no jail
+to run Git in (host-side capture would need its own sandbox).
+
 ## 5. What Foundry does not protect against
 
 - Embedded and client modes provide no filesystem, process, network or
@@ -325,6 +358,9 @@ host-side mountpoint directory for the tmpfs, but not the state contents.
   proxy's key scope, an agent that tampers with its own capability state, a
   compromised container daemon, a malicious image override, or IPC directories
   orphaned by a hard kill.
+- Repository capture does not prove what the agent did: the agent can rewrite
+  history or hide changes, and captured `status`/`diff` can leak secrets. It is
+  unsupported in embedded and client mode.
 - In every mode: exfiltration through model providers or allowed tool calls;
   resource exhaustion and spend; incorrect, unsafe or vulnerable code written by
   agents; and leaks in event streams and logs.
@@ -381,6 +417,11 @@ Isolated mode:
     not a boundary against an agent that tampers with its own state.
 16. Remember the remaining gaps: no per-run budgets or usage record (H10), and a
     hard kill can leave IPC directories behind.
+17. Treat `<step>.repo` artifacts as sensitive and best-effort. Capture is run in
+    the container, not on the host, but it is not tamper-evident and its
+    `status`/`diff` can contain secrets; do not use it as attestation, and do
+    not consume it into a model call on a provider you would not send the
+    repository to.
 
 ## 7. Isolated mode boundaries
 
@@ -401,6 +442,10 @@ Isolated mode:
 - Per-turn narrowing for a cooperative agent: capabilities can only remove
   manifest-granted tools or narrow file paths, and unknown/malformed capability
   state fails closed.
+- Host execution surface during repository capture: Git runs only in the agent
+  container with fixed read-only configuration, never on the host worktree, and
+  the host caps and validates the response. Hostile repository metadata cannot
+  reach host paths beyond the container's explicit mounts through capture.
 
 ### Not protected
 
@@ -420,6 +465,12 @@ Isolated mode:
   manifest, path caps do not constrain shell, and the control token is readable
   by the agent. Capability state is a container tmpfs, not host storage; Docker
   may leave an empty host-side mountpoint directory behind.
+- **Repository-state tamper evidence.** The agent owns the workspace and can
+  rewrite history, hide changes (`.gitignore`, `.git/info/exclude`, index flags)
+  or make Git emit misleading output inside the jail; it can also read the
+  control token and call the capture endpoint itself. Captured `status` and
+  `diff` can contain secrets. Capture is a review convenience, not a proof of
+  what happened, and embedded/client mode do not support it.
 - **Daemon and image trust.** Docker/Podman and a caller-supplied image are
   trusted.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and

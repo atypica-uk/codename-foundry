@@ -94,6 +94,26 @@ to settle before continuing; if any branch failed, the workflow then fails — e
 failing branch has already emitted `step.failed`, and successful branches have
 emitted `step.completed`.
 
+## Repository capture
+
+A step that sets `capture` stores its repository state as the reserved
+`<step.id>.repo` artifact. The runner emits an `artifact.captured` event with
+that artifact **before** the step's `step.completed` event, so a stream consumer
+can render the state before the step is reported done. The event has no
+`parallelID` because capture is not allowed in a parallel group.
+
+- **Loops.** A capturing body step captures after each executed iteration; the
+  artifact is latest-wins and the last executed capture wins. Place the capturing
+  step last in the body. A skipped final iteration does not clear or replace the
+  artifact, so the previous iteration's state remains.
+- **Parallel.** `defineWorkflow` rejects `capture` on a parallel node or branch,
+  even when `when` would skip it. `streamWorkflow` re-validates a raw descriptor
+  at entry, so a descriptor that bypassed `defineWorkflow` is rejected before any
+  event is emitted rather than producing a partial run.
+
+See [Repo-state artifacts](workflows.md#repo-state-artifacts) for the fields and
+security notes.
+
 ## The review-panel pattern
 
 Combine a parallel group with a consolidating step to review one artifact from

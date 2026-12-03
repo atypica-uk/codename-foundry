@@ -32,6 +32,17 @@ describe("describeEvent", () => {
     expect(wf({ type: "step.skipped", workflowID: "w", stepID: "fix" })).toBe("· fix (skipped)");
   });
 
+  it("renders a captured repository artifact", () => {
+    expect(
+      wf({
+        type: "artifact.captured",
+        workflowID: "w",
+        stepID: "build",
+        artifact: { name: "build.repo", value: {} },
+      }),
+    ).toBe("✓ build captured");
+  });
+
   it("renders the loop lifecycle", () => {
     expect(wf({ type: "loop.started", workflowID: "w", loopID: "review" })).toBe("↻ review");
     expect(wf({ type: "loop.iteration", workflowID: "w", loopID: "review", iteration: 0 })).toBe("  · iteration 1");

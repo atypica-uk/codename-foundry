@@ -24,6 +24,8 @@ export function describeEvent(event: WorkflowEvent, verbose: boolean): string | 
     }
     case "step.completed":
       return `✓ ${event.stepID} → ${event.artifact.name}`;
+    case "artifact.captured":
+      return `✓ ${event.stepID} captured`;
     case "step.skipped":
       return `· ${event.stepID} (skipped)`;
     case "loop.started":

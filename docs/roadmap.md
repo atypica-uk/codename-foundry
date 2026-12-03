@@ -25,8 +25,7 @@ Nothing queued — pick the next item from `Next`.
 |----|------|-----------------|------------|------|
 | H4 | Safe defaults for isolated mode (deny, or ask only with a permission-answering path); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | H10 | S |
 | H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | — | L |
-| H9 | Repo-state artifacts: diff, commit or tree hash alongside text | #28 (lesson 5) | — | M |
-| H10 | Budgets on steps and workflows; per-run usage record | #28 (lessons 6 and 7) | H9 | M |
+| H10 | Budgets on steps and workflows; per-run usage record | #28 (lessons 6 and 7) | — | M |
 | F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 
 ## Later
@@ -46,6 +45,7 @@ Nothing queued — pick the next item from `Next`.
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
 | F9 | Agent-library defaults: reviewer tier and engineer verification instructions | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
+| H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
 
 ## Before going public
 
@@ -66,6 +66,12 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H9: Repo-state artifacts: opt-in `<step>.repo` capture of `head`, `tree`,
+  `status` and `diff`, harness-run inside the isolated container; direct
+  `RunInput.capture`/`RunResult.repo`, `artifact.captured`, reserved names,
+  loop/parallel rules, guides, threat model and a gated end-to-end test
+  (#57–#60; final test/docs PR pending). Embedded/client capture is parked as
+  H11.
 - H7b: Per-turn capabilities: a narrow-only `CapabilitySet` on runs and steps,
   an authenticated control token/socket and per-session state, guard
   enforcement, set/clear wiring, gated end-to-end coverage and docs (#55). H4
