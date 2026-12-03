@@ -59,6 +59,7 @@ function createFakeClient(options: FakeClientOptions = {}) {
     create: [] as Array<{ location: { directory: string } }>,
     modelList: [] as Array<{ location: { directory: string } }>,
     prompts: [] as string[],
+    removed: [] as string[],
     subscribed: 0,
   };
 
@@ -79,7 +80,9 @@ function createFakeClient(options: FakeClientOptions = {}) {
         model: { providerID: string; id: string };
       }) => {},
       wait: async (_input: { sessionID: string }) => {},
-      remove: async (_input: { sessionID: string }) => {},
+      remove: async (input: { sessionID: string }) => {
+        calls.removed.push(input.sessionID);
+      },
     },
     agent: {
       list: async (_input: { location: { directory: string } }) => {
@@ -843,6 +846,7 @@ describe("createFoundry capabilities (isolated)", () => {
         directory: workspace,
         signal: controller.signal,
         capabilities: { tools: ["read"] },
+        capture: "all",
       }),
     );
 
@@ -850,8 +854,10 @@ describe("createFoundry capabilities (isolated)", () => {
     expect(terminal?.type).toBe("run.completed");
     if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
     expect(terminal.result.status).toBe("aborted");
+    expect(terminal.result.repo).toBeUndefined();
     expect(control.setSignals).toEqual([controller.signal]);
     expect(control.clearSignals).toEqual([undefined]);
+    expect(control.captures).toEqual([]);
     expect(timeline).toEqual(["set", "prompt", "clear"]);
   });
 
@@ -1140,7 +1146,7 @@ describe("createFoundry repo state (isolated)", () => {
         throw new Error("capture exploded");
       },
     });
-    const { foundry } = await makeCaptureFoundry(control);
+    const { foundry, clientCalls } = await makeCaptureFoundry(control);
 
     const events = await collect(
       foundry.stream("architect", {
@@ -1157,6 +1163,7 @@ describe("createFoundry repo state (isolated)", () => {
     expect(error.retryable).toBe(false);
     expect(error.message).toBe("capture exploded");
     expect(control.captures).toHaveLength(1);
+    expect(clientCalls.removed).toEqual(["ses_1"]);
   });
 
   it("maps a capture timeout to REPO_STATE_FAILED", async () => {

@@ -1571,3 +1571,33 @@ describe("createFoundry capture rejection", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("createFoundry capture without a control channel", () => {
+  it("fails with REPO_STATE_FAILED instead of silently skipping capture", async () => {
+    const { host, calls } = fakeHost();
+    const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
+    const foundry = await makeFoundry(host, {
+      modelPolicy: {
+        tiers: { fast: model, balanced: model, powerful: model },
+        defaultTier: "balanced",
+      },
+      runtime: {
+        mode: "isolated",
+        workspace: process.cwd(),
+        proxy: { credentials: { anthropic: "test-key" } },
+      },
+    });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capture: "all" }),
+    );
+
+    expect(events.some((event) => event.type === "run.completed")).toBe(false);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("REPO_STATE_FAILED");
+    expect(error.kind).toBe("environment");
+    expect(error.retryable).toBe(false);
+    expect(error.message).toContain("control channel");
+    expect(calls).toContain("create");
+  });
+});

@@ -784,6 +784,7 @@ export async function createFoundry(
 
         if (attemptState.status === "completed" && capture !== undefined) {
           if (!controlClient) {
+            await removeSession(runtime, prepared.created ? sessionID : undefined);
             yield {
               type: "run.failed",
               error: withAttemptDetails(
@@ -813,6 +814,7 @@ export async function createFoundry(
               yield { type: "run.completed", result };
               return;
             }
+            await removeSession(runtime, prepared.created ? sessionID : undefined);
             yield {
               type: "run.failed",
               error: withAttemptDetails(repoCaptureFailure(error), attempts, tried),
