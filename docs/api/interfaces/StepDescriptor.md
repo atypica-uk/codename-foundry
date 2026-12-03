@@ -16,6 +16,14 @@ A single agent step: consumes/produces artifacts, builds a prompt, optionally sk
 
 ***
 
+### budget?
+
+> `optional` **budget**: [`Budget`](Budget.md)
+
+Limits for this step's run, composed narrow-only with the remaining workflow budget.
+
+***
+
 ### capabilities?
 
 > `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md) \| (`ctx`) => [`CapabilitySet`](CapabilitySet.md)

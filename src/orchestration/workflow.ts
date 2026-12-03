@@ -1,4 +1,5 @@
 import { FoundryError } from "../runtime/errors";
+import { validateBudget, type Budget } from "../runtime/budget";
 import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment } from "../runtime/events";
 import { validateRepoCapture, type RepoCapture } from "../runtime/repoState";
@@ -12,6 +13,8 @@ export interface WorkflowInput {
   signal?: AbortSignal;
   /** Narrow every step's capabilities; step capabilities are intersected with this baseline. */
   capabilities?: CapabilitySet;
+  /** Limits for the whole workflow; step budgets compose narrow-only with the remaining workflow budget. */
+  budget?: Budget;
 }
 
 /** Context passed to step prompts and predicates: the workflow input and latest artifacts. */
@@ -33,6 +36,8 @@ export interface StepDescriptor {
   when?: (ctx: WorkflowContext) => boolean;
   /** Narrow this step's capabilities; resolved after `when` and intersected with the workflow baseline. */
   capabilities?: CapabilitySet | ((ctx: WorkflowContext) => CapabilitySet);
+  /** Limits for this step's run, composed narrow-only with the remaining workflow budget. */
+  budget?: Budget;
   /**
    * Capture the repository state after this step and store it as the
    * `<step.id>.repo` artifact. Isolated mode only: it is rejected at run time,
@@ -57,6 +62,10 @@ export interface LoopDescriptor {
 export interface ParallelDescriptor {
   type: "parallel";
   id: string;
+  /**
+   * Branches share the workflow's remaining budget at group start, so the group
+   * can overshoot by the runs already in flight.
+   */
   steps: StepDescriptor[];
 }
 
@@ -135,6 +144,14 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         Array.isArray(step.capabilities))
     ) {
       invalid(`Step "${step.id}" capabilities must be a capability set or a function`);
+    }
+    if (step.budget !== undefined) {
+      try {
+        validateBudget(step.budget);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        invalid(`Step "${step.id}" has invalid budget: ${detail}`);
+      }
     }
     if (!step.produces || typeof step.produces.name !== "string" || step.produces.name.length === 0) {
       invalid(`Step "${step.id}" requires produces.name`);

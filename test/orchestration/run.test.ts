@@ -1,13 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { streamWorkflow, runWorkflow } from "../../src/orchestration/run";
 import { defineWorkflow } from "../../src/orchestration/workflow";
 import { defineAgent } from "../../src/descriptors/agent";
 import { FoundryError } from "../../src/runtime/errors";
 import type { Foundry } from "../../src/runtime/foundry";
-import type { FoundryEvent, RunInput } from "../../src/runtime/events";
+import type { FoundryEvent, RunInput, RunUsage } from "../../src/runtime/events";
 import type { CapabilitySet } from "../../src/runtime/capabilities";
 import type { RepoState } from "../../src/runtime/repoState";
+import { usageToJson } from "../../src/runtime/usage";
 import type { WorkflowEvent } from "../../src/orchestration/events";
 
 function completed(output: string): FoundryEvent[] {
@@ -17,6 +18,58 @@ function completed(output: string): FoundryEvent[] {
   ];
 }
 
+function completedWithUsage(output: string, usage: RunUsage): FoundryEvent[] {
+  return [
+    { type: "text.delta", text: output },
+    {
+      type: "run.completed",
+      result: { runID: "r", sessionID: "ses", output, status: "completed", usage },
+    },
+  ];
+}
+
+function abortedWithUsage(usage: RunUsage): FoundryEvent[] {
+  return [
+    {
+      type: "text.delta",
+      text: "partial",
+    },
+    {
+      type: "run.completed",
+      result: { runID: "r", sessionID: "ses", output: "partial", status: "aborted", usage },
+    },
+  ];
+}
+
+function failedWithUsage(usage: RunUsage, message = "boom"): FoundryEvent[] {
+  return [
+    { type: "run.failed", error: new FoundryError({ code: "RUN_FAILED", message }), usage },
+  ];
+}
+
+function usageWith(
+  inputTokens: number,
+  outputTokens: number,
+  extra: Partial<RunUsage> = {},
+): RunUsage {
+  const reasoningTokens = extra.reasoningTokens ?? 0;
+  const cacheReadTokens = extra.cacheReadTokens ?? 0;
+  const cacheWriteTokens = extra.cacheWriteTokens ?? 0;
+  return {
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens:
+      inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens,
+    cost: 0,
+    turns: 1,
+    reported: true,
+    ...extra,
+  };
+}
+
 function fakeFoundry(
   scripts: Record<string, FoundryEvent[] | ((call: number) => FoundryEvent[])>,
   options: { mode?: Foundry["mode"] } = {},
@@ -24,6 +77,7 @@ function fakeFoundry(
   const prompts: Record<string, string> = {};
   const capabilities: Record<string, CapabilitySet | undefined> = {};
   const captures: Record<string, Array<RunInput["capture"]>> = {};
+  const budgets: Record<string, Array<RunInput["budget"]>> = {};
   const calls: Record<string, number> = {};
   const agents = new Map(
     Object.keys(scripts).map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
@@ -40,6 +94,7 @@ function fakeFoundry(
       prompts[id] = input.prompt;
       capabilities[id] = input.capabilities;
       (captures[id] ??= []).push(input.capture);
+      (budgets[id] ??= []).push(input.budget);
       const script = scripts[id];
       const events = typeof script === "function" ? script(calls[id]!) : (script ?? []);
       return (async function* () {
@@ -48,7 +103,7 @@ function fakeFoundry(
     },
     close: async () => {},
   };
-  return { foundry, prompts, capabilities, captures };
+  return { foundry, prompts, capabilities, captures, budgets };
 }
 
 describe("streamWorkflow", () => {
@@ -1226,5 +1281,424 @@ describe("streamWorkflow repo capture", () => {
         }
       })(),
     ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+  });
+});
+
+describe("streamWorkflow budgets and usage", () => {
+  function step(id: string, agent: string, produces: string, budget?: RunInput["budget"]) {
+    return { id, agent, produces: { name: produces }, prompt: () => id, ...(budget ? { budget } : {}) };
+  }
+
+  it("composes the step budget with the remaining workflow budget", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        step("a", "agent-a", "one", { maxTokens: 200 }),
+        step("b", "agent-b", "two", { maxTokens: 40 }),
+        step("c", "agent-c", "three"),
+      ],
+    });
+    const { foundry, budgets } = fakeFoundry({
+      "agent-a": completedWithUsage("A", usageWith(10, 0)),
+      "agent-b": completedWithUsage("B", usageWith(10, 0)),
+      "agent-c": completedWithUsage("C", usageWith(10, 0)),
+    });
+
+    await runWorkflow(foundry, workflow, { prompt: "go", budget: { maxTokens: 100 } });
+
+    expect(budgets["agent-a"]).toEqual([{ maxTokens: 100 }]);
+    expect(budgets["agent-b"]).toEqual([{ maxTokens: 40 }]);
+    expect(budgets["agent-c"]).toEqual([{ maxTokens: 80 }]);
+  });
+
+  it("fails before step.started when the workflow budget is exhausted", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const { foundry, prompts } = fakeFoundry({
+      "agent-a": completedWithUsage("A", usageWith(10, 0)),
+      "agent-b": completedWithUsage("B", usageWith(10, 0)),
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxTokens: 10 },
+    })) {
+      events.push(event);
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "workflow.started",
+      "step.started",
+      "step.event",
+      "step.event",
+      "step.completed",
+      "step.failed",
+      "workflow.failed",
+    ]);
+    expect(events.some((event) => event.type === "step.started" && event.stepID === "b")).toBe(false);
+    expect(prompts["agent-b"]).toBeUndefined();
+
+    const stepFailure = events.find((event) => event.type === "step.failed");
+    if (stepFailure?.type !== "step.failed") throw new Error("expected step.failed");
+    expect(stepFailure.error.code).toBe("BUDGET_EXCEEDED");
+    expect(stepFailure.error.kind).toBe("environment");
+    expect(stepFailure.error.retryable).toBe(false);
+    expect(stepFailure.error.stepID).toBe("b");
+    expect(stepFailure.error.details).toMatchObject({ dimension: "maxTokens", limit: 10 });
+
+    const workflowFailure = events.at(-1);
+    if (workflowFailure?.type !== "workflow.failed") throw new Error("expected workflow.failed");
+    expect(workflowFailure.error.code).toBe("BUDGET_EXCEEDED");
+    expect(workflowFailure.error.details).toMatchObject({
+      usage: expect.objectContaining({ totalTokens: 10, reported: true }),
+    });
+  });
+
+  it("keeps capability INVALID_DESCRIPTOR precedence over the budget preflight", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        step("a", "agent-a", "one"),
+        {
+          ...step("b", "agent-b", "two"),
+          capabilities: () => ({ tools: ["nope"] }) as never,
+        },
+      ],
+    });
+    const { foundry, prompts } = fakeFoundry({
+      "agent-a": completedWithUsage("A", usageWith(10, 0)),
+      "agent-b": completedWithUsage("B", usageWith(10, 0)),
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxTokens: 10 },
+    })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "step.failed");
+    expect(failure?.type === "step.failed" && failure.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(failure?.type === "step.failed" && failure.error.stepID).toBe("b");
+    expect(prompts["agent-b"]).toBeUndefined();
+  });
+
+  it("rejects an invalid workflow budget before workflow.started", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one")],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": completed("A") });
+
+    const events: WorkflowEvent[] = [];
+    await expect(
+      (async () => {
+        for await (const event of streamWorkflow(foundry, workflow, {
+          prompt: "go",
+          budget: { maxTokens: 0 },
+        })) {
+          events.push(event);
+        }
+      })(),
+    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+    expect(events).toEqual([]);
+  });
+
+  it("skips a when:false step despite an exhausted budget", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        step("a", "agent-a", "one"),
+        { ...step("b", "agent-b", "two"), when: () => false },
+      ],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage("A", usageWith(10, 0)),
+      "agent-b": completedWithUsage("B", usageWith(10, 0)),
+    });
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxTokens: 10 },
+    })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(events.some((event) => event.type === "step.skipped")).toBe(true);
+    expect(events.some((event) => event.type === "step.failed")).toBe(false);
+    expect(result?.status).toBe("completed");
+    expect(result?.usage).toMatchObject({ totalTokens: 10, reported: true });
+  });
+
+  it("aggregates usage across completed steps without double counting", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const first = usageWith(2, 3, {
+      reasoningTokens: 1,
+      cacheReadTokens: 1,
+      cacheWriteTokens: 1,
+      cost: 0.1,
+      turns: 2,
+      attempts: 1,
+      model: { providerID: "p", modelID: "m1" },
+      tools: { read: { started: 1, completed: 1, failed: 0 } },
+    });
+    const second = usageWith(4, 5, {
+      cost: 0.2,
+      turns: 1,
+      attempts: 2,
+      model: { providerID: "p", modelID: "m2" },
+      tools: {
+        read: { started: 1, completed: 0, failed: 1 },
+        write: { started: 2, completed: 1, failed: 0 },
+      },
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage("A", first),
+      "agent-b": completedWithUsage("B", second),
+    });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.usage).toMatchObject({
+      inputTokens: 6,
+      outputTokens: 8,
+      reasoningTokens: 1,
+      cacheReadTokens: 1,
+      cacheWriteTokens: 1,
+      totalTokens: 17,
+      cost: expect.closeTo(0.3, 10),
+      turns: 3,
+      attempts: 3,
+      reported: true,
+      tools: {
+        read: { started: 2, completed: 1, failed: 1 },
+        write: { started: 2, completed: 1, failed: 0 },
+      },
+    });
+    expect(result.usage?.durationMs).toEqual(expect.any(Number));
+    expect(result.usage?.model).toBeUndefined();
+  });
+
+  it("records all-skipped workflows as zero unreported usage", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ ...step("a", "agent-a", "one"), when: () => false }],
+    });
+    const { foundry } = fakeFoundry({ "agent-a": completed("A") });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.usage).toMatchObject({
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      cost: 0,
+      turns: 0,
+      reported: false,
+    });
+    expect(result.usage?.durationMs).toEqual(expect.any(Number));
+    expect(result.usage?.model).toBeUndefined();
+  });
+
+  it("carries the aborted aggregate including the aborting step", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage("A", usageWith(2, 1)),
+      "agent-b": abortedWithUsage(usageWith(3, 2)),
+    });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.status).toBe("aborted");
+    expect(result.usage).toMatchObject({ totalTokens: 8, reported: true });
+    expect(result.usage?.durationMs).toEqual(expect.any(Number));
+  });
+
+  it("includes every step usage in the failed workflow error details", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const failure = usageWith(4, 1, { turns: 2 });
+    const { foundry } = fakeFoundry({
+      "agent-a": completedWithUsage("A", usageWith(2, 1)),
+      "agent-b": failedWithUsage(failure),
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const stepFailure = events.find((event) => event.type === "step.failed");
+    if (stepFailure?.type !== "step.failed") throw new Error("expected step.failed");
+    expect(stepFailure.error.details).toMatchObject({ usage: usageToJson(failure) });
+
+    const workflowFailure = events.at(-1);
+    if (workflowFailure?.type !== "workflow.failed") throw new Error("expected workflow.failed");
+    expect(workflowFailure.error.code).toBe("RUN_FAILED");
+    expect(workflowFailure.error.details).toMatchObject({
+      usage: expect.objectContaining({ totalTokens: 8, turns: 3, reported: true }),
+    });
+  });
+
+  it("applies a step budget per loop invocation", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 3,
+          until: () => false,
+          steps: [step("s", "agent-a", "one", { maxTokens: 5 })],
+        },
+      ],
+    });
+    const { foundry, budgets } = fakeFoundry({
+      "agent-a": completedWithUsage("x", usageWith(1, 0)),
+    });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(budgets["agent-a"]).toEqual([
+      { maxTokens: 5 },
+      { maxTokens: 5 },
+      { maxTokens: 5 },
+    ]);
+    expect(result.usage).toMatchObject({ totalTokens: 3, turns: 3, reported: true });
+  });
+
+  it("recomputes the remaining workflow budget each loop iteration", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 3,
+          until: () => false,
+          steps: [step("s", "agent-a", "one")],
+        },
+      ],
+    });
+    const { foundry, budgets } = fakeFoundry({
+      "agent-a": completedWithUsage("x", usageWith(1, 0)),
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxTokens: 2 },
+    })) {
+      events.push(event);
+    }
+
+    expect(budgets["agent-a"]).toEqual([{ maxTokens: 2 }, { maxTokens: 1 }]);
+    expect(events.filter((event) => event.type === "step.started")).toHaveLength(2);
+    const failure = events.find((event) => event.type === "step.failed");
+    expect(failure?.type === "step.failed" && failure.error.code).toBe("BUDGET_EXCEEDED");
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
+  it("passes the group-start remainder to every parallel branch and sums the results", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        step("seed", "seeder", "code"),
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [step("a", "ra", "fa"), step("b", "rb", "fb")],
+        },
+      ],
+    });
+    const { foundry, budgets } = fakeFoundry({
+      seeder: completedWithUsage("CODE", usageWith(10, 0)),
+      ra: completedWithUsage("A", usageWith(5, 0)),
+      rb: completedWithUsage("B", usageWith(5, 0)),
+    });
+
+    const result = await runWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxTokens: 100 },
+    });
+
+    expect(budgets["ra"]).toEqual([{ maxTokens: 90 }]);
+    expect(budgets["rb"]).toEqual([{ maxTokens: 90 }]);
+    expect(result.usage).toMatchObject({ totalTokens: 20, turns: 3, reported: true });
+  });
+
+  it("sums both parallel branch usages into a failed workflow error", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [step("a", "ra", "fa"), step("b", "rb", "fb")],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({
+      ra: completedWithUsage("A", usageWith(5, 0)),
+      rb: failedWithUsage(usageWith(4, 0)),
+    });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failure = events.at(-1);
+    if (failure?.type !== "workflow.failed") throw new Error("expected workflow.failed");
+    expect(failure.error.details).toMatchObject({
+      usage: expect.objectContaining({ totalTokens: 9, reported: true }),
+    });
+  });
+
+  it("uses workflow wall-clock for duration and the remaining duration budget", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [step("a", "agent-a", "one"), step("b", "agent-b", "two")],
+    });
+    const { foundry, budgets } = fakeFoundry({
+      "agent-a": completed("A"),
+      "agent-b": completed("B"),
+    });
+    let now = 0;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const originalStream = foundry.stream;
+    foundry.stream = (agent, input) => {
+      if (String(agent) === "agent-a") now = 2500;
+      if (String(agent) === "agent-b") now = 3000;
+      return originalStream(agent, input);
+    };
+
+    try {
+      const result = await runWorkflow(foundry, workflow, {
+        prompt: "go",
+        budget: { maxDurationMs: 10000 },
+      });
+
+      expect(budgets["agent-a"]).toEqual([{ maxDurationMs: 10000 }]);
+      expect(budgets["agent-b"]).toEqual([{ maxDurationMs: 7500 }]);
+      expect(result.usage?.durationMs).toBe(3000);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { WorkflowEvent } from "../../src/orchestration/events";
+import type { WorkflowEvent, WorkflowResult } from "../../src/orchestration/events";
 import { WorkflowError } from "../../src/orchestration/errors";
 
 const stepError = new WorkflowError({ code: "RUN_FAILED", message: "x", stepID: "s1" });
@@ -40,6 +40,17 @@ describe("WorkflowEvent", () => {
       { type: "loop.completed", workflowID: "w", loopID: "l", iterations: 1, converged: true },
     ];
     expect(events.map((e) => e.type)).toEqual(["loop.started", "loop.iteration", "step.skipped", "loop.completed"]);
+  });
+
+  it("carries an optional usage aggregate on a workflow result", () => {
+    const result: WorkflowResult = {
+      workflowID: "w",
+      status: "completed",
+      artifacts: {},
+      output: undefined,
+      usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5, cost: 0, reported: true },
+    };
+    expect(result.usage?.totalTokens).toBe(5);
   });
 
   it("covers the parallel lifecycle", () => {

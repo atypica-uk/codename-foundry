@@ -1,4 +1,4 @@
-import type { FoundryEvent } from "../runtime/events";
+import type { FoundryEvent, RunUsage } from "../runtime/events";
 import type { WorkflowError } from "./errors";
 
 export type { WorkflowInput } from "./workflow";
@@ -10,6 +10,8 @@ export interface WorkflowResult {
   artifacts: Record<string, unknown>;
   output: unknown;
   loops?: Record<string, { iterations: number; converged: boolean }>;
+  /** Aggregate usage for the workflow; always populated, optional so existing literals keep compiling. */
+  usage?: RunUsage;
 }
 
 /** The canonical stream of workflow events (steps, loops, parallel groups, terminal result). */

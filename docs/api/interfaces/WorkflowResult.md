@@ -34,6 +34,14 @@ The result of a workflow run.
 
 ***
 
+### usage?
+
+> `optional` **usage**: [`RunUsage`](RunUsage.md)
+
+Aggregate usage for the workflow; always populated, optional so existing literals keep compiling.
+
+***
+
 ### workflowID
 
 > **workflowID**: `string`

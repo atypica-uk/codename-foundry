@@ -10,8 +10,9 @@
 
 Streams a workflow's canonical events.
 
-Re-validates the descriptor at entry, so an invalid or raw descriptor throws
-`FoundryError("INVALID_DESCRIPTOR")` instead of yielding `workflow.failed`.
+Re-validates the descriptor and the workflow budget at entry, so an invalid
+or raw descriptor throws `FoundryError("INVALID_DESCRIPTOR")` before
+`workflow.started` instead of yielding `workflow.failed`.
 
 ## Parameters
 
