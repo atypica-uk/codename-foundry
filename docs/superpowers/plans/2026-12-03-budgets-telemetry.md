@@ -57,11 +57,11 @@
 - `isBudgetExhausted(budget: Budget, used: RunUsage): boolean` — `exceededDimension` is defined.
 - Extend `RunUsage` with `reasoningTokens?`, `cacheReadTokens?`, `cacheWriteTokens?`, `totalTokens?`, `turns?`, `durationMs?`, `model?: ConcreteModel`, `attempts?`, `tools?: Record<string, { started: number; completed: number; failed: number }>`, `reported?: boolean`.
 - `RunInput.budget?: Budget` (typed; validation in Task 3/4).
-- `run.failed` gains `usage: RunUsage`.
+- `run.failed` gains optional `usage?: RunUsage` (Task 3 always sets it; optional keeps existing literals compiling).
 - `FoundryErrorCode` gains `BUDGET_EXCEEDED`.
 - Export `Budget` and helpers from `src/index.ts`.
 
-- [ ] **Step 1: Write failing tests** for valid/invalid budgets (`{}`, unknown keys, `maxCost: 0`, zero/negative tokens/turns/duration), min composition, remaining clamping, and exhaustion per dimension.
+- [ ] **Step 1: Write failing tests** for valid/invalid budgets (`{}`, unknown keys, `maxCost: 0` tripping at zero use, zero/negative tokens/turns/duration), min composition, remaining clamping, and exhaustion per dimension.
 - [ ] **Step 2: Run** `mise run test -- test/runtime/budget.test.ts`; expect failures.
 - [ ] **Step 3: Implement** the module and type additions.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`; regenerate `docs/api`.
@@ -115,7 +115,7 @@
 - `budgetError(budget, used, output)` → `FoundryError` `BUDGET_EXCEEDED`, kind `environment`, `retryable: false`, `details: { dimension, limit, usage: usageToJson(used), output: output.slice(-65536) }`.
 - `withAttemptDetails` merges `error.details` with `{ attempts, models }`.
 - Attach `usage` to every terminal event: pre-attempt `run.failed` (empty usage), setup/abort `run.completed`, repo-capture abort, retry-sleep abort, model-unavailable/failure yields, success and budget failures. Set `attempts` and `durationMs` (run wall-clock) once at the terminal point.
-- `RunResult.usage` on completed/aborted; `run.failed.usage` on every failure.
+- `RunResult.usage` is optional in the type but always set on completed/aborted; `run.failed.usage` is optional in the type but always set on every failure.
 - Clear the duration timer in `finally`.
 
 - [ ] **Step 1: Write failing tests**: token/turn/cost/duration trips fail `BUDGET_EXCEEDED` with the tripping snapshot, partial output, `reported`, and no `run.completed`; a later `succeeded`/`interrupted` does not change the outcome; `withAttemptDetails` preserves details; interrupt rejection swallowed; duration trip wakes promptly; no retry (trip with no progress); cumulative across retry/fallback; caller abort wins; usage on every early-exit path; `get` mapping; missing `get` state machine; totalTokens/turns from a two-step fake.
@@ -135,13 +135,13 @@
 **Interfaces:**
 - `StepDescriptor.budget?: Budget` (static; validate in `defineWorkflow`).
 - `WorkflowInput.budget?: Budget`; validate at `streamWorkflow` entry (throw `INVALID_DESCRIPTOR` before `workflow.started`).
-- `WorkflowResult.usage: RunUsage` always present (zeros/`reported:false` when nothing ran).
+- `WorkflowResult.usage?: RunUsage`; always populated by `streamWorkflow` (zeros/`reported:false` when nothing ran), optional so existing result literals keep compiling.
 - `executeStep(..., context: { parallelID?: string; used: RunUsage; workflowStart: number })` returns `StepResult` with `usage?: RunUsage`.
 - Preflight: after `when`, after capability/agent/unknown-agent checks, before `step.started`. `remaining = remainingBudget(input.budget, used)`; if `remaining` exists and `exhaustedDimension`/`isBudgetExhausted` is true → `step.failed` `BUDGET_EXCEEDED` before `step.started`. Effective run budget = `composeBudgets(step.budget, remaining)`.
 - Collect `result.usage` / `run.failed.usage` into the returned `StepResult.usage`.
 - `streamWorkflow` maintains `workflowUsage` and adds each `stepResult.usage` exactly once (completed, failed, aborted; skipped adds nothing). For loops, recompute `remaining` each iteration. For parallel, compute the remainder once at group start, pass the same `used` to each branch, and sum the branch results after.
 - `durationMs` for the workflow aggregate = `Date.now() - workflowStart`; `model` omitted; `reported` OR.
-- `abortedResult(workflowID, artifacts, loops, usage)` carries the aggregate. A failed workflow wraps the error at `workflow.failed` with `details: { ...previous, usage: usageToJson(workflowUsage) }`. `step.failed` errors include the run usage in details when present.
+- `abortedResult(workflowID, artifacts, loops, usage)` carries the aggregate. A failed workflow wraps the error at `workflow.failed` with `details: { ...previous, usage: usageToJson(workflowUsage) }`. `step.failed` errors include the run usage in `details` via `usageToJson` when present.
 - Remove any double-counting: do not also add usage inside `executeStep`.
 
 - [ ] **Step 1: Write failing tests**: step budget composition; preflight before `step.started`; existing `INVALID_DESCRIPTOR` precedence; `when:false` skips and does not fail; completion aggregate; aborted aggregate including the aborting step; failed-error details; loop per-invocation budget; parallel remainder/group sum; skipped/no-step zeros; no double counting.
@@ -158,7 +158,7 @@
 - Modify: `test/integration/isolated.test.ts`, `test/integration/isolated-capabilities-stub-provider.mjs` if a mode is needed
 - Modify: `docs/guide/runtime.md`, `docs/guide/workflows.md`, `docs/guide/control-flow.md`, `docs/security/threat-model.md`, `SECURITY.md` if needed, `docs/roadmap.md`, `docs/isolated-executor-followups.md`
 
-- [ ] Gated: run the capabilities stub with `budget: { maxTurns: 1 }` and a second case with `maxTokens: 1`; assert `BUDGET_EXCEEDED`, the run/error usage, and normal teardown. A generous-budget run asserts `usage.reported`, `turns >= 1` and `totalTokens > 0`. Partial output is covered by the Task 3 unit test (the stub emits no text before the tool call).
+- [ ] Gated: run the capabilities stub with `budget: { maxTurns: 1 }` and a second case with `maxTokens: 1`; assert `BUDGET_EXCEEDED`, the run/error usage, and normal teardown. A generous two-step run asserts `usage.reported`, `turns >= 2` and `totalTokens >= 4` (one prompt + one completion token per stub request), which checks the accounting path rather than mere presence. Partial output is covered by the Task 3 unit test (the stub emits no text before the tool call). Note the parent-session/child-session assumption explicitly in the docs.
 - [ ] Docs: `Budget` shape/units, composition, hard stop and partial output, no retry, caller abort, unreported usage, per-run/step/loop/workflow semantics, after-`when` preflight, aborted/failed aggregates, and that budgets are guardrails not security boundaries.
 - [ ] Threat model/SECURITY: budgets bound model spend and wall-clock but are soft (in-flight step, provider under-reporting, ignored interrupt, subagent sessions in embedded/client); interrupt is the only stop and there is no per-run container teardown; no new host boundary.
 - [ ] Roadmap: H10 Done; H4 dependency updated; add `Later` rows for a strict shared parallel tracker and descendant-session accounting (resume is already F5); do not invent H12. FUP-n only for isolated-specific gaps.

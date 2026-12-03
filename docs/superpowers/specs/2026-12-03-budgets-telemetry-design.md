@@ -99,14 +99,16 @@ interface RunUsage {
 ```
 
 - `Budget` must contain at least one field; unknown keys, non-finite values and
-  out-of-range values are rejected. `maxCost` may be `0` ("no spend"); tokens,
-  turns and duration must be positive. `{}` is invalid.
+  out-of-range values are rejected. `maxCost` may be `0` ("no spend"; a zero
+  limit trips before the first request); tokens, turns and duration must be
+  positive. `{}` is invalid.
 - `RunInput.budget?: Budget`; `StepDescriptor.budget?: Budget` (static, not a
   resolver); `WorkflowInput.budget?: Budget`.
-- `RunResult.usage: RunUsage` on completed and aborted runs.
-- `run.failed` gains `usage: RunUsage`.
-- `WorkflowResult.usage: RunUsage` on every result (zeros with
-  `reported: false` when nothing ran).
+- `RunResult.usage?: RunUsage` and `run.failed.usage?: RunUsage`; the runtime
+  always populates them. They stay optional in the public types so existing
+  literals and callers keep compiling.
+- `WorkflowResult.usage?: RunUsage`; the workflow always populates it (zeros
+  with `reported: false` when nothing ran), optional for the same reason.
 - `FoundryErrorCode` gains `BUDGET_EXCEEDED` (kind `environment`,
   `retryable: false`).
 
@@ -208,6 +210,9 @@ teardown.
 - Usage is recorded for completed, aborted and failed runs. A failed run's
   usage is on `run.failed.usage`; a step failure carries it in the workflow
   aggregate and the failed workflow error details.
+- The parent session total is assumed not to include child/subagent sessions;
+  the gated two-step assertion verifies the primary session, not children.
+  Child accounting is a tracked follow-up.
 - The workflow aggregate omits `model` and sums numeric fields, turns,
   attempts and tool counts.
 
@@ -260,7 +265,9 @@ teardown.
   no double counting, loop per invocation, parallel group remainder, workflow
   duration wall-clock, failed-error details, all-skipped zeros.
 - Gated isolated: `maxTurns: 1` and `maxTokens: 1` against the stub provider;
-  `BUDGET_EXCEEDED`, non-zero usage on a generous run, normal teardown.
+  `BUDGET_EXCEEDED`, normal teardown. A generous two-step run asserts
+  `totalTokens >= 4` (the stub reports one prompt and one completion token per
+  request) and `turns >= 2`.
 - Docs, threat model, roadmap.
 
 ## 11. Phasing
