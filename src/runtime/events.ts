@@ -1,5 +1,6 @@
 import type { ConcreteModel } from "../descriptors/model";
 import type { Json } from "../types";
+import type { Budget } from "./budget";
 import type { CapabilitySet } from "./capabilities";
 import { FoundryError } from "./errors";
 import type { RepoCapture, RepoState } from "./repoState";
@@ -24,6 +25,8 @@ export interface RunInput {
    * isolated mode. `"all"` selects every field.
    */
   capture?: RepoCapture[] | "all";
+  /** Limits applied to the whole run, including retries and model fallback. */
+  budget?: Budget;
 }
 
 /** Terminal status of a run. */
@@ -33,7 +36,17 @@ export type RunStatus = "completed" | "aborted" | "failed";
 export interface RunUsage {
   inputTokens: number;
   outputTokens: number;
+  reasoningTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  totalTokens?: number;
   cost: number;
+  turns?: number;
+  durationMs?: number;
+  model?: ConcreteModel;
+  attempts?: number;
+  tools?: Record<string, { started: number; completed: number; failed: number }>;
+  reported?: boolean;
 }
 
 /** The result of a single agent run. */
@@ -67,7 +80,7 @@ export type FoundryEvent =
   | { type: "tool.completed"; tool: string; result: ToolResultLike }
   | { type: "tool.failed"; tool: string; error: FoundryError }
   | { type: "run.completed"; result: RunResult }
-  | { type: "run.failed"; error: FoundryError };
+  | { type: "run.failed"; error: FoundryError; usage?: RunUsage };
 
 export interface RawEvent {
   type: string;

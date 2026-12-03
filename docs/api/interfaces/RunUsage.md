@@ -10,9 +10,33 @@ Token/cost usage for a run.
 
 ## Properties
 
+### attempts?
+
+> `optional` **attempts**: `number`
+
+***
+
+### cacheReadTokens?
+
+> `optional` **cacheReadTokens**: `number`
+
+***
+
+### cacheWriteTokens?
+
+> `optional` **cacheWriteTokens**: `number`
+
+***
+
 ### cost
 
 > **cost**: `number`
+
+***
+
+### durationMs?
+
+> `optional` **durationMs**: `number`
 
 ***
 
@@ -22,6 +46,50 @@ Token/cost usage for a run.
 
 ***
 
+### model?
+
+> `optional` **model**: `object`
+
+#### modelID
+
+> **modelID**: `string`
+
+#### providerID
+
+> **providerID**: `string`
+
+***
+
 ### outputTokens
 
 > **outputTokens**: `number`
+
+***
+
+### reasoningTokens?
+
+> `optional` **reasoningTokens**: `number`
+
+***
+
+### reported?
+
+> `optional` **reported**: `boolean`
+
+***
+
+### tools?
+
+> `optional` **tools**: `Record`\<`string`, \{ `completed`: `number`; `failed`: `number`; `started`: `number`; \}\>
+
+***
+
+### totalTokens?
+
+> `optional` **totalTokens**: `number`
+
+***
+
+### turns?
+
+> `optional` **turns**: `number`
