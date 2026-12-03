@@ -1574,7 +1574,7 @@ describe("createFoundry capture rejection", () => {
 
 describe("createFoundry capture without a control channel", () => {
   it("fails with REPO_STATE_FAILED instead of silently skipping capture", async () => {
-    const { host, calls } = fakeHost();
+    const { host, calls, removed } = fakeHost();
     const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
     const foundry = await makeFoundry(host, {
       modelPolicy: {
@@ -1599,5 +1599,6 @@ describe("createFoundry capture without a control channel", () => {
     expect(error.retryable).toBe(false);
     expect(error.message).toContain("control channel");
     expect(calls).toContain("create");
+    expect(removed).toEqual(["ses_1"]);
   });
 });
