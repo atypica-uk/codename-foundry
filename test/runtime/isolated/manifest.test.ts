@@ -42,7 +42,7 @@ describe("PHASE1_DENIED_TOOLS", () => {
 });
 
 describe("buildManifest", () => {
-  it("builds a per-agent entry with a default allowlist and blanket denials", () => {
+  it("builds a per-agent entry that denies every tool when none are declared", () => {
     const agent = defineAgent({ id: "architect", description: "d", system: "s" });
     const manifest = buildManifest(policy, [agent]);
     const entry = manifest.agents.architect!;
@@ -52,10 +52,98 @@ describe("buildManifest", () => {
     expect(entry.description).toBe("d");
     expect(entry.mode).toBe("primary");
     expect(entry.model).toEqual({ providerID: "anthropic", modelID: "claude-sonnet-4" });
-    expect(entry.tools.allow).toEqual(["read", "write", "edit", "glob", "grep", "shell"]);
+    expect(entry.tools.allow).toEqual([]);
     expect(entry.tools.deny).toEqual(expect.arrayContaining(["patch", "cd", "question", "task"]));
-    expect(entry.permissions).toEqual([{ action: "*", resource: "*", effect: "allow" }]);
+    expect(entry.permissions).toEqual([{ action: "*", resource: "*", effect: "deny" }]);
     expect(manifest.deniedTools).toEqual(PHASE1_DENIED_TOOLS);
+  });
+
+  it("derives permission rules from the effective tool allowlist", () => {
+    const agent = defineAgent({
+      id: "engineer",
+      description: "d",
+      system: "s",
+      tools: ["read", "write", "edit", "shell"],
+    });
+    const entry = buildManifest(policy, [agent]).agents.engineer!;
+
+    expect(entry.tools.allow).toEqual(["read", "write", "edit", "shell"]);
+    expect(entry.permissions).toEqual([
+      { action: "read", resource: "*", effect: "allow" },
+      { action: "edit", resource: "*", effect: "allow" },
+      { action: "shell", resource: "*", effect: "allow" },
+    ]);
+  });
+
+  it("derives an edit allow rule for a write-only tool allowlist", () => {
+    const agent = defineAgent({
+      id: "writer",
+      description: "d",
+      system: "s",
+      tools: ["write"],
+    });
+    const entry = buildManifest(policy, [agent]).agents.writer!;
+
+    expect(entry.tools.allow).toEqual(["write"]);
+    expect(entry.permissions).toEqual([{ action: "edit", resource: "*", effect: "allow" }]);
+  });
+
+  it("deduplicates derived permission actions after normalizing write to edit", () => {
+    const agent = defineAgent({
+      id: "writer",
+      description: "d",
+      system: "s",
+      tools: ["write", "edit"],
+    });
+    const entry = buildManifest(policy, [agent]).agents.writer!;
+
+    expect(entry.tools.allow).toEqual(["write", "edit"]);
+    expect(entry.permissions).toEqual([{ action: "edit", resource: "*", effect: "allow" }]);
+  });
+
+  it("does not grant a permission for a tool the phase-1 denials reject", () => {
+    const agent = defineAgent({
+      id: "writer",
+      description: "d",
+      system: "s",
+      tools: ["read", "patch"],
+    });
+    const entry = buildManifest(policy, [agent]).agents.writer!;
+
+    expect(entry.tools.allow).toEqual(["read"]);
+    expect(entry.tools.deny).toContain("patch");
+    expect(entry.tools.allow).not.toContain("patch");
+    expect(entry.permissions).toEqual([{ action: "read", resource: "*", effect: "allow" }]);
+  });
+
+  it("treats an empty permissions list as omitted and derives from tools", () => {
+    const agent = defineAgent({
+      id: "reader",
+      description: "d",
+      system: "s",
+      tools: ["read", "glob"],
+      permissions: [],
+    });
+    const entry = buildManifest(policy, [agent]).agents.reader!;
+
+    expect(entry.tools.allow).toEqual(["read", "glob"]);
+    expect(entry.permissions).toEqual([
+      { action: "read", resource: "*", effect: "allow" },
+      { action: "glob", resource: "*", effect: "allow" },
+    ]);
+  });
+
+  it("denies all permissions for an empty permissions list without tools", () => {
+    const agent = defineAgent({
+      id: "bare",
+      description: "d",
+      system: "s",
+      permissions: [],
+    });
+    const entry = buildManifest(policy, [agent]).agents.bare!;
+
+    expect(entry.tools.allow).toEqual([]);
+    expect(entry.permissions).toEqual([{ action: "*", resource: "*", effect: "deny" }]);
   });
 
   it("filters explicit agent tool allowlists through phase-1 denials", () => {
@@ -101,7 +189,7 @@ describe("buildManifest", () => {
     expect(() => buildManifest(policy, [agent])).toThrow(/"writer".*wildcard/);
   });
 
-  it("keeps agent mode, explicit model and permissions (coercing ask to deny)", () => {
+  it("keeps agent mode and normalizes explicit permissions (write to edit, ask to deny)", () => {
     const agent = defineAgent({
       id: "sub",
       description: "d",
@@ -117,10 +205,23 @@ describe("buildManifest", () => {
 
     expect(entry.mode).toBe("subagent");
     expect(entry.model).toEqual({ providerID: "mistral", modelID: "large" });
+    expect(entry.tools.allow).toEqual([]);
     expect(entry.permissions).toEqual([
       { action: "read", resource: "*", effect: "allow" },
-      { action: "write", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "deny" },
     ]);
+  });
+
+  it("normalizes an explicit write allow rule to edit", () => {
+    const agent = defineAgent({
+      id: "writer",
+      description: "d",
+      system: "s",
+      permissions: [{ action: "write", resource: "*", effect: "allow" }],
+    });
+    const entry = buildManifest(policy, [agent]).agents.writer!;
+
+    expect(entry.permissions).toEqual([{ action: "edit", resource: "*", effect: "allow" }]);
   });
 
   it("collects configured models per provider without duplicates", () => {
