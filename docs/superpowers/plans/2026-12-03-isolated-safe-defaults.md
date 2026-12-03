@@ -68,18 +68,18 @@
 ### Task 2: Gated proof, guides, threat model, roadmap, FUP-11
 
 **Files:**
-- Modify: `test/integration/isolated.test.ts`
+- Modify: `test/integration/isolated.test.ts`, `test/integration/isolated-capabilities-stub-provider.mjs` (only if a new step is needed)
 - Modify: `docs/guide/agents.md`, `docs/guide/runtime.md`, `docs/security/threat-model.md`, `SECURITY.md` if needed, `docs/roadmap.md`, `docs/isolated-executor-followups.md`
 
 - [ ] Gated isolated, reusing the capabilities stub and its `CAPS_STEP` markers:
   - an agent declaring `tools: ["read","write","edit","shell","glob","grep"]` and no `permissions` still completes (`CAPS_STEP=baseline` writes, the read-only step is denied only by its capability set);
   - a new agent `partial` with `tools: ["read","write"]` and `permissions: [{ action: "read", resource: "*", effect: "allow" }]` runs `CAPS_STEP=baseline`; the write is denied without hanging and the run terminates cleanly;
-  - a new agent `nodefault` with no `tools` and no `permissions` gets a read/write denied (use a read-only stub action), and the run terminates;
+  - a new agent `nodefault` with no `tools` and no `permissions` gets a write denied (reuse the existing `CAPS_STEP=readonly` step, which already attempts a write), and the run terminates;
   - an agent with an explicit `{ action: "write", resource: "*", effect: "allow" }` and `tools: ["write"]` can write (proves the `write`→`edit` normalization).
   Keep the existing tests and teardown; add agents/steps as needed to the existing capabilities block.
 - [ ] Docs:
   - `docs/guide/agents.md`: update the `tools` row ("Omit to expose the host's full tool set" only in embedded/client; isolated requires `tools`), the "Omit `tools`…" paragraph, and the permissions section: mode table, `permissions: []`, `write`→`edit`, unmatched/`ask` deny in isolated, embedded allow-all/`ask` trade-off, client server policy.
-  - `docs/guide/runtime.md`: isolated posture, "not visible vs cannot execute", the default tool-set change, and the one breaking configuration.
+  - `docs/guide/runtime.md`: isolated posture, "not visible vs cannot execute", the default tool-set change, and the breaking configurations.
   - `docs/security/threat-model.md` + `SECURITY.md`: isolated default is deny-by-declaration; embedded allow-all; the guard denies unmatched `ask`.
   - `docs/isolated-executor-followups.md`: close/move **FUP-11** (empty permissions = allow-all) into a Done/Closed section with the H4 PR; do not leave it stale.
   - `docs/roadmap.md`: H4 Done with the PR number (fill after opening); check the "Safe defaults shipped (H4)" release box; note the reference agents are unchanged.
