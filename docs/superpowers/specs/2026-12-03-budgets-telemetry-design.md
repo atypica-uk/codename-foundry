@@ -100,7 +100,7 @@ interface RunUsage {
 
 - `Budget` must contain at least one field; unknown keys, non-finite values and
   out-of-range values are rejected. `maxCost` may be `0` ("no spend"; a zero
-  limit trips before the first request); tokens, turns and duration must be
+  limit trips at zero recorded use); tokens, turns and duration must be
   positive. `{}` is invalid.
 - `RunInput.budget?: Budget`; `StepDescriptor.budget?: Budget` (static, not a
   resolver); `WorkflowInput.budget?: Budget`.
@@ -141,8 +141,8 @@ authoritative at attempt boundaries when available.
 - **Tools** from raw `session.tool.input.started` / `session.tool.success` /
   `session.tool.failed`, deduplicated by tool-call id. Tool parts inside
   `session.message.content.updated` are not counted again.
-- **Duration** at the run level only, from the `stream()` start. Attempt and
-  step usage carry no `durationMs`.
+- **Duration** at the run level only, from the `stream()` start. Per-attempt
+  usage carries none; the terminal `RunResult` sets it once.
 - Observe raw events only after the runtime's session filter, so other sessions
   and subagent sessions are not counted.
 
@@ -241,8 +241,9 @@ teardown.
 - `interrupt` is the only stop. A failed run does not tear down the executor;
   an ignored interrupt keeps spending until `Foundry.close()`.
 - Embedded/client can delegate to subagent sessions via `task`/`subagent`;
-  those sessions are outside the primary session's budget. Isolated mode denies
-  those tools. The gap is documented and tracked as a follow-up.
+  those sessions are assumed outside the primary session's budget (see §7).
+  Isolated mode denies those tools. The gap is documented and tracked as a
+  follow-up.
 - Usage may contain provider/model identifiers; it is recorded in events and
   results.
 
@@ -266,8 +267,9 @@ teardown.
   duration wall-clock, failed-error details, all-skipped zeros.
 - Gated isolated: `maxTurns: 1` and `maxTokens: 1` against the stub provider;
   `BUDGET_EXCEEDED`, normal teardown. A generous two-step run asserts
-  `totalTokens >= 4` (the stub reports one prompt and one completion token per
-  request) and `turns >= 2`.
+  `totalTokens >= 4` and `turns >= 2`; the stub must report one prompt and one
+  completion token on every path (streaming chat text and tool calls),
+  including a final `usage` chunk on streamed chat responses.
 - Docs, threat model, roadmap.
 
 ## 11. Phasing
