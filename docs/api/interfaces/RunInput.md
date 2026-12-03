@@ -18,6 +18,15 @@ Narrow the agent manifest for this run; only supported in isolated mode.
 
 ***
 
+### capture?
+
+> `optional` **capture**: [`RepoCapture`](../type-aliases/RepoCapture.md)[] \| `"all"`
+
+Capture repository state after a successful run; only supported in
+isolated mode. `"all"` selects every field.
+
+***
+
 ### directory?
 
 > `optional` **directory**: `string`

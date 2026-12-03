@@ -23,6 +23,7 @@ function fakeFoundry(scripts: Record<string, FoundryEvent[]>) {
     Object.keys(scripts).map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
   );
   const foundry: Foundry = {
+    mode: "embedded",
     agents,
     run: async () => {
       throw new Error("not used");
@@ -277,6 +278,7 @@ describe("streamWorkflow failures and abort", () => {
 function scriptedFoundry(outputs: Record<string, (call: number) => string>): Foundry {
   const calls: Record<string, number> = {};
   return {
+    mode: "embedded",
     agents: new Map(Object.keys(outputs).map((id) => [id, defineAgent({ id, description: "d", system: "s" })])),
     run: async () => {
       throw new Error("unused");

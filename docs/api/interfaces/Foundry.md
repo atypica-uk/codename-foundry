@@ -14,6 +14,14 @@ The runtime handle: run/stream agents over the configured catalog and model poli
 
 > `readonly` **agents**: `ReadonlyMap`\<`string`, \{ `description`: `string`; `id`: `string`; `maxTokens`: `number`; `metadata`: `Record`\<`string`, `unknown`\>; `mode`: `"primary"` \| `"subagent"`; `model`: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}; `name`: `string`; `permissions`: `object`[]; `system`: `string`; `temperature`: `number`; `tools`: `string`[]; \}\>
 
+***
+
+### mode
+
+> `readonly` **mode**: `"isolated"` \| `"embedded"` \| `"client"`
+
+The configured runtime mode; repository capture requires `"isolated"`.
+
 ## Methods
 
 ### close()
