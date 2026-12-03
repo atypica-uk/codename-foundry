@@ -243,6 +243,7 @@ export class AttemptUsageTracker {
   private cumulative: SessionUsage | undefined;
   private cumulativeReported = false;
   private fallback: UsageValues = zeroValues();
+  private liveMax: UsageValues = zeroValues();
   private fallbackReported = false;
   private turns = 0;
   private model: ConcreteModel | undefined;
@@ -265,6 +266,7 @@ export class AttemptUsageTracker {
         this.cumulativeReported = true;
         this.cumulative = usage;
         if (this.baseline === undefined) this.baseline = usage;
+        this.liveMax = maxValues(this.liveMax, this.liveValues());
         return;
       }
       case "session.usage.recorded":
@@ -291,7 +293,7 @@ export class AttemptUsageTracker {
 
   /** Returns the usage observed so far, with every field at its monotonic maximum. */
   snapshot(): RunUsage {
-    return this.toRunUsage(maxValues(this.liveValues(), this.fallback));
+    return this.toRunUsage(maxValues(this.liveMax, this.fallback));
   }
 
   /**
@@ -306,8 +308,9 @@ export class AttemptUsageTracker {
     if (this.baseline === undefined) this.baseline = copySessionUsage(final);
 
     const delta = subtractValues(sessionToValues(final), sessionToValues(baseline));
-    const live = maxValues(this.liveValues(), this.fallback);
-    return this.toRunUsage(maxValues(live, delta));
+    const reconciled = maxValues(maxValues(this.liveMax, this.fallback), delta);
+    this.liveMax = maxValues(this.liveMax, reconciled);
+    return this.toRunUsage(reconciled);
   }
 
   private liveValues(): UsageValues {
@@ -329,6 +332,7 @@ export class AttemptUsageTracker {
       this.fallback.cacheRead += tokens.cache.read;
       this.fallback.cacheWrite += tokens.cache.write;
     }
+    this.liveMax = maxValues(this.liveMax, this.fallback);
   }
 
   private observeStepStarted(data: Record<string, unknown>): void {

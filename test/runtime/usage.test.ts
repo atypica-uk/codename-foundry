@@ -309,6 +309,18 @@ describe("AttemptUsageTracker", () => {
     expect(tracker.snapshot()).toMatchObject({ cost: 0.8, inputTokens: 20, reported: true });
   });
 
+  it("does not regress when a later cumulative value is lower", () => {
+    const tracker = createAttemptUsageTracker(sessionUsage());
+    tracker.observe(updated(0.4, tokens({ input: 100 })));
+    tracker.observe(updated(0.3, tokens({ input: 80 })));
+    expect(tracker.snapshot()).toMatchObject({
+      cost: 0.4,
+      inputTokens: 100,
+      totalTokens: 100,
+      reported: true,
+    });
+  });
+
   it("subtracts an explicit reused-session baseline", () => {
     const tracker = createAttemptUsageTracker(
       sessionUsage(2, tokens({ input: 100, output: 50, cache: { read: 10 } })),
@@ -372,6 +384,12 @@ describe("AttemptUsageTracker", () => {
     expect(tracker.snapshot()).toEqual(emptyRunUsage());
   });
 
+  it("reports a zero-valued fallback source", () => {
+    const tracker = createAttemptUsageTracker(sessionUsage());
+    tracker.observe(stepEnded(0, tokens()));
+    expect(tracker.snapshot()).toEqual({ ...emptyRunUsage(), reported: true });
+  });
+
   it("counts turns and maps the latest step model", () => {
     const tracker = createAttemptUsageTracker(sessionUsage());
     tracker.observe(stepStarted("anthropic", "claude-sonnet"));
@@ -391,6 +409,34 @@ describe("AttemptUsageTracker", () => {
     expect(tracker.reconcile(sessionUsage(0.05, tokens({ input: 5 })))).toMatchObject({
       cost: 0.4,
       inputTokens: 100,
+      reported: true,
+    });
+  });
+
+  it("lets a cumulative delta above the fallback win", () => {
+    const tracker = createAttemptUsageTracker(sessionUsage());
+    tracker.observe(stepEnded(0.1, tokens({ input: 10 })));
+    tracker.observe(updated(0.4, tokens({ input: 100 })));
+    expect(tracker.snapshot()).toMatchObject({
+      cost: 0.4,
+      inputTokens: 100,
+      totalTokens: 100,
+      reported: true,
+    });
+  });
+
+  it("keeps reconciled values in a later snapshot", () => {
+    const tracker = createAttemptUsageTracker(sessionUsage());
+    tracker.observe(updated(0.4, tokens({ input: 100 })));
+    expect(tracker.reconcile(sessionUsage(0.8, tokens({ input: 200 })))).toMatchObject({
+      cost: 0.8,
+      inputTokens: 200,
+      reported: true,
+    });
+    expect(tracker.snapshot()).toMatchObject({
+      cost: 0.8,
+      inputTokens: 200,
+      totalTokens: 200,
       reported: true,
     });
   });

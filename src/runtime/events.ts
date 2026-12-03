@@ -82,8 +82,11 @@ export type FoundryEvent =
   | { type: "run.completed"; result: RunResult }
   | { type: "run.failed"; error: FoundryError; usage?: RunUsage };
 
+/** A raw event from the OpenCode session stream, before translation to `FoundryEvent`. */
 export interface RawEvent {
+  /** The raw event type, such as `session.usage.updated` or `session.tool.success`. */
   type: string;
+  /** The raw event payload. */
   data?: Record<string, unknown>;
 }
 
