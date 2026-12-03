@@ -29,7 +29,7 @@ import { createControlClient } from "../../src/runtime/isolated/controlClient";
 import { createUnixFetch } from "../../src/runtime/isolated/fetch";
 import { buildManifest } from "../../src/runtime/isolated/manifest";
 import { createClient } from "../../src/runtime/runtime";
-import type { RawEvent } from "../../src/runtime/events";
+import type { FoundryEvent, RawEvent } from "../../src/runtime/events";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const isolatedRoot = join(repoRoot, "isolated");
@@ -1132,6 +1132,100 @@ describeIntegration("isolated container integration", () => {
       expect(readFileSync(join(subdirectory, "denied", "caps-shell.txt"), "utf8")).toBe(
         "shell-bypass",
       );
+
+      const budgetFailureEvidence = async (workflow: ReturnType<typeof defineWorkflow>) => {
+        if (!foundry) throw new Error("foundry was not created");
+        const events: WorkflowEvent[] = [];
+        for await (const event of streamWorkflow(foundry, workflow, {
+          prompt: "capabilities budget",
+          directory: workspace,
+        })) {
+          events.push(event);
+        }
+        let runFailure: Extract<FoundryEvent, { type: "run.failed" }> | undefined;
+        let stepFailure: Extract<WorkflowEvent, { type: "step.failed" }> | undefined;
+        let workflowFailure: Extract<WorkflowEvent, { type: "workflow.failed" }> | undefined;
+        let completed = false;
+        for (const event of events) {
+          if (event.type === "step.event") {
+            if (event.event.type === "run.failed") runFailure = event.event;
+            if (event.event.type === "run.completed") completed = true;
+          } else if (event.type === "step.failed") {
+            stepFailure = event;
+          } else if (event.type === "workflow.failed") {
+            workflowFailure = event;
+          }
+        }
+        return { runFailure, stepFailure, workflowFailure, completed };
+      };
+
+      const turnBudgetFlow = defineWorkflow({
+        id: "capabilities-budget-turns",
+        steps: [
+          {
+            id: "turn-budget",
+            agent: "caps",
+            produces: { name: "turnBudget" },
+            budget: { maxTurns: 2 },
+            prompt: () => "CAPS_STEP=baseline",
+          },
+        ],
+      });
+      const turnBudget = await budgetFailureEvidence(turnBudgetFlow);
+      expect(turnBudget.runFailure?.error.code).toBe("BUDGET_EXCEEDED");
+      expect(turnBudget.runFailure?.error.details).toMatchObject({
+        dimension: "maxTurns",
+        limit: 2,
+        usage: { reported: true },
+      });
+      expect(turnBudget.runFailure?.usage?.reported).toBe(true);
+      expect(turnBudget.stepFailure?.error.code).toBe("BUDGET_EXCEEDED");
+      expect(turnBudget.workflowFailure?.error.code).toBe("BUDGET_EXCEEDED");
+      expect(turnBudget.completed).toBe(false);
+
+      const tokenBudgetFlow = defineWorkflow({
+        id: "capabilities-budget-tokens",
+        steps: [
+          {
+            id: "token-budget",
+            agent: "caps",
+            produces: { name: "tokenBudget" },
+            budget: { maxTokens: 1 },
+            prompt: () => "CAPS_STEP=baseline",
+          },
+        ],
+      });
+      const tokenBudget = await budgetFailureEvidence(tokenBudgetFlow);
+      expect(tokenBudget.runFailure?.error.code).toBe("BUDGET_EXCEEDED");
+      expect(tokenBudget.runFailure?.error.details).toMatchObject({
+        dimension: "maxTokens",
+        limit: 1,
+        usage: { reported: true },
+      });
+      expect(tokenBudget.runFailure?.usage?.reported).toBe(true);
+      expect(tokenBudget.stepFailure?.error.code).toBe("BUDGET_EXCEEDED");
+      expect(tokenBudget.workflowFailure?.error.code).toBe("BUDGET_EXCEEDED");
+      expect(tokenBudget.completed).toBe(false);
+
+      const generousFlow = defineWorkflow({
+        id: "capabilities-budget-generous",
+        steps: [
+          {
+            id: "generous-budget",
+            agent: "caps",
+            produces: { name: "generousBudget" },
+            budget: { maxTokens: 100, maxTurns: 10 },
+            prompt: () => "CAPS_STEP=baseline",
+          },
+        ],
+      });
+      const generousResult = await runWorkflow(foundry, generousFlow, {
+        prompt: "capabilities generous budget",
+        directory: workspace,
+      });
+      expect(generousResult.usage?.reported).toBe(true);
+      expect(generousResult.usage?.turns ?? 0).toBeGreaterThanOrEqual(2);
+      expect(generousResult.usage?.totalTokens ?? 0).toBeGreaterThanOrEqual(4);
 
       if (isolatedInfo === undefined) throw new Error("isolated runtime was not started");
       expect(capabilityStateFiles(isolatedInfo.resolved.containerName)).toEqual([]);

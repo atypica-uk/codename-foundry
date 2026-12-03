@@ -265,11 +265,12 @@ teardown.
   error precedence, skipped `when`, aggregate on completion/abort/failure,
   no double counting, loop per invocation, parallel group remainder, workflow
   duration wall-clock, failed-error details, all-skipped zeros.
-- Gated isolated: `maxTurns: 1` and `maxTokens: 1` against the stub provider;
-  `BUDGET_EXCEEDED`, normal teardown. A generous two-step run asserts
-  `totalTokens >= 4` and `turns >= 2`; the stub must report one prompt and one
-  completion token on every path (streaming chat text and tool calls),
-  including a final `usage` chunk on streamed chat responses.
+- Gated isolated: `maxTurns: 2` (at-or-over semantics mean `1` trips on the
+  first turn, so `2` exercises the interrupted second turn) and `maxTokens: 1`
+  against the stub provider; `BUDGET_EXCEEDED`, normal teardown. A generous
+  two-step run asserts `totalTokens >= 4` and `turns >= 2`; the stub must report
+  one prompt and one completion token on every path (streaming chat text and tool
+  calls), including a final `usage` chunk on streamed chat responses.
 - Docs, threat model, roadmap.
 
 ## 11. Phasing

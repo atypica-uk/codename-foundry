@@ -23,9 +23,8 @@ Nothing queued — pick the next item from `Next`.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H4 | Safe defaults for isolated mode (deny, or ask only with a permission-answering path); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | H10 | S |
+| H4 | Safe defaults for isolated mode (deny, or ask only with a permission-answering path); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | — | S |
 | H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | — | L |
-| H10 | Budgets on steps and workflows; per-run usage record | #28 (lessons 6 and 7) | — | M |
 | F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 
 ## Later
@@ -47,6 +46,8 @@ Nothing queued — pick the next item from `Next`.
 | F9 | Agent-library defaults: reviewer tier and engineer verification instructions | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
 | H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
 | H12 | Budget duration deadline does not wake a hung host call (`prepare`, `sessions.get`, `remove`, capture) | H10 Task 3 review | — | S |
+| H13 | Strict shared budget tracker for a parallel group (currently branches share the group-start remainder and may overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
+| H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 
 ## Before going public
 
@@ -67,6 +68,12 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H10: Budgets and telemetry: opt-in `Budget` on runs, steps and workflows with
+  min composition, hard `BUDGET_EXCEEDED` stops, always-on `RunUsage` on runs and
+  `WorkflowResult.usage` aggregates, guides, threat model and a gated isolated
+  test against a usage-reporting stub (#63–#67).
+  Strict shared parallel tracking is parked as H13 and descendant accounting as
+  H14; resume remains F5.
 - H9: Repo-state artifacts: opt-in `<step>.repo` capture of `head`, `tree`,
   `status` and `diff`, harness-run inside the isolated container; direct
   `RunInput.capture`/`RunResult.repo`, `artifact.captured`, reserved names,
@@ -75,7 +82,7 @@ Nothing queued — pick the next item from `Next`.
 - H7b: Per-turn capabilities: a narrow-only `CapabilitySet` on runs and steps,
   an authenticated control token/socket and per-session state, guard
   enforcement, set/clear wiring, gated end-to-end coverage and docs (#55). H4
-  now depends on H10 only.
+  then depended on H10 only; that dependency is now cleared.
 - H7a: Isolated executor mode: credential-free container, model proxy,
   repository config suppression, confinement/denial guards, docs and threat
   model (#46–#50). Known gaps are tracked in

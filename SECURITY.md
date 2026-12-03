@@ -47,6 +47,8 @@ otherwise.
   channel and state, repository-state capture (the container module, control
   endpoint and host response validation), the model proxy, the host↔agent
   handshake, the transport relays, generated configuration, and the image build.
+- Budget validation and usage accounting (limits and the usage record) as
+  documented operational guardrails.
 - The documented defaults themselves, including implicit allow-all permissions
   in embedded mode and the loading of project-scoped OpenCode configuration,
   plugins or MCP servers from the run directory and its ancestors.
@@ -71,6 +73,10 @@ otherwise.
 - Treating a captured repository state (`RepoState`) as tamper-evident proof of
   what an agent did, or sending its `diff`/`status` to a provider you would not
   send the repository to. Capture is documented as best-effort and sensitive.
+- Relying on `Budget` as a security boundary. Budgets are operational guardrails:
+  an in-flight provider step can overshoot, a provider can under-report usage, an
+  ignored interrupt keeps running until the host stops, and subagent sessions in
+  embedded/client are outside the primary budget.
 - The correctness or safety of agent output, including code the agents write.
 
 ## Current posture
@@ -87,6 +93,11 @@ cannot answer.
 **Client.** Foundry connects to a remote OpenCode server. Local `tools` and
 `permissions` are inert; the remote server's configuration runs, and its
 isolation and credentials are the operator's responsibility.
+
+In embedded and client modes, opt-in budgets and the usage record cover the
+primary session only. A run that delegates to subagent sessions through
+`task`/`subagent` can exceed the primary budget; that accounting gap is tracked
+on the roadmap.
 
 **Isolated.** `runtime: { mode: "isolated" }` runs the agent in a container with
 no network (`--network none`), a read-only root filesystem, dropped capabilities
@@ -120,8 +131,15 @@ and the container daemon and a caller-supplied image are trusted. A hard kill ca
 orphan containers, the network and IPC directories, and the runtime does not reap
 them automatically. Per-turn capabilities are defense-in-depth, not a boundary:
 the agent can read its control token and rewrite or delete its own capability
-state, falling back to the manifest, and path caps do not constrain `shell`. There
-are no per-run budgets or usage records (roadmap H10).
+state, falling back to the manifest, and path caps do not constrain `shell`.
+
+Opt-in `Budget`s cap cost, total tokens, model steps and wall-clock per run, step
+and workflow, and every run records usage. They are operational guardrails, not a
+security boundary: a single provider step already in flight can overshoot, a
+custom or compromised provider can under-report usage, and `interrupt` is the
+only stop. A budget failure does not tear down the container set, so an ignored
+interrupt keeps spending until `Foundry.close()`. There is no per-run container
+teardown.
 
 If you need stronger isolation than that, use a disposable host or VM you
 control, keep secrets out of the mounted workspace, build the image from this

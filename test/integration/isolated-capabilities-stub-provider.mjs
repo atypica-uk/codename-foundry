@@ -33,6 +33,13 @@ function chatChunk(model, choices) {
   };
 }
 
+function chatUsageChunk(model) {
+  return {
+    ...chatChunk(model, []),
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+  };
+}
+
 function sendChatText(response, model, text, stream) {
   if (!stream) {
     sendJSON(response, 200, {
@@ -55,6 +62,7 @@ function sendChatText(response, model, text, stream) {
     ]),
   );
   writeFrame(response, chatChunk(model, [{ index: 0, delta: {}, finish_reason: "stop" }]));
+  writeFrame(response, chatUsageChunk(model));
   response.write("data: [DONE]\n\n");
   response.end();
 }
@@ -83,6 +91,7 @@ function sendChatToolCall(response, model, call) {
     ]),
   );
   writeFrame(response, chatChunk(model, [{ index: 0, delta: {}, finish_reason: "tool_calls" }]));
+  writeFrame(response, chatUsageChunk(model));
   response.write("data: [DONE]\n\n");
   response.end();
 }

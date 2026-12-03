@@ -94,6 +94,28 @@ to settle before continuing; if any branch failed, the workflow then fails — e
 failing branch has already emitted `step.failed`, and successful branches have
 emitted `step.completed`.
 
+## Budgets across control flow
+
+Budgets follow the node structure; the full shape is in
+[Workflows](workflows.md#budgets-and-usage).
+
+- A step budget applies to each **invocation**. In a loop, the workflow
+  recomputes its remaining budget before every step and iteration, so a
+  `maxTurns: 5` step can spend five turns per iteration. A loop therefore
+  multiplies a step budget; use `WorkflowInput.budget` for a total cap.
+- Before each step starts (after `when`), the effective budget is the minimum of
+  the step budget and the workflow remainder. An exhausted remainder fails the
+  step with `BUDGET_EXCEEDED` before `step.started`; a skipped `when` step does
+  not fail and produces no usage.
+- A parallel group computes the workflow remainder **once** at group start and
+  passes it to every branch. Branches cannot coordinate live spend, so the group
+  can overshoot by the runs already in flight. Results are summed after the
+  group. This is best-effort, not a strict shared tracker (roadmap H13).
+- `WorkflowResult.usage` aggregates every completed, failed and aborted step
+  once; an abort includes the aborting step. Turn, token, cost, attempts and
+  tool counts are summed, `reported` is the OR of the steps, and the aggregate
+  duration is workflow wall-clock.
+
 ## Repository capture
 
 A step that sets `capture` stores its repository state as the reserved
