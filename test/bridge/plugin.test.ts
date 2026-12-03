@@ -207,6 +207,26 @@ describe("createBridgePlugin", () => {
     ]);
   });
 
+  it("preserves an explicit ask effect instead of coercing it to deny", async () => {
+    const agents = [
+      defineAgent({
+        id: "approver",
+        description: "d",
+        system: "S",
+        tools: ["read"],
+        permissions: [{ action: "read", resource: "*", effect: "ask" }],
+      }),
+    ];
+    const plan = buildBridgePlan({ modelPolicy: policy, agents }, agents);
+    const { ctx, agents: registered } = fakeContext();
+
+    await createBridgePlugin(plan).setup(ctx);
+
+    expect((registered.approver as { permissions: unknown }).permissions).toEqual([
+      { action: "read", resource: "*", effect: "ask" },
+    ]);
+  });
+
   it("preserves explicit permissions over the default", async () => {
     const agents = [
       defineAgent({
