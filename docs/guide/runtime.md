@@ -341,8 +341,9 @@ console.log(result.repo?.dirty, result.repo?.changedFiles, result.repo?.diff);
   when requested. `"status"` is a readability alias. An unborn repository omits
   `head`/`tree` and diffs against the empty tree; a large diff sets
   `truncated: true`.
-- **Retries and abort.** Only the successful attempt is captured. An aborted run
-  skips capture and reports `status: "aborted"`; it is not a capture failure. A
+- **Retries and abort.** Only the successful attempt is captured. An abort
+  before the run completes skips capture and reports `status: "aborted"`; an
+  abort during capture maps to the abort path rather than `REPO_STATE_FAILED`. A
   timeout, transport error, invalid response or Git failure fails the run with
   `REPO_STATE_FAILED` and no `repo`.
 - **Repository root.** The repository root must be the run directory (not a

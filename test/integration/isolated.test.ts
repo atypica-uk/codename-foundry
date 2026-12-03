@@ -1299,6 +1299,11 @@ describeIntegration("isolated container integration", () => {
         capturedEvent?.type === "artifact.captured" ? capturedEvent.artifact.name : undefined,
       ).toBe("repocap.repo");
 
+      execFileSync("git", ["checkout", "--", "tracked.txt"], {
+        cwd: workspace,
+        stdio: "pipe",
+      });
+
       const direct = await foundry.run("caps", {
         prompt: "CAPS_STEP=repocap",
         directory: workspace,

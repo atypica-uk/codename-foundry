@@ -132,9 +132,10 @@ Capture is **isolated mode only**. Embedded and client mode reject it with
 `INVALID_DESCRIPTOR` at run time. The check runs before `when`, so a step that
 would be skipped still fails instead of silently accepting an unsupported mode;
 `streamWorkflow` also re-validates a raw descriptor at entry. Inside a `loop`,
-the capturing step runs after each iteration and overwrites the artifact — place
-it last, and note that a skipped final iteration leaves the previous iteration's
-artifact in place. Capture is rejected on steps inside a `parallel` node.
+place the capturing step last. Placed last, it runs after each iteration and
+overwrites the artifact — a skipped final iteration leaves the previous
+iteration's artifact in place. Capture is rejected on steps inside a `parallel`
+node.
 
 A capture failure — not a repository, a repository root other than the run
 directory, a status or untracked-list cap, or a timeout — fails the step with

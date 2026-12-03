@@ -232,7 +232,7 @@ function nextAction(step, count) {
   }
   if (step === "repocap") {
     return count === 0
-      ? { type: "tool", name: "shell", arguments: { command: "printf 'changed-by-h9\\n' >> tracked.txt" } }
+      ? { type: "tool", name: "shell", arguments: { command: "printf 'changed-by-h9\\n' >> /workspace/tracked.txt" } }
       : { type: "final" };
   }
   return { type: "final" };
