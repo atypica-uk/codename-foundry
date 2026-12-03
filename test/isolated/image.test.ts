@@ -70,6 +70,14 @@ beforeAll(() => {
     join(imageRoot, "opt/foundry/repoCapture.js"),
   );
   copyFileSync(
+    join(buildRoot, "handshake.js"),
+    join(imageRoot, "opt/foundry/handshake.js"),
+  );
+  copyFileSync(
+    join(buildRoot, "control.js"),
+    join(imageRoot, "opt/foundry/control.js"),
+  );
+  copyFileSync(
     join(isolatedRoot, "src/guard/package.json"),
     join(buildRoot, "guard/package.json"),
   );
@@ -301,15 +309,15 @@ describe("isolated image", () => {
     expect(typeof module.RepoCaptureError).toBe("function");
   });
 
-  it("fails when the image lacks the compiled repo capture module", async () => {
-    const missingRoot = mkdtempSync(join(tmpdir(), "foundry-image-missing-"));
-    try {
-      await expect(
-        import(pathToFileURL(join(missingRoot, "opt/foundry/repoCapture.js")).href),
-      ).rejects.toThrow();
-    } finally {
-      rmSync(missingRoot, { recursive: true, force: true });
-    }
+  it("resolves the control module's repo capture import", async () => {
+    const controlPath = join(imageRoot, "opt/foundry/control.js");
+    const source = readFileSync(controlPath, "utf8");
+    expect(source).toContain("./repoCapture.js");
+
+    const module = (await import(pathToFileURL(controlPath).href)) as {
+      startControlServer: unknown;
+    };
+    expect(typeof module.startControlServer).toBe("function");
   });
 
   it("adds the isolated-image mise task", () => {

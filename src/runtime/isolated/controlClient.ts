@@ -34,6 +34,11 @@ export interface ControlClientOptions {
   controlToken: string;
   timeoutMs?: number;
   handshakeTimeoutMs?: number;
+  /**
+   * The total repository capture deadline. Keep it in step with the control
+   * server's `captureTimeoutMs`; that server uses its default unless
+   * configured.
+   */
   captureTimeoutMs?: number;
 }
 
@@ -79,6 +84,26 @@ function controlFailed(
     kind: "environment",
     ...(cause === undefined ? {} : { cause }),
   });
+}
+
+const MAX_ERROR_DETAIL_CHARS = 200;
+
+function responseErrorDetail(response: ControlResponse): string {
+  try {
+    const parsed: unknown = JSON.parse(response.body);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "";
+    const error = (parsed as Record<string, unknown>).error;
+    if (typeof error !== "string") return "";
+    const text = error.trim();
+    if (text === "") return "";
+    const detail =
+      text.length > MAX_ERROR_DETAIL_CHARS
+        ? `${text.slice(0, MAX_ERROR_DETAIL_CHARS)}…`
+        : text;
+    return `: ${detail}`;
+  } catch {
+    return "";
+  }
 }
 
 function assertSessionID(sessionID: string): void {
@@ -262,7 +287,7 @@ async function request(
       if (response.status < 200 || response.status >= 300) {
         throw controlFailed(
           code,
-          `Control request ${method} ${path} failed with status ${response.status}`,
+          `Control request ${method} ${path} failed with status ${response.status}${responseErrorDetail(response)}`,
         );
       }
       return response;

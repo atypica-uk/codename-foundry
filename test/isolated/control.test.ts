@@ -496,14 +496,15 @@ describe("control server", () => {
     expect(response.status).toBe(400);
   });
 
-  it("rejects traversal and symlink escapes from the workspace root", async () => {
+  it("rejects traversal, prefix siblings and symlink escapes", async () => {
     const { socketPath, workspaceRoot } = await startServer();
     const outside = initRepo(path.join(path.dirname(workspaceRoot), "outside"));
-    const traversal = path.join(workspaceRoot, "..", "outside");
+    const traversal = `${workspaceRoot}/../outside`;
+    const sibling = initRepo(`${workspaceRoot}-evil`);
     const link = path.join(workspaceRoot, "link");
     symlinkSync(outside, link);
 
-    for (const directory of [traversal, link]) {
+    for (const directory of [traversal, sibling, link]) {
       const response = await repoStateRequest(
         socketPath,
         JSON.stringify({ directory, capture: "all" }),
@@ -511,6 +512,34 @@ describe("control server", () => {
       );
       expect(response.status).toBe(400);
     }
+  });
+
+  it("rejects a directory that is a regular file", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    const file = path.join(workspaceRoot, "file.txt");
+    writeFileSync(file, "not a directory\n");
+
+    const response = await repoStateRequest(
+      socketPath,
+      JSON.stringify({ directory: file, capture: "all" }),
+      `Bearer ${TOKEN}`,
+    );
+
+    expect(response.status).toBe(400);
+  });
+
+  it("maps an oversized repo-state body to 400", async () => {
+    const { socketPath, workspaceRoot } = await startServer();
+    const repo = initRepo(path.join(workspaceRoot, "repo"));
+    const body = JSON.stringify({
+      directory: repo,
+      capture: "all",
+      padding: "x".repeat(70 * 1024),
+    });
+
+    const response = await repoStateRequest(socketPath, body, `Bearer ${TOKEN}`);
+
+    expect(response.status).toBe(400);
   });
 
   it("rejects invalid capture selections", async () => {
@@ -592,6 +621,31 @@ describe("control server", () => {
 
     expect(response.status, response.body).toBe(200);
     expect(JSON.parse(response.body).head).toBe(git(repo, ["rev-parse", "HEAD"]).trim());
+  });
+
+  it("honours a short capture deadline", async () => {
+    const { socketPath, workspaceRoot } = await startServer({
+      requestTimeoutMs: 5_000,
+      captureTimeoutMs: 100,
+    });
+    const repo = initRepo(path.join(workspaceRoot, "repo"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const shimDirectory = path.join(path.dirname(socketPath), "timeout-shim");
+    mkdirSync(shimDirectory);
+    const shim = path.join(shimDirectory, "git");
+    writeFileSync(shim, `#!/bin/sh\nsleep 1\nexec ${realGit} "$@"\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${shimDirectory}${path.delimiter}${process.env.PATH ?? ""}`);
+    const started = Date.now();
+
+    const response = await repoStateRequest(
+      socketPath,
+      JSON.stringify({ directory: repo, capture: "all" }),
+      `Bearer ${TOKEN}`,
+    );
+
+    expect(response.status).toBe(500);
+    expect(JSON.parse(response.body).error).toMatch(/timed out/i);
+    expect(Date.now() - started).toBeLessThan(2_000);
   });
 
   it("pins the container paths and resolves the token from a file or env", () => {

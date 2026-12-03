@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -63,6 +64,11 @@ export interface ControlServerOptions {
   workspaceRoot?: string;
   handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /**
+   * The total deadline for one repository state capture. The host client's
+   * `captureTimeoutMs` must match this value; the image server uses the default
+   * unless configured.
+   */
   captureTimeoutMs?: number;
   maxBodyBytes?: number;
 }
@@ -258,6 +264,15 @@ function containedDirectory(directory: string, workspaceRoot: string): string {
   } catch {
     throw new ControlRequestError(400, "repository directory is not accessible");
   }
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(resolved);
+  } catch {
+    throw new ControlRequestError(400, "repository directory is not accessible");
+  }
+  if (!info.isDirectory()) {
+    throw new ControlRequestError(400, "repository directory is not a directory");
+  }
   try {
     root = realpathSync(workspaceRoot);
   } catch {
@@ -302,7 +317,16 @@ function createHandler(
             sendJSON(response, 405, { error: "method not allowed" });
             return;
           }
-          const body = parseRepoStateBody(await readBody(request, options.maxBodyBytes));
+          let text: string;
+          try {
+            text = await readBody(request, options.maxBodyBytes);
+          } catch (error) {
+            if (error instanceof ControlRequestError && error.status === 413) {
+              throw new ControlRequestError(400, error.message);
+            }
+            throw error;
+          }
+          const body = parseRepoStateBody(text);
           const directory = containedDirectory(body.directory, options.workspaceRoot);
           try {
             const state = await captureRepoState(directory, body.capture, {

@@ -101,6 +101,7 @@ async function startResponder(status: number, body: string): Promise<string> {
         socket.destroy();
         return;
       }
+      socket.on("error", () => {});
       let buffer = "";
       let responded = false;
       socket.on("data", (chunk: Buffer) => {
@@ -308,7 +309,28 @@ describe("createControlClient", () => {
     const error = await client
       .captureRepoState(path.join(workspaceRoot, "repo"), "all")
       .catch((value: unknown) => value);
-    expect(expectRepoFailed(error).message).toContain("status 500");
+    const message = expectRepoFailed(error).message;
+    expect(message).toContain("status 500");
+    expect(message).toContain("capture failed");
+  });
+
+  it("bounds the server error detail in the failure message", async () => {
+    const detail = "x".repeat(300);
+    const socketPath = await startResponder(500, JSON.stringify({ error: detail }));
+    const client = createControlClient({
+      controlSocketPath: socketPath,
+      controlToken: TOKEN,
+      timeoutMs: 500,
+      handshakeTimeoutMs: 500,
+    });
+
+    const error = await client
+      .captureRepoState(path.join(workspaceRoot, "repo"), "all")
+      .catch((value: unknown) => value);
+
+    const message = expectRepoFailed(error).message;
+    expect(message).toContain(`${"x".repeat(200)}…`);
+    expect(message).not.toContain("x".repeat(201));
   });
 
   it("caps a capture response at 16 MiB", async () => {
