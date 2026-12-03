@@ -10,6 +10,14 @@ Input to a workflow run.
 
 ## Properties
 
+### budget?
+
+> `optional` **budget**: [`Budget`](Budget.md)
+
+Limits for the whole workflow; step budgets compose narrow-only with the remaining workflow budget.
+
+***
+
 ### capabilities?
 
 > `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md)

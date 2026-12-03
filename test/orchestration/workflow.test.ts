@@ -75,6 +75,55 @@ describe("defineWorkflow", () => {
     expect(defineWorkflow(wf)).toBe(wf);
   });
 
+  it("accepts a valid static step budget", () => {
+    const wf = {
+      id: "w",
+      steps: [{ ...step("a", "x", "one"), budget: { maxTokens: 100, maxCost: 0 } }],
+    };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects an invalid step budget", () => {
+    expectInvalid(() =>
+      defineWorkflow({ id: "w", steps: [{ ...step("a", "x", "one"), budget: { maxTokens: 0 } }] }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({ id: "w", steps: [{ ...step("a", "x", "one"), budget: {} }] }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({ id: "w", steps: [{ ...step("a", "x", "one"), budget: { maxCost: -1 } }] }),
+    );
+  });
+
+  it("rejects an invalid step budget inside a loop or parallel group", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            id: "loop",
+            type: "loop" as const,
+            until: () => true,
+            maxIterations: 1,
+            steps: [{ ...step("body", "x", "one"), budget: { maxDurationMs: 0 } }],
+          },
+        ],
+      }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            id: "panel",
+            type: "parallel" as const,
+            steps: [{ ...step("branch", "x", "one"), budget: { maxTurns: 1.5 } }],
+          },
+        ],
+      }),
+    );
+  });
+
   it("accepts a static or function step capability", () => {
     const staticCaps = { ...step("a", "x", "one"), capabilities: { tools: ["read"], allowShell: false } };
     const functionCaps = { ...step("b", "y", "two"), capabilities: () => ({ paths: ["/workspace"] }) };

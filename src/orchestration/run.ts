@@ -2,6 +2,7 @@ import { parseArtifact } from "./artifacts";
 import { WorkflowError } from "./errors";
 import { isFoundryError, normalizeError } from "../runtime/errors";
 import type { WorkflowEvent, WorkflowInput, WorkflowResult } from "./events";
+import type { RunResult, RunUsage } from "../runtime/events";
 import {
   defineWorkflow,
   type LoopDescriptor,
@@ -12,7 +13,16 @@ import {
   type WorkflowNode,
 } from "./workflow";
 import type { Foundry } from "../runtime/foundry";
-import type { RunResult } from "../runtime/events";
+import {
+  composeBudgets,
+  exceededDimension,
+  isBudgetExhausted,
+  remainingBudget,
+  validateBudget,
+  type Budget,
+} from "../runtime/budget";
+import { addRunUsage, emptyRunUsage, usageToJson } from "../runtime/usage";
+import type { Json } from "../types";
 import {
   intersectCapabilities,
   validateCapabilities,
@@ -26,9 +36,14 @@ interface StepTag {
   parallelID?: string;
 }
 
+interface StepContext extends StepTag {
+  used: RunUsage;
+  workflowStart: number;
+}
+
 type StepResult =
-  | { outcome: "completed" | "skipped" | "aborted"; error?: undefined }
-  | { outcome: "failed"; error: WorkflowError };
+  | { outcome: "completed" | "skipped" | "aborted"; error?: undefined; usage?: RunUsage }
+  | { outcome: "failed"; error: WorkflowError; usage?: RunUsage };
 
 interface EventQueue<T> {
   push(item: T): void;
@@ -130,8 +145,73 @@ function abortedResult(
   workflowID: string,
   artifacts: Record<string, unknown>,
   loops: Record<string, { iterations: number; converged: boolean }>,
+  usage: RunUsage,
 ): WorkflowResult {
-  return { workflowID, status: "aborted", artifacts: { ...artifacts }, output: undefined, loops };
+  return { workflowID, status: "aborted", artifacts: { ...artifacts }, output: undefined, loops, usage };
+}
+
+function mergeUsageDetails(details: Json | undefined, usage: RunUsage): Json {
+  const usageJson = usageToJson(usage);
+  if (details === undefined) return { usage: usageJson };
+  if (typeof details !== "object" || details === null || Array.isArray(details)) {
+    return { details, usage: usageJson };
+  }
+  return { ...details, usage: usageJson };
+}
+
+function budgetFailure(
+  workflow: WorkflowDescriptor,
+  step: StepDescriptor,
+  budget: Budget,
+  used: RunUsage,
+): WorkflowError {
+  const dimension = exceededDimension(budget, used);
+  return new WorkflowError({
+    code: "BUDGET_EXCEEDED",
+    kind: "environment",
+    retryable: false,
+    message: `Workflow "${workflow.id}" step "${step.id}" exceeded the workflow budget`,
+    details: {
+      dimension: dimension ?? "unknown",
+      limit: dimension === undefined ? 0 : (budget[dimension] ?? 0),
+      usage: usageToJson(used),
+    },
+    stepID: step.id,
+  });
+}
+
+function withWorkflowUsage(error: WorkflowError, usage: RunUsage): WorkflowError {
+  return new WorkflowError({
+    code: error.code,
+    message: error.message,
+    details: mergeUsageDetails(error.details, usage),
+    kind: error.kind,
+    retryable: error.retryable,
+    cause: error,
+    stepID: error.stepID,
+  });
+}
+
+function aggregateUsage(usage: RunUsage, workflowStart: number): RunUsage {
+  const result: RunUsage = {
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    reasoningTokens: usage.reasoningTokens,
+    cacheReadTokens: usage.cacheReadTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+    totalTokens: usage.totalTokens,
+    cost: usage.cost,
+    turns: usage.turns,
+    attempts: usage.attempts,
+    reported: usage.reported,
+    durationMs: Date.now() - workflowStart,
+  };
+  if (usage.tools !== undefined) result.tools = usage.tools;
+  return result;
+}
+
+function addStepUsage(total: RunUsage, result: StepResult): RunUsage {
+  return result.usage === undefined ? total : addRunUsage(total, result.usage);
 }
 
 async function* executeStep(
@@ -140,9 +220,12 @@ async function* executeStep(
   step: StepDescriptor,
   input: WorkflowInput,
   artifacts: Record<string, unknown>,
-  tag: StepTag | undefined,
+  context: StepContext,
 ): AsyncGenerator<WorkflowEvent, StepResult> {
-  const tagFields: StepTag = tag ?? {};
+  const tagFields: StepTag = {};
+  if (context.loopID !== undefined) tagFields.loopID = context.loopID;
+  if (context.iteration !== undefined) tagFields.iteration = context.iteration;
+  if (context.parallelID !== undefined) tagFields.parallelID = context.parallelID;
   const readContext = { ...artifacts };
 
   if (step.capture !== undefined && foundry.mode !== "isolated") {
@@ -179,6 +262,19 @@ async function* executeStep(
     return { outcome: "failed", error };
   }
 
+  const workflowUsed = aggregateUsage(context.used, context.workflowStart);
+  const remaining = remainingBudget(input.budget, workflowUsed);
+  if (
+    input.budget !== undefined &&
+    remaining !== undefined &&
+    isBudgetExhausted(remaining, emptyRunUsage())
+  ) {
+    const error = budgetFailure(workflow, step, input.budget, workflowUsed);
+    yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
+    return { outcome: "failed", error };
+  }
+  const effectiveBudget = composeBudgets(step.budget, remaining);
+
   yield { type: "step.started", workflowID: workflow.id, stepID: step.id, agentID: step.agent, ...tagFields };
 
   const consumed: Record<string, unknown> = {};
@@ -186,28 +282,37 @@ async function* executeStep(
   const prompt = step.prompt({ input, artifacts: consumed });
 
   let result: RunResult | undefined;
+  let usage: RunUsage | undefined;
   for await (const event of foundry.stream(step.agent, {
     prompt,
     directory: input.directory,
     files: input.files,
     signal: input.signal,
     capabilities,
+    ...(effectiveBudget !== undefined ? { budget: effectiveBudget } : {}),
     ...(step.capture !== undefined ? { capture: step.capture } : {}),
   })) {
     yield { type: "step.event", workflowID: workflow.id, stepID: step.id, event, ...tagFields };
-    if (event.type === "run.completed") result = event.result;
+    if (event.type === "run.completed") {
+      result = event.result;
+      usage = event.result.usage;
+    }
     if (event.type === "run.failed") {
+      const runUsage = event.usage;
       const error = new WorkflowError({
         code: event.error.code,
         message: event.error.message,
-        details: event.error.details,
+        details:
+          runUsage === undefined
+            ? event.error.details
+            : mergeUsageDetails(event.error.details, runUsage),
         kind: event.error.kind,
         retryable: event.error.retryable,
         cause: event.error,
         stepID: step.id,
       });
       yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
-      return { outcome: "failed", error };
+      return { outcome: "failed", error, usage: runUsage };
     }
   }
 
@@ -221,16 +326,20 @@ async function* executeStep(
     return { outcome: "failed", error };
   }
 
-  if (result.status === "aborted") return { outcome: "aborted" };
+  if (result.status === "aborted") return { outcome: "aborted", usage };
 
   if (result.status === "failed") {
     const error = new WorkflowError({
       code: "RUN_FAILED",
       message: `Workflow "${workflow.id}" step "${step.id}" failed`,
+      details:
+        usage === undefined
+          ? result.error?.details
+          : mergeUsageDetails(result.error?.details, usage),
       stepID: step.id,
     });
     yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
-    return { outcome: "failed", error };
+    return { outcome: "failed", error, usage };
   }
 
   const parsed = parseArtifact(step.produces, result.output);
@@ -238,10 +347,11 @@ async function* executeStep(
     const error = new WorkflowError({
       code: "ARTIFACT_VALIDATION_FAILED",
       message: parsed.message,
+      details: usage === undefined ? undefined : mergeUsageDetails(undefined, usage),
       stepID: step.id,
     });
     yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
-    return { outcome: "failed", error };
+    return { outcome: "failed", error, usage };
   }
 
   if (step.capture !== undefined) {
@@ -249,10 +359,11 @@ async function* executeStep(
       const error = new WorkflowError({
         code: "REPO_STATE_FAILED",
         message: `Workflow "${workflow.id}" step "${step.id}" did not return captured repository state`,
+        details: usage === undefined ? undefined : mergeUsageDetails(undefined, usage),
         stepID: step.id,
       });
       yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
-      return { outcome: "failed", error };
+      return { outcome: "failed", error, usage };
     }
     const name = `${step.id}.repo`;
     artifacts[name] = result.repo;
@@ -274,7 +385,7 @@ async function* executeStep(
     artifact: { name: step.produces.name, value: parsed.value },
     ...tagFields,
   };
-  return { outcome: "completed" };
+  return { outcome: "completed", usage };
 }
 
 async function runBranch(
@@ -285,8 +396,14 @@ async function runBranch(
   artifacts: Record<string, unknown>,
   queue: EventQueue<WorkflowEvent>,
   parallelID: string,
+  used: RunUsage,
+  workflowStart: number,
 ): Promise<StepResult> {
-  const generator = executeStep(foundry, workflow, step, input, artifacts, { parallelID });
+  const generator = executeStep(foundry, workflow, step, input, artifacts, {
+    parallelID,
+    used,
+    workflowStart,
+  });
   try {
     let next = await generator.next();
     while (!next.done) {
@@ -310,8 +427,9 @@ async function runBranch(
 /**
  * Streams a workflow's canonical events.
  *
- * Re-validates the descriptor at entry, so an invalid or raw descriptor throws
- * `FoundryError("INVALID_DESCRIPTOR")` instead of yielding `workflow.failed`.
+ * Re-validates the descriptor and the workflow budget at entry, so an invalid
+ * or raw descriptor throws `FoundryError("INVALID_DESCRIPTOR")` before
+ * `workflow.started` instead of yielding `workflow.failed`.
  */
 export async function* streamWorkflow(
   foundry: Foundry,
@@ -319,9 +437,14 @@ export async function* streamWorkflow(
   input: WorkflowInput,
 ): AsyncIterable<WorkflowEvent> {
   workflow = defineWorkflow(workflow);
+  if (input.budget !== undefined) {
+    input = { ...input, budget: validateBudget(input.budget) };
+  }
   const runID = newID("wf");
+  const workflowStart = Date.now();
   const artifacts: Record<string, unknown> = {};
   const loops: Record<string, { iterations: number; converged: boolean }> = {};
+  let workflowUsage = emptyRunUsage();
 
   yield { type: "workflow.started", workflowID: workflow.id, runID };
 
@@ -332,19 +455,42 @@ export async function* streamWorkflow(
       let converged = false;
 
       for (;;) {
-        const tag: StepTag = { loopID: node.id, iteration: iterations };
         yield { type: "loop.iteration", workflowID: workflow.id, loopID: node.id, iteration: iterations };
 
         for (const step of node.steps) {
-          const stepResult = yield* executeStep(foundry, workflow, step, input, artifacts, tag);
+          const stepResult = yield* executeStep(foundry, workflow, step, input, artifacts, {
+            loopID: node.id,
+            iteration: iterations,
+            used: workflowUsage,
+            workflowStart,
+          });
           if (stepResult.outcome === "failed") {
-            yield { type: "workflow.failed", workflowID: workflow.id, error: stepResult.error };
+            workflowUsage = addStepUsage(workflowUsage, stepResult);
+            yield {
+              type: "workflow.failed",
+              workflowID: workflow.id,
+              error: withWorkflowUsage(
+                stepResult.error,
+                aggregateUsage(workflowUsage, workflowStart),
+              ),
+            };
             return;
           }
           if (stepResult.outcome === "aborted") {
-            yield { type: "workflow.completed", workflowID: workflow.id, result: abortedResult(workflow.id, artifacts, loops) };
+            workflowUsage = addStepUsage(workflowUsage, stepResult);
+            yield {
+              type: "workflow.completed",
+              workflowID: workflow.id,
+              result: abortedResult(
+                workflow.id,
+                artifacts,
+                loops,
+                aggregateUsage(workflowUsage, workflowStart),
+              ),
+            };
             return;
           }
+          workflowUsage = addStepUsage(workflowUsage, stepResult);
         }
 
         iterations += 1;
@@ -366,8 +512,9 @@ export async function* streamWorkflow(
     if (isParallel(node)) {
       yield { type: "parallel.started", workflowID: workflow.id, parallelID: node.id };
       const queue = createEventQueue<WorkflowEvent>();
+      const used = workflowUsage;
       const branches = node.steps.map((step) =>
-        runBranch(foundry, workflow, step, input, artifacts, queue, node.id),
+        runBranch(foundry, workflow, step, input, artifacts, queue, node.id, used, workflowStart),
       );
       void Promise.allSettled(branches).then(() => queue.close());
 
@@ -382,8 +529,21 @@ export async function* streamWorkflow(
           : { outcome: "failed", error: normalizeError(entry.reason, "RUN_FAILED") },
       );
 
+      for (const result of results) {
+        workflowUsage = addStepUsage(workflowUsage, result);
+      }
+
       if (input.signal?.aborted || results.some((result) => result.outcome === "aborted")) {
-        yield { type: "workflow.completed", workflowID: workflow.id, result: abortedResult(workflow.id, artifacts, loops) };
+        yield {
+          type: "workflow.completed",
+          workflowID: workflow.id,
+          result: abortedResult(
+            workflow.id,
+            artifacts,
+            loops,
+            aggregateUsage(workflowUsage, workflowStart),
+          ),
+        };
         return;
       }
 
@@ -398,21 +558,50 @@ export async function* streamWorkflow(
         failed: failures.length,
       };
       if (failures.length > 0) {
-        yield { type: "workflow.failed", workflowID: workflow.id, error: failures[0].error };
+        yield {
+          type: "workflow.failed",
+          workflowID: workflow.id,
+          error: withWorkflowUsage(
+            failures[0].error,
+            aggregateUsage(workflowUsage, workflowStart),
+          ),
+        };
         return;
       }
       continue;
     }
 
-    const stepResult = yield* executeStep(foundry, workflow, node, input, artifacts, undefined);
+    const stepResult = yield* executeStep(foundry, workflow, node, input, artifacts, {
+      used: workflowUsage,
+      workflowStart,
+    });
     if (stepResult.outcome === "failed") {
-      yield { type: "workflow.failed", workflowID: workflow.id, error: stepResult.error };
+      workflowUsage = addStepUsage(workflowUsage, stepResult);
+      yield {
+        type: "workflow.failed",
+        workflowID: workflow.id,
+        error: withWorkflowUsage(
+          stepResult.error,
+          aggregateUsage(workflowUsage, workflowStart),
+        ),
+      };
       return;
     }
     if (stepResult.outcome === "aborted") {
-      yield { type: "workflow.completed", workflowID: workflow.id, result: abortedResult(workflow.id, artifacts, loops) };
+      workflowUsage = addStepUsage(workflowUsage, stepResult);
+      yield {
+        type: "workflow.completed",
+        workflowID: workflow.id,
+        result: abortedResult(
+          workflow.id,
+          artifacts,
+          loops,
+          aggregateUsage(workflowUsage, workflowStart),
+        ),
+      };
       return;
     }
+    workflowUsage = addStepUsage(workflowUsage, stepResult);
   }
 
   yield {
@@ -424,6 +613,7 @@ export async function* streamWorkflow(
       artifacts: { ...artifacts },
       output: resolveOutput(workflow, artifacts),
       loops,
+      usage: aggregateUsage(workflowUsage, workflowStart),
     },
   };
 }
