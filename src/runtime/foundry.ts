@@ -210,6 +210,10 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
+function commandAbortError(): DOMException {
+  return new DOMException("The command was aborted", "AbortError");
+}
+
 interface RunDeadline {
   signal: AbortSignal;
   promise: Promise<void>;
@@ -389,6 +393,7 @@ export async function createFoundry(
   let hostPromise: Promise<Host> | undefined;
   let executorState: BootedExecutor | undefined;
   let executorPromise: Promise<BootedExecutor> | undefined;
+  let executorGeneration = 0;
   let controlClient: ControlClient | undefined;
   let closed = false;
 
@@ -418,6 +423,7 @@ export async function createFoundry(
   }
 
   async function resetExecutor(): Promise<void> {
+    executorGeneration += 1;
     host = undefined;
     hostPromise = undefined;
     controlClient = undefined;
@@ -427,18 +433,23 @@ export async function createFoundry(
   function ensureExecutor(): Promise<BootedExecutor> {
     if (executorState !== undefined) return Promise.resolve(executorState);
     if (executorPromise === undefined) {
-      executorPromise = (async () => {
-        if (closed) throw isolatedClosed();
-        const created = createIsolatedExecutor();
-        let started: Awaited<ReturnType<Executor["start"]>>;
+      const generation = executorGeneration;
+      const starting = (async (): Promise<BootedExecutor> => {
+        let created: Executor | undefined;
         try {
-          started = await created.start();
           if (closed) throw isolatedClosed();
+          created = createIsolatedExecutor();
+          const started = await created.start();
+          if (closed || generation !== executorGeneration) throw isolatedClosed();
+          const booted = { executor: created, started };
+          executorState = booted;
+          return booted;
         } catch (error) {
-          try {
-            await created.close();
-          } catch {}
-          executorPromise = undefined;
+          if (created !== undefined) {
+            try {
+              await created.close();
+            } catch {}
+          }
           if (error instanceof FoundryError && error.code === "RUNTIME_BOOT_FAILED") {
             throw error;
           }
@@ -449,10 +460,11 @@ export async function createFoundry(
             cause: error,
           });
         }
-        const booted = { executor: created, started };
-        executorState = booted;
-        return booted;
       })();
+      executorPromise = starting;
+      void starting.catch(() => {
+        if (executorPromise === starting) executorPromise = undefined;
+      });
     }
     return executorPromise;
   }
@@ -460,9 +472,10 @@ export async function createFoundry(
   async function startIsolatedHost(): Promise<Host> {
     if (!isolatedDeps) throw isolatedClosed();
     const { resolved } = isolatedDeps;
+    const generation = executorGeneration;
     try {
       const booted = await ensureExecutor();
-      if (closed) throw isolatedClosed();
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
       if (internals.__onIsolatedStart) {
         await internals.__onIsolatedStart({
           resolved,
@@ -470,7 +483,7 @@ export async function createFoundry(
           controlToken: booted.started.controlToken,
         });
       }
-      if (closed) throw isolatedClosed();
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
       const createFetch = internals.__unixFetch ?? createUnixFetch;
       const client = await createClient({
         baseURL: booted.started.baseURL,
@@ -482,18 +495,22 @@ export async function createFoundry(
       }).catch((error: unknown) => {
         throw normalizeError(error, "RUNTIME_BOOT_FAILED", "Failed to start OpenCode runtime");
       });
-      if (closed) throw isolatedClosed();
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
       await booted.started.waitReady(client);
-      if (closed) throw isolatedClosed();
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
       const createCapabilityClient = internals.__createControlClient ?? createControlClient;
       controlClient = createCapabilityClient({
         controlSocketPath: booted.started.controlSocketPath,
         controlToken: booted.started.controlToken,
       });
-      host = adaptClientToHost(client);
-      return host;
+      const adapted = adaptClientToHost(client);
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
+      host = adapted;
+      return adapted;
     } catch (error) {
-      await resetExecutor();
+      if (generation === executorGeneration && !closed) {
+        await resetExecutor();
+      }
       throw error;
     }
   }
@@ -502,9 +519,10 @@ export async function createFoundry(
     if (host) return host;
     if (isolatedDeps) {
       if (hostPromise === undefined) {
-        hostPromise = startIsolatedHost().catch((error: unknown) => {
-          hostPromise = undefined;
-          throw error;
+        const starting = startIsolatedHost();
+        hostPromise = starting;
+        void starting.catch(() => {
+          if (hostPromise === starting) hostPromise = undefined;
         });
       }
       return hostPromise;
@@ -1369,6 +1387,7 @@ export async function createFoundry(
     }
 
     validateCommandInput(input);
+    if (input.signal?.aborted) throw commandAbortError();
     const cwd = input.cwd === undefined || input.cwd === "" ? "." : input.cwd;
     const hostCwd = resolveCommandCwd(input.directory, cwd);
     if (isolated === undefined) {

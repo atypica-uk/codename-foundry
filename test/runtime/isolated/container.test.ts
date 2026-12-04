@@ -1538,7 +1538,7 @@ describe("isolated exec seam", () => {
 });
 
 describe("default isolated exec", () => {
-  it("times out with a fatal timed-out output and kills the child", async () => {
+  it("times out with a fatal timed-out output", async () => {
     const command = makeDockerScript("setInterval(() => {}, 1000);");
     const container = await startContainerSet(
       makeResolved({ command }),
@@ -1566,7 +1566,7 @@ describe("default isolated exec", () => {
     await container.close();
   });
 
-  it("aborts with AbortError and kills the child", async () => {
+  it("aborts with AbortError", async () => {
     const command = makeDockerScript("setInterval(() => {}, 1000);");
     const container = await startContainerSet(
       makeResolved({ command }),

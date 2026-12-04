@@ -1394,6 +1394,19 @@ describe("createFoundry command (isolated)", () => {
     await foundry.close();
   });
 
+  it("maps a run directory to the matching container directory", async () => {
+    const directory = path.join(workspace, "packages");
+    mkdirSync(directory, { recursive: true });
+    const { executor, execInputs } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const result = await foundry.runCommand({ command: "true", directory });
+
+    expect(result.cwd).toBe(".");
+    expect(execInputs[0]?.cwd).toBe("/workspace/packages");
+    await foundry.close();
+  });
+
   it("never spawns the command on the host", async () => {
     const marker = path.join(workspace, "host-marker");
     const script = `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x")`;
@@ -1455,10 +1468,15 @@ describe("createFoundry command (isolated)", () => {
     expect(created[1]!.calls.close).toBe(1);
   });
 
-  it("closes the executor when the command aborts", async () => {
+  it("closes the executor when the command aborts mid-exec", async () => {
     const controller = new AbortController();
+    let entered: () => void = () => undefined;
+    const execEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     const { executor, calls } = createFakeExecutor({
       exec: (input) => {
+        entered();
         const aborted = () => new DOMException("The command was aborted", "AbortError");
         if (input.signal?.aborted) return Promise.reject(aborted());
         return new Promise<ExecOutput>((_resolve, reject) => {
@@ -1473,10 +1491,132 @@ describe("createFoundry command (isolated)", () => {
       directory: workspace,
       signal: controller.signal,
     });
+    await execEntered;
     controller.abort();
 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls.start).toBe(1);
     expect(calls.close).toBe(1);
+  });
+
+  it("does not boot the executor for a pre-aborted command", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { executor, calls } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    await expect(
+      foundry.runCommand({
+        command: "true",
+        directory: workspace,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls.start).toBe(0);
+    expect(calls.exec).toBe(0);
+  });
+
+  it("starts one executor for concurrent command calls", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { executor, calls } = createFakeExecutor({ gate });
+    const foundry = await makeFoundry(executor);
+
+    const first = foundry.runCommand({ command: "one", directory: workspace });
+    const second = foundry.runCommand({ command: "two", directory: workspace });
+    release();
+    const [a, b] = await Promise.all([first, second]);
+
+    expect(a.exitCode).toBe(0);
+    expect(b.exitCode).toBe(0);
+    expect(calls.start).toBe(1);
+    expect(calls.exec).toBe(2);
+    await foundry.close();
+  });
+
+  it("retries after a synchronous executor construction failure", async () => {
+    let attempts = 0;
+    const factory = () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("constructor boom");
+      return createFakeExecutor().executor;
+    };
+    const foundry = await makeFoundry(factory);
+
+    await expect(
+      foundry.runCommand({ command: "true", directory: workspace }),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("constructor boom"),
+    });
+
+    const result = await foundry.runCommand({ command: "true", directory: workspace });
+
+    expect(result.exitCode).toBe(0);
+    expect(attempts).toBe(2);
+    await foundry.close();
+  });
+
+  it("rejects a boot that outlives a command teardown and starts fresh later", async () => {
+    let releaseBoot: () => void = () => undefined;
+    const bootGate = new Promise<void>((resolve) => {
+      releaseBoot = resolve;
+    });
+    let entered: () => void = () => undefined;
+    const waitReadyEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const created: Array<ReturnType<typeof createFakeExecutor>> = [];
+    const factory = () => {
+      const fake =
+        created.length === 0
+          ? createFakeExecutor({
+              exec: (input) => timedOut(input),
+              waitReady: async () => {
+                entered();
+                await bootGate;
+              },
+            })
+          : createFakeExecutor();
+      created.push(fake);
+      return fake.executor;
+    };
+    const { client } = createFakeClient();
+    serve(client);
+    const foundry = await makeFoundry(factory);
+
+    const firstRun = collect(
+      foundry.stream("architect", { prompt: "x", directory: workspace }),
+    );
+    await waitReadyEntered;
+
+    const command = await foundry.runCommand({ command: "slow", directory: workspace });
+
+    expect(command.timedOut).toBe(true);
+    expect(created).toHaveLength(1);
+    expect(created[0]!.calls.close).toBe(1);
+
+    const recovered = await foundry.runCommand({ command: "after", directory: workspace });
+
+    expect(recovered.timedOut).toBe(false);
+    expect(created).toHaveLength(2);
+
+    releaseBoot();
+    const events = await firstRun;
+
+    expect(events.at(-1)?.type).toBe("run.failed");
+    expect(terminalError(events).code).toBe("RUNTIME_BOOT_FAILED");
+
+    const result = await foundry.run("architect", { prompt: "again", directory: workspace });
+
+    expect(result.status).toBe("completed");
+    expect(created).toHaveLength(2);
+    expect(created[1]!.calls.start).toBe(1);
+    expect(created[1]!.calls.close).toBe(0);
+    await foundry.close();
+    expect(created[1]!.calls.close).toBe(1);
   });
 
   it("maps a closed executor at start to RUNTIME_BOOT_FAILED", async () => {
