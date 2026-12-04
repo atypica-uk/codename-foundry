@@ -50,6 +50,9 @@ otherwise.
 - Harness-run command execution (`Foundry.runCommand` and workflow command
   gates), including the embedded host path, the isolated `docker exec` path,
   output bounds, cwd confinement and timeout/abort teardown.
+- Verify and refute workflow nodes (`type: "verify"`): findings parsing, verdict
+  and aggregate validation, verifier-pool cancellation and usage accounting, and
+  per-run budget composition.
 - Budget validation and usage accounting (limits and the usage record) as
   documented operational guardrails.
 - The documented defaults themselves, including implicit allow-all permissions
@@ -85,6 +88,10 @@ otherwise.
   an in-flight provider step can overshoot, a provider can under-report usage, an
   ignored interrupt keeps running until the host stops, and subagent sessions in
   embedded/client are outside the primary budget.
+- Treating a verify result as proof or attestation, treating finding or `reason`
+  text as instructions, or treating a read-only verifier as a security boundary.
+  A verifier can read and quote workspace secrets, and a confirmed finding can
+  still be wrong.
 - The correctness or safety of agent output, including code the agents write.
 
 ## Current posture
@@ -166,6 +173,17 @@ custom or compromised provider can under-report usage, and `interrupt` is the
 only stop. A budget failure does not tear down the container set, so an ignored
 interrupt keeps spending until `Foundry.close()`. There is no per-run container
 teardown.
+
+**Verify and refute.** A `type: "verify"` workflow node runs one verifier per
+review finding and stores `confirmed`/`refuted` survivors. Findings are untrusted
+text from another agent, and the verdict and `reason` are untrusted too. A
+read-only verifier is a convention, not a boundary: it can read files it can
+reach (including workspace secrets) and quote them in `reason`, and confirmation
+is evidence, not proof. Each verification costs one verifier run per finding; the
+per-run budget is recomputed from the pool's spend, but concurrent in-flight runs
+can overshoot. In isolated mode, narrow the verifier's capabilities and keep
+secrets out of the workspace; a skipped review step in a loop can leave stale
+findings to verify.
 
 If you need stronger isolation than that, use a disposable host or VM you
 control, keep secrets out of the mounted workspace, build the image from this

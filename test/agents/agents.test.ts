@@ -5,9 +5,14 @@ import { loadAgents } from "../../src/index";
 const agentsDir = fileURLToPath(new URL("../../agents", import.meta.url));
 
 describe("agent library", () => {
-  it("loads the three factory agents", async () => {
+  it("loads the reference agents", async () => {
     const agents = await loadAgents(agentsDir);
-    expect(agents.map((agent) => agent.id).sort()).toEqual(["architect", "engineer", "reviewer"]);
+    expect(agents.map((agent) => agent.id).sort()).toEqual([
+      "architect",
+      "engineer",
+      "reviewer",
+      "verifier",
+    ]);
   });
 
   it("assigns least-privilege tools per role", async () => {
@@ -16,6 +21,7 @@ describe("agent library", () => {
     expect(byId.get("architect")?.tools).toEqual(["read", "grep", "glob"]);
     expect(byId.get("engineer")?.tools).toEqual(["read", "write", "edit", "shell", "grep", "glob", "patch"]);
     expect(byId.get("reviewer")?.tools).toEqual(["read", "grep", "glob"]);
+    expect(byId.get("verifier")?.tools).toEqual(["read", "grep", "glob"]);
   });
 
   it("assigns model tiers", async () => {
@@ -24,5 +30,6 @@ describe("agent library", () => {
     expect(byId.get("architect")?.model).toEqual({ tier: "powerful" });
     expect(byId.get("engineer")?.model).toEqual({ tier: "powerful" });
     expect(byId.get("reviewer")?.model).toEqual({ tier: "balanced" });
+    expect(byId.get("verifier")?.model).toEqual({ tier: "balanced" });
   });
 });

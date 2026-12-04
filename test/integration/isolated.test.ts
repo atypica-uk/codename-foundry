@@ -14,7 +14,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import type { WorkflowEvent } from "../../src/orchestration/events";
+import type { VerifyResult } from "../../src/orchestration/verify";
 import { defineAgent } from "../../src/descriptors/agent";
 import { defineModelPolicy } from "../../src/descriptors/model";
 import { defineWorkflow } from "../../src/orchestration/workflow";
@@ -1019,11 +1021,25 @@ describeIntegration("isolated container integration", () => {
         permissions: [{ action: "write", resource: "*", effect: "allow" }],
         mode: "primary",
       });
+      const reviewer = defineAgent({
+        id: "reviewer",
+        description: "Review integration agent",
+        system: "You are the review integration probe.",
+        tools: ["read", "grep", "glob"],
+        mode: "primary",
+      });
+      const verifier = defineAgent({
+        id: "verifier",
+        description: "Verify integration agent",
+        system: "You are the verify integration probe.",
+        tools: ["read", "grep", "glob"],
+        mode: "primary",
+      });
 
       foundry = await createFoundry(
         {
           modelPolicy: policy,
-          agents: [agent, partial, nodefault, writeperm],
+          agents: [agent, partial, nodefault, writeperm, reviewer, verifier],
           runtime: {
             mode: "isolated",
             workspace,
@@ -1316,6 +1332,47 @@ describeIntegration("isolated container integration", () => {
       expect(generousResult.usage?.reported).toBe(true);
       expect(generousResult.usage?.turns ?? 0).toBeGreaterThanOrEqual(2);
       expect(generousResult.usage?.totalTokens ?? 0).toBeGreaterThanOrEqual(4);
+
+      const verifyRefuteFlow = defineWorkflow({
+        id: "capabilities-verify-refute",
+        output: "verified",
+        steps: [
+          {
+            id: "review",
+            agent: "reviewer",
+            produces: {
+              name: "review",
+              schema: z.object({
+                verdict: z.enum(["clean", "changes_requested"]),
+                summary: z.string(),
+                findings: z.array(z.string()),
+              }),
+            },
+            prompt: () => "REVIEW_FINDINGS=two",
+          },
+          {
+            type: "verify",
+            id: "verify",
+            agent: "verifier",
+            findings: "review",
+            produces: { name: "verified" },
+            prompt: ({ finding }) => "VERIFY_FINDING=" + finding,
+          },
+        ],
+      });
+      const verifyRefuteResult = await runWorkflow(foundry, verifyRefuteFlow, {
+        prompt: "verify and refute review findings",
+        directory: workspace,
+      });
+      const verified = verifyRefuteResult.artifacts.verified as VerifyResult | undefined;
+      expect(verified?.mode).toBe("verify");
+      expect(verified?.confirmed).toEqual(["finding-a"]);
+      expect(verified?.refuted).toEqual(["finding-b"]);
+      expect(verified?.results).toEqual([
+        { finding: "finding-a", verdict: "confirmed", reason: "reproduced" },
+        { finding: "finding-b", verdict: "refuted", reason: "not reproducible" },
+      ]);
+      expect(verifyRefuteResult.output).toEqual(verified);
 
       if (isolatedInfo === undefined) throw new Error("isolated runtime was not started");
       expect(capabilityStateFiles(isolatedInfo.resolved.containerName)).toEqual([]);
