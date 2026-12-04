@@ -181,7 +181,7 @@ describe("runHostCommand", () => {
     const directory = tempDir();
     const pidFile = path.join(directory, "pids.json");
     const result = await runHostCommand(
-      nodeInput(directory, groupKillScript(pidFile), { timeoutMs: 500 }),
+      nodeInput(directory, groupKillScript(pidFile), { timeoutMs: 2_000 }),
     );
     expect(result.timedOut).toBe(true);
     const pids = await readPids(pidFile);
