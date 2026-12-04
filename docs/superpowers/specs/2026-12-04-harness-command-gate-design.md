@@ -132,14 +132,17 @@ mode:
   `/workspace`, and call `Executor.exec`. The container runtime runs
   `docker exec -w <container cwd> <agent container> <command> <args>`; the host
   never executes the command and the control socket is never used. **A timeout
-  is always fatal and tears down the executor/container**, so the command
-  cannot keep mutating the workspace into the next step. A closed or failed
-  executor is `RUNTIME_BOOT_FAILED`.
+  or caller abort is always fatal and tears down the executor/container**, so
+  the command cannot keep mutating the workspace into the next step or after
+  the workflow ends. A closed or failed executor is `RUNTIME_BOOT_FAILED`; a
+  subsequent run may start a fresh executor.
 - **Client:** `streamWorkflow` rejects a command workflow at entry, before
   `workflow.started`, with `INVALID_DESCRIPTOR`. `when` cannot mask it.
 
 `Executor.exec(input: { command; args; cwd; timeoutMs; signal? })` is added to
-the executor interface; `cwd` is the container path. The container set gets an
+the executor interface; `cwd` is the container path. It returns
+`ExecOutput = Omit<CommandResult, "cwd">`; `Foundry.runCommand` builds the
+`CommandResult` and sets the relative `cwd`. The container set gets an
 injectable `exec` seam plus a pure `buildExecArgs(resolved, input)` helper so
 the argument builder is testable without Docker. The default exec uses a
 dedicated `spawn`/capture path, **not** `ContainerRunner` (fixed 60 s timeout,
@@ -170,22 +173,28 @@ set, and a command followed by an agent step uses the same one. A command after
   author may still run `sh` explicitly; the mode's trust domain, not the lack
   of a shell, is the boundary.
 - `signal` aborts a running command (`AbortError`); abort ends the workflow.
+  Embedded kills the process group; isolated tears down the executor/container,
+  so the command cannot continue afterwards. A subsequent run may start a
+  fresh executor.
 
 ### Failure taxonomy
 
 | Situation | Code | `failOnError` applies? |
 |---|---|---|
-| Executor cannot start / closed | `RUNTIME_BOOT_FAILED` | no |
-| Spawn/CLI launch failure (ENOENT, daemon unavailable, Docker exit 125/126/127) | `COMMAND_FAILED` | no |
+| Executor cannot start / closed (including daemon or binary unavailable during start) | `RUNTIME_BOOT_FAILED` | no |
+| Post-start container launch failure (docker CLI ENOENT, daemon lost, exit 125/126/127) | `COMMAND_FAILED` | no (125–127 reserved in isolated) |
+| Embedded spawn failure (ENOENT) | `COMMAND_FAILED` | no |
 | Timed out (embedded kill or isolated teardown) | `COMMAND_FAILED` | no |
 | Completed non-zero exit | `COMMAND_FAILED` when `failOnError` true; result when false | yes |
 | Completed signal-killed (e.g. SIGSEGV) | same as non-zero | yes |
 | Invalid descriptor/cwd/client mode | `INVALID_DESCRIPTOR` | no |
 | `produces.schema` mismatch | `ARTIFACT_VALIDATION_FAILED` | no |
-| Caller abort | aborted workflow | no |
+| Caller abort (embedded kill or isolated teardown) | aborted workflow | no |
 
 `failed = timedOut || signal !== null || exitCode !== 0` for a completed result;
-timeouts are fatal regardless of `failOnError`. On timeout `exitCode` is `null`,
+timeouts are fatal regardless of `failOnError`. In isolated mode, exit codes
+125/126/127 are reserved for container launch/exec failures and are never
+treated as a tolerated command result. On timeout `exitCode` is `null`,
 `signal` is `null`, and `timedOut` is true (the mode's kill is not reported as a
 command signal).
 
@@ -252,10 +261,11 @@ command signal).
   realpath/symlink/nonexistent; args with spaces stay one argument; abort;
   timeout-min validation.
 - Isolated (fake exec/container): `buildExecArgs` includes cwd/container/
-  command/args; `Executor.exec` forwards; `runCommand` maps the resolved host
-  cwd and overwrites `result.cwd` with the relative value; the host never
-  spawns the command; one executor for command-then-agent; closed/failed
-  executor; timeout tears down; Docker 125/126/127 fatal.
+  command/args; `Executor.exec` forwards and returns `ExecOutput` (no cwd);
+  `runCommand` maps the resolved host cwd and sets `result.cwd` to the relative
+  value; the host never spawns the command; one executor for command-then-agent;
+  closed/failed executor; timeout and abort tear down; Docker 125/126/127
+  fatal.
 - Workflow: success artifact; non-zero `failOnError` true/false; timeout always
   fatal; spawn failure with false; schema validation-only (a subset schema
   passes and the full result is stored; a mismatch fails); abort → aborted
