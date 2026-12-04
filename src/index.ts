@@ -109,3 +109,8 @@ export { runWorkflow, streamWorkflow } from "./orchestration/run";
 export { WorkflowError } from "./orchestration/errors";
 export type { WorkflowInput, WorkflowResult, WorkflowEvent } from "./orchestration/events";
 export type { ArtifactSpec } from "./orchestration/artifacts";
+export {
+  FindingVerdict,
+  type VerifyResult,
+  type VerifyPromptContext,
+} from "./orchestration/verify";
