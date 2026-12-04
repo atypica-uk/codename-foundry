@@ -24,7 +24,7 @@ A loop node: repeats its steps until `until` returns true (bounded by `maxIterat
 
 ### steps
 
-> **steps**: [`StepDescriptor`](StepDescriptor.md)[]
+> **steps**: [`LoopStep`](../type-aliases/LoopStep.md)[]
 
 ***
 

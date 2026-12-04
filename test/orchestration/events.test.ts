@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { WorkflowEvent, WorkflowResult } from "../../src/orchestration/events";
 import { WorkflowError } from "../../src/orchestration/errors";
+import type { CommandResult } from "../../src/runtime/command";
 
 const stepError = new WorkflowError({ code: "RUN_FAILED", message: "x", stepID: "s1" });
+
+const commandResult: CommandResult = {
+  command: "check",
+  args: ["--fast"],
+  cwd: ".",
+  exitCode: 0,
+  signal: null,
+  timedOut: false,
+  stdout: "ok",
+  stderr: "",
+  truncated: { stdout: false, stderr: false },
+  durationMs: 5,
+};
 
 describe("WorkflowEvent", () => {
   it("covers the orchestration lifecycle with discriminated variants", () => {
@@ -60,5 +74,35 @@ describe("WorkflowEvent", () => {
       { type: "parallel.completed", workflowID: "w", parallelID: "panel", branches: 2, failed: 0 },
     ];
     expect(events.map((event) => event.type)).toEqual(["parallel.started", "step.started", "parallel.completed"]);
+  });
+
+  it("covers the command lifecycle with loop tags", () => {
+    const events: WorkflowEvent[] = [
+      { type: "command.started", workflowID: "w", commandID: "check", loopID: "loop", iteration: 0 },
+      {
+        type: "command.completed",
+        workflowID: "w",
+        commandID: "check",
+        artifact: { name: "check", value: commandResult },
+        failed: false,
+        loopID: "loop",
+        iteration: 0,
+      },
+      {
+        type: "command.failed",
+        workflowID: "w",
+        commandID: "check",
+        error: stepError,
+        loopID: "loop",
+        iteration: 1,
+      },
+      { type: "command.skipped", workflowID: "w", commandID: "check", loopID: "loop", iteration: 2 },
+    ];
+    expect(events.map((event) => event.type)).toEqual([
+      "command.started",
+      "command.completed",
+      "command.failed",
+      "command.skipped",
+    ]);
   });
 });

@@ -5,6 +5,7 @@ import type { WorkflowEvent, WorkflowInput, WorkflowResult } from "./events";
 import type { RunResult, RunUsage } from "../runtime/events";
 import {
   defineWorkflow,
+  type CommandDescriptor,
   type LoopDescriptor,
   type ParallelDescriptor,
   type StepDescriptor,
@@ -13,6 +14,7 @@ import {
   type WorkflowNode,
 } from "./workflow";
 import type { Foundry } from "../runtime/foundry";
+import { commandResultToJson, type CommandResult } from "../runtime/command";
 import {
   composeBudgets,
   exceededDimension,
@@ -91,8 +93,25 @@ function isParallel(node: WorkflowNode): node is ParallelDescriptor {
   return (node as ParallelDescriptor).type === "parallel";
 }
 
+function isCommand(node: WorkflowNode): node is CommandDescriptor {
+  return (node as CommandDescriptor).type === "command";
+}
+
+function hasCommandNode(workflow: WorkflowDescriptor): boolean {
+  for (const node of workflow.steps) {
+    if (isCommand(node)) return true;
+    if (isLoop(node) && node.steps.some((step) => isCommand(step))) return true;
+  }
+  return false;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
 function lastProducedName(workflow: WorkflowDescriptor): string {
   const last = workflow.steps[workflow.steps.length - 1];
+  if (isCommand(last)) return last.produces.name;
   if (isLoop(last) || isParallel(last)) return last.steps[last.steps.length - 1].produces.name;
   return last.produces.name;
 }
@@ -388,6 +407,145 @@ async function* executeStep(
   return { outcome: "completed", usage };
 }
 
+async function* executeCommand(
+  foundry: Foundry,
+  workflow: WorkflowDescriptor,
+  command: CommandDescriptor,
+  input: WorkflowInput,
+  artifacts: Record<string, unknown>,
+  context: StepTag,
+): AsyncGenerator<WorkflowEvent, StepResult> {
+  const tagFields: StepTag = {};
+  if (context.loopID !== undefined) tagFields.loopID = context.loopID;
+  if (context.iteration !== undefined) tagFields.iteration = context.iteration;
+  const readContext = { ...artifacts };
+
+  if (command.when && !command.when({ input, artifacts: readContext })) {
+    yield {
+      type: "command.skipped",
+      workflowID: workflow.id,
+      commandID: command.id,
+      ...tagFields,
+    };
+    return { outcome: "skipped" };
+  }
+
+  yield {
+    type: "command.started",
+    workflowID: workflow.id,
+    commandID: command.id,
+    ...tagFields,
+  };
+
+  let result: CommandResult;
+  try {
+    result = await foundry.runCommand({
+      command: command.command,
+      args: command.args,
+      directory: input.directory ?? process.cwd(),
+      cwd: command.cwd,
+      timeoutMs: command.timeoutMs,
+      signal: input.signal,
+    });
+  } catch (error) {
+    if (input.signal?.aborted === true || isAbortError(error)) {
+      return { outcome: "aborted" };
+    }
+    const cause = isFoundryError(error) ? error : undefined;
+    const failure = new WorkflowError({
+      code: cause?.code ?? "COMMAND_FAILED",
+      message: cause?.message ?? (error instanceof Error ? error.message : String(error)),
+      details: cause?.details,
+      kind: cause?.kind,
+      retryable: cause?.retryable,
+      cause: error,
+      stepID: command.id,
+    });
+    yield {
+      type: "command.failed",
+      workflowID: workflow.id,
+      commandID: command.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  if (input.signal?.aborted === true) return { outcome: "aborted" };
+
+  if (result.timedOut) {
+    const failure = new WorkflowError({
+      code: "COMMAND_FAILED",
+      kind: "environment",
+      retryable: false,
+      message: `Workflow "${workflow.id}" command "${command.id}" timed out`,
+      details: commandResultToJson(result),
+      stepID: command.id,
+    });
+    yield {
+      type: "command.failed",
+      workflowID: workflow.id,
+      commandID: command.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  if (command.produces.schema) {
+    const parsed = command.produces.schema.safeParse(result);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const issuePath = issue.path.join(".");
+      const location = issuePath ? `${issuePath}: ` : "";
+      const failure = new WorkflowError({
+        code: "ARTIFACT_VALIDATION_FAILED",
+        message: `Artifact "${command.produces.name}" failed schema validation: ${location}${issue.message}`,
+        stepID: command.id,
+      });
+      yield {
+        type: "command.failed",
+        workflowID: workflow.id,
+        commandID: command.id,
+        error: failure,
+        ...tagFields,
+      };
+      return { outcome: "failed", error: failure };
+    }
+  }
+
+  const failed = result.signal !== null || result.exitCode !== 0;
+  if (failed && command.failOnError !== false) {
+    const failure = new WorkflowError({
+      code: "COMMAND_FAILED",
+      kind: "environment",
+      retryable: false,
+      message: `Workflow "${workflow.id}" command "${command.id}" failed`,
+      details: commandResultToJson(result),
+      stepID: command.id,
+    });
+    yield {
+      type: "command.failed",
+      workflowID: workflow.id,
+      commandID: command.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  artifacts[command.produces.name] = result;
+  yield {
+    type: "command.completed",
+    workflowID: workflow.id,
+    commandID: command.id,
+    artifact: { name: command.produces.name, value: result },
+    failed,
+    ...tagFields,
+  };
+  return { outcome: "completed" };
+}
+
 async function runBranch(
   foundry: Foundry,
   workflow: WorkflowDescriptor,
@@ -440,6 +598,12 @@ export async function* streamWorkflow(
   if (input.budget !== undefined) {
     input = { ...input, budget: validateBudget(input.budget) };
   }
+  if (foundry.mode === "client" && hasCommandNode(workflow)) {
+    throw new WorkflowError({
+      code: "INVALID_DESCRIPTOR",
+      message: `Workflow "${workflow.id}" cannot contain command nodes in client mode`,
+    });
+  }
   const runID = newID("wf");
   const workflowStart = Date.now();
   const artifacts: Record<string, unknown> = {};
@@ -458,12 +622,20 @@ export async function* streamWorkflow(
         yield { type: "loop.iteration", workflowID: workflow.id, loopID: node.id, iteration: iterations };
 
         for (const step of node.steps) {
-          const stepResult = yield* executeStep(foundry, workflow, step, input, artifacts, {
-            loopID: node.id,
-            iteration: iterations,
-            used: workflowUsage,
-            workflowStart,
-          });
+          let stepResult: StepResult;
+          if (isCommand(step)) {
+            stepResult = yield* executeCommand(foundry, workflow, step, input, artifacts, {
+              loopID: node.id,
+              iteration: iterations,
+            });
+          } else {
+            stepResult = yield* executeStep(foundry, workflow, step, input, artifacts, {
+              loopID: node.id,
+              iteration: iterations,
+              used: workflowUsage,
+              workflowStart,
+            });
+          }
           if (stepResult.outcome === "failed") {
             workflowUsage = addStepUsage(workflowUsage, stepResult);
             yield {
@@ -571,10 +743,15 @@ export async function* streamWorkflow(
       continue;
     }
 
-    const stepResult = yield* executeStep(foundry, workflow, node, input, artifacts, {
-      used: workflowUsage,
-      workflowStart,
-    });
+    let stepResult: StepResult;
+    if (isCommand(node)) {
+      stepResult = yield* executeCommand(foundry, workflow, node, input, artifacts, {});
+    } else {
+      stepResult = yield* executeStep(foundry, workflow, node, input, artifacts, {
+        used: workflowUsage,
+        workflowStart,
+      });
+    }
     if (stepResult.outcome === "failed") {
       workflowUsage = addStepUsage(workflowUsage, stepResult);
       yield {

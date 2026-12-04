@@ -1,4 +1,5 @@
 import type { FoundryEvent, RunUsage } from "../runtime/events";
+import type { CommandResult } from "../runtime/command";
 import type { WorkflowError } from "./errors";
 
 export type { WorkflowInput } from "./workflow";
@@ -23,6 +24,10 @@ export type WorkflowEvent =
   | { type: "artifact.captured"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number }
   | { type: "step.skipped"; workflowID: string; stepID: string; loopID?: string; iteration?: number; parallelID?: string }
   | { type: "step.failed"; workflowID: string; stepID: string; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string }
+  | { type: "command.started"; workflowID: string; commandID: string; loopID?: string; iteration?: number }
+  | { type: "command.completed"; workflowID: string; commandID: string; artifact: { name: string; value: CommandResult }; failed: boolean; loopID?: string; iteration?: number }
+  | { type: "command.failed"; workflowID: string; commandID: string; error: WorkflowError; loopID?: string; iteration?: number }
+  | { type: "command.skipped"; workflowID: string; commandID: string; loopID?: string; iteration?: number }
   | { type: "loop.started"; workflowID: string; loopID: string }
   | { type: "loop.iteration"; workflowID: string; loopID: string; iteration: number }
   | { type: "loop.completed"; workflowID: string; loopID: string; iterations: number; converged: boolean }

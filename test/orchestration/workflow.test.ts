@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defineWorkflow } from "../../src/orchestration/workflow";
 import { FoundryError } from "../../src/runtime/errors";
+import { MAX_GATE_TIMEOUT_MS } from "../../src/runtime/command";
 import type { RepoCapture } from "../../src/runtime/repoState";
 
 const step = (id: string, agent: string, produces: string, consumes?: string[]) => ({
@@ -18,6 +19,14 @@ const repoStep = (
   capture: RepoCapture[] | "all",
   consumes?: string[],
 ) => ({ ...step(id, agent, produces, consumes), capture });
+
+const command = (id: string, produces: string, extra: Record<string, unknown> = {}) => ({
+  type: "command" as const,
+  id,
+  command: "check",
+  produces: { name: produces },
+  ...extra,
+});
 
 function expectInvalid(fn: () => unknown): void {
   try {
@@ -439,5 +448,191 @@ describe("defineWorkflow repo capture", () => {
       ] }],
     };
     expect(defineWorkflow(wf)).toBe(wf);
+  });
+});
+
+describe("defineWorkflow commands", () => {
+  it("accepts a command node at the top level and inside a loop", () => {
+    const top = { id: "w", steps: [command("check", "result")] };
+    expect(defineWorkflow(top)).toBe(top);
+
+    const loop = {
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop" as const,
+          until: () => true,
+          maxIterations: 1,
+          steps: [command("check", "result")],
+        },
+      ],
+    };
+    expect(defineWorkflow(loop)).toBe(loop);
+  });
+
+  it("accepts command args, cwd, timeout, failOnError and when", () => {
+    const node = command("check", "result", {
+      args: ["--check"],
+      cwd: "packages/app",
+      timeoutMs: 1000,
+      failOnError: false,
+      when: () => true,
+    });
+    const wf = { id: "w", steps: [node] };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("accepts an empty cwd as the default", () => {
+    const wf = { id: "w", steps: [command("check", "result", { cwd: "" })] };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects an empty command, non-string args and non-string arg entries", () => {
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { command: "" })] }));
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { command: 1 })] }));
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { args: "x" })] }));
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { args: [1] })] }));
+  });
+
+  it("rejects an absolute or parent-traversing cwd", () => {
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { cwd: "/tmp" })] }));
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { cwd: "C:\\tmp" })] }));
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { cwd: "../x" })] }));
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { cwd: "a/../b" })] }));
+    expectInvalid(() => defineWorkflow({ id: "w", steps: [command("check", "r", { cwd: 1 })] }));
+  });
+
+  it("rejects an out-of-bounds or non-integer timeout", () => {
+    for (const timeoutMs of [0, -1, 1.5, MAX_GATE_TIMEOUT_MS + 1]) {
+      expectInvalid(() =>
+        defineWorkflow({ id: "w", steps: [command("check", "r", { timeoutMs })] }),
+      );
+    }
+  });
+
+  it("rejects a missing artifact name, non-boolean failOnError and non-function when", () => {
+    expectInvalid(() =>
+      defineWorkflow({ id: "w", steps: [command("check", "", { produces: {} })] }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({ id: "w", steps: [command("check", "r", { failOnError: "no" })] }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({ id: "w", steps: [command("check", "r", { when: true })] }),
+    );
+  });
+
+  it("rejects agent, prompt, capabilities, budget and capture fields", () => {
+    for (const extra of [
+      { agent: "agent-a" },
+      { prompt: () => "x" },
+      { capabilities: { tools: ["read"] } },
+      { budget: { maxTokens: 1 } },
+      { capture: "all" },
+    ]) {
+      expectInvalid(() =>
+        defineWorkflow({ id: "w", steps: [command("check", "r", extra)] }),
+      );
+    }
+  });
+
+  it("rejects duplicate command ids and artifact collisions", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [command("dup", "one"), command("dup", "two")],
+      }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [step("a", "x", "dup"), command("check", "dup")],
+      }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [command("check", "dup"), step("a", "x", "dup")],
+      }),
+    );
+  });
+
+  it("rejects a command inside a parallel group", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            id: "panel",
+            type: "parallel" as const,
+            steps: [command("check", "result") as never],
+          },
+        ],
+      } as never),
+    );
+  });
+
+  it("makes a command artifact available to later steps and workflow.output", () => {
+    const wf = {
+      id: "w",
+      output: "check",
+      steps: [
+        command("check", "check"),
+        step("after", "x", "out", ["check"]),
+      ],
+    };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects a command producing a reserved repository artifact", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [command("check", "s.repo"), repoStep("s", "x", "one", "all")],
+      }),
+    );
+  });
+
+  it("rejects duplicate artifacts between a loop command and a loop step", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            id: "loop",
+            type: "loop" as const,
+            until: () => true,
+            maxIterations: 1,
+            steps: [command("check", "dup"), step("s", "x", "dup")],
+          },
+        ],
+      }),
+    );
+  });
+
+  it("still rejects nested loops and parallels", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            id: "loop",
+            type: "loop" as const,
+            until: () => true,
+            maxIterations: 1,
+            steps: [
+              {
+                id: "inner",
+                type: "loop" as const,
+                until: () => true,
+                maxIterations: 1,
+                steps: [step("s", "x", "one")],
+              },
+            ] as never,
+          },
+        ],
+      } as never),
+    );
   });
 });
