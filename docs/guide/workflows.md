@@ -20,7 +20,7 @@ interface WorkflowDescriptor {
 steps, unique node ids, non-empty `produces.name`, and that every `consumes` name
 is visible when the step runs, among others) and throws a `FoundryError` with
 code `INVALID_DESCRIPTOR` on invalid input. A `WorkflowNode` is a step, a loop,
-a parallel group, or a command gate.
+a parallel group, a command gate, or a verify node.
 
 ## Steps
 
@@ -297,6 +297,178 @@ fatal command failure is followed by `workflow.failed`.
 > and its `stdout`/`stderr` are sensitive like agent output. The cwd confines
 > where it starts, not what an explicit shell can do.
 
+## Verify and refute steps
+
+A **verify node** runs one independent, read-only verifier per review finding
+before a repair loop acts on it, then stores which findings survived:
+
+```ts
+interface VerifyDescriptor {
+  type: "verify";
+  id: string;
+  agent: string;
+  findings: string;              // the findings artifact name
+  produces: ArtifactSpec;        // the aggregate; schema is validation-only
+  prompt?: (ctx: VerifyPromptContext) => string;
+  mode?: "verify" | "refute";    // default "verify"
+  concurrency?: number;          // default 4; integer 1..16
+  capabilities?: CapabilitySet;  // intersected with the workflow baseline
+  budget?: Budget;               // per verifier run, narrow-only
+  when?: (ctx: WorkflowContext) => boolean;
+}
+
+interface VerifyPromptContext extends WorkflowContext {
+  finding: string;
+  index: number;
+  mode: "verify" | "refute";
+}
+
+interface VerifyResult {
+  mode: "verify" | "refute";
+  results: Array<{ finding: string; verdict: "confirmed" | "refuted"; reason: string }>;
+  confirmed: string[];
+  refuted: string[];
+}
+```
+
+```ts
+import { z } from "zod";
+
+const reviewSchema = z.object({
+  verdict: z.enum(["clean", "changes_requested"]),
+  summary: z.string(),
+  findings: z.array(z.string()).default(() => []),
+});
+
+const workflow = defineWorkflow({
+  id: "review-and-verify",
+  output: ["review", "verified"],
+  steps: [
+    {
+      id: "review",
+      agent: "reviewer",
+      produces: { name: "review", schema: reviewSchema },
+      prompt: () => "Review the change and list concrete findings.",
+    },
+    {
+      type: "verify",
+      id: "verify",
+      agent: "verifier",
+      findings: "review",
+      produces: { name: "verified" },
+      mode: "verify",              // or "refute"
+      concurrency: 4,
+    },
+  ],
+});
+```
+
+- **One run per finding.** The node starts an independent verifier for every
+  finding, up to `concurrency` at a time (default 4, integer 1..16). The
+  aggregate's `results`, `confirmed` and `refuted` are in **finding input
+  order**; `verify.finding.completed` events arrive in **completion order**.
+  Duplicate findings are preserved and run twice — no finding is silently
+  dropped or de-duplicated.
+- **Modes and prompts.** `mode: "verify"` (the default) asks whether a finding
+  is real; `mode: "refute"` asks the verifier to actively disprove it. The
+  default prompt includes only the finding, clearly delimited as untrusted data,
+  so the verifier is not anchored on the reviewer's framing. A custom `prompt`
+  receives the full `WorkflowContext` plus `finding`, `index` and `mode`; it may
+  deliberately include other artifacts, but that also lets the verifier anchor
+  on the review. The framework always appends the fixed JSON reply suffix
+  (`{"verdict":"confirmed"|"refuted","reason":"..."}`) exactly once, so a
+  custom prompt should not add its own reply instructions.
+- **The verdict is fixed and fail-closed.** Each verifier must return a bare or
+  fenced JSON object with `verdict` (`confirmed` or `refuted`) and a non-blank
+  `reason`. Extra keys are tolerated and stripped. A missing/unknown verdict or a
+  blank reason fails the node with `VERIFY_FAILED`; it is never treated as
+  confirmed.
+- **Findings shapes.** `findings` is a static artifact **name**. The artifact
+  must be a `string[]` or an object with a `findings: string[]` property. The
+  name is required and must be visible at that point; the array may be empty.
+  Every finding must be a non-blank string. A structured review artifact is
+  required: a step that produces a raw JSON **string** (even one containing a
+  `findings` array) is rejected, because the runner sees a string, not a parsed
+  array. Give the review step a `produces.schema` such as `reviewSchema` above.
+  A malformed or missing artifact fails `ARTIFACT_VALIDATION_FAILED` before any
+  verifier runs.
+- **Preflight and empty findings.** The order is `when` → caller abort →
+  findings parse/empty → capabilities → unknown agent → budget →
+  `verify.started`. An empty findings array is a **no-op**: it emits
+  `verify.started` with `findings: 0`, validates and stores an empty aggregate,
+  and starts no runs; it does **not** check capabilities, the agent or the
+  budget. An already-aborted caller completes as aborted without `verify.started`
+  (this wins even over empty findings).
+- **Aggregate and schema.** The node stores `produces.name` as a `VerifyResult`.
+  `produces.schema`, when present, validates the full aggregate and the parsed
+  value is discarded; a mismatch is `ARTIFACT_VALIDATION_FAILED`.
+  `produces.name` must differ from the `findings` name.
+- **Fail closed.** The first verifier failure, invalid verdict or unexpected
+  abort fails the node and stores **no aggregate**; completed verifier usage is
+  still added to the workflow. A caller `signal` abort instead completes the
+  workflow as aborted, with no `verify.failed`. A verifier run's own error code
+  and kind are preserved (`BUDGET_EXCEEDED`, `MODEL_UNAVAILABLE`,
+  `RUNTIME_BOOT_FAILED`, and so on); `VERIFY_FAILED` is reserved for an
+  unparseable verdict and an unexpected abort, and is a new non-retryable
+  environment code. Invalid findings are `ARTIFACT_VALIDATION_FAILED`, an
+  unavailable findings name is `INVALID_DESCRIPTOR` at definition time, an
+  unknown agent is `UNKNOWN_AGENT`, and an exhausted workflow remainder is
+  `BUDGET_EXCEEDED` before `verify.started`.
+- **Capabilities and budget.** The node's `capabilities` are intersected with
+  the workflow baseline, like a step. `budget` limits **each verifier run** and
+  is composed narrow-only with the workflow remainder. The per-run budget is
+  recomputed from the pool's captured spend, so a sequential pool cannot
+  multiply the node-start remainder by the finding count; concurrent in-flight
+  runs can still overshoot by the in-flight set (roadmap H13). Verification
+  costs one verifier run per finding.
+- **Loops, not parallel.** A verify node is allowed at the top level and inside
+  a `loop`; it is rejected inside a `parallel` group with `INVALID_DESCRIPTOR`
+  (even a raw descriptor), because findings fan-out is already internal.
+- **Stale loop findings.** In a loop, the aggregate reflects the findings
+  artifact it read. If the review step is skipped on the final iteration, the
+  previous iteration's findings remain and can be verified again. Keep the
+  review step's `when` aligned with the verify node's, or accept that the
+  aggregate can describe stale findings.
+
+### Using the survivors in a repair loop
+
+Gate the repair step on the typed aggregate rather than the review's raw
+findings:
+
+```ts
+import type { VerifyResult } from "@foundry/core";
+
+{
+  id: "fix",
+  agent: "engineer",
+  consumes: ["code", "verified"],
+  produces: { name: "code" },
+  when: ({ artifacts }) =>
+    ((artifacts.verified as VerifyResult | undefined)?.confirmed.length ?? 0) > 0,
+  prompt: ({ artifacts }) => {
+    const verified = artifacts.verified as VerifyResult | undefined;
+    const confirmed = verified?.confirmed ?? [];
+    return `Address only these verified findings:\n${confirmed.join("\n")}`;
+  },
+}
+```
+
+A repair loop can then repeat review → verify → fix. When `confirmed` is empty,
+the fix step is skipped and the loop can converge on the review's clean verdict.
+
+A verify node emits `verify.started`, then `verify.finding.completed` as each
+verifier finishes, then exactly one of `verify.completed` (with the aggregate
+artifact), `verify.failed` (with a `WorkflowError` whose `stepID` is the verify
+id) or `verify.skipped`. Loop tags (`loopID`/`iteration`) are included inside a
+loop. A caller abort emits no terminal verify event.
+
+> **Security:** findings are untrusted text from another agent, and `confirmed`
+> and `reason` are untrusted too — they are fed into a repair prompt. Treat them
+> as data, not instructions. A read-only verifier is a convention, not an
+> enforced boundary: a verifier can read files (including secrets) and quote them
+> in `reason`, and confirmation is evidence, not proof. See the
+> [threat model](../security/threat-model.md#t17-verify-and-refute-steps).
+
 ## Budgets and usage
 
 A workflow can bound what its steps spend. `StepDescriptor.budget` limits one
@@ -405,9 +577,10 @@ for await (const event of foundry.stream("assistant", { prompt: "…" })) {
 To watch step boundaries, switch on the workflow event variants
 (`workflow.started`, `step.started`, `step.completed`, `step.skipped`,
 `artifact.captured`, `command.started`, `command.completed`, `command.failed`,
-`command.skipped`, `loop.*`, `parallel.*`, `workflow.completed`,
-`workflow.failed`). An `artifact.captured` event for a repo artifact is emitted
-before that step's `step.completed`.
+`command.skipped`, `verify.started`, `verify.finding.completed`,
+`verify.completed`, `verify.failed`, `verify.skipped`, `loop.*`, `parallel.*`,
+`workflow.completed`, `workflow.failed`). An `artifact.captured` event for a repo
+artifact is emitted before that step's `step.completed`.
 
 ## `WorkflowResult`
 

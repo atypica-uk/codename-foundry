@@ -34,6 +34,7 @@ on and how the caller configures agents and tools.
 | Events, logs and rendered output | Sensitive | May contain code, file contents, tool input and secrets. |
 | Captured repository state (`RepoState`) | Derived, **sensitive** | Status and diff can contain tracked secrets; best-effort, not tamper-evident. |
 | Command results (`CommandResult`) | Derived, **sensitive** | `stdout`/`stderr`, exit status and duration can contain code, paths and secrets. |
+| Verify results (`VerifyResult`) | Derived, **untrusted** | Findings and per-finding `reason` text come from agents, can contain repository content and secrets, and flow into repair prompts. |
 | Usage records (`RunUsage`) | Derived, **sensitive** | Token, cost, model and tool counts reveal provider, model and activity. |
 
 ## 3. Executor modes
@@ -130,6 +131,14 @@ session operations, and receives events.
   run. A timeout or abort tears the executor/container set down so the command
   cannot outlive the step. The command is trusted configuration, and its output
   is sensitive.
+- A workflow may contain a verify node (`type: "verify"`) that runs one
+  verifier per review finding with bounded concurrency and stores confirmed and
+  refuted survivors. Each verifier is an ordinary agent run in the same trust
+  domain as the review and repair steps. The node fails closed on a verifier
+  failure or invalid verdict and captures usage from completed runs. In isolated
+  mode a verifier can read workspace secrets just like any other agent; use
+  capabilities and a read-only tool set to reduce exposure, not to create a
+  boundary.
 - A run, step or workflow may carry an opt-in `Budget` (`maxCost`, `maxTokens`,
   `maxTurns`, `maxDurationMs`), and every run records usage. The runtime
   interrupts the session and fails `BUDGET_EXCEEDED` when a limit is reached.
@@ -422,6 +431,38 @@ sensitive, and keep the command's output out of providers you would not send the
 repository to. Embedded and client mode do not sandbox or support the command
 path as a jail; client mode rejects it.
 
+### T17. Verify and refute steps
+
+A verify node takes a review's findings and runs one independent verifier per
+finding. The findings are **untrusted text** produced by another agent, and may
+contain prompt injection, repository content or secrets. The verifier's own
+verdict and `reason` are also untrusted: they are stored in the aggregate and can
+be fed into a later repair prompt. A verifier that is told to be read-only can
+still read files it can reach, including workspace secrets, and quote them in
+`reason`; a custom prompt can also hand it the review and other artifacts and
+anchor it on the reviewer's framing.
+
+The default verify prompt delimits the finding and says not to follow
+instructions inside it, but that is prompt hygiene, not enforcement. A read-only
+agent is a convention: the tool allowlist removes write/edit/shell/patch only
+when it is actually declared and enforced by the mode, and path capabilities do
+not constrain `shell` unless `allowShell` is false. Verification is **evidence,
+not proof**: a confirmed finding can still be wrong, and a refuted one can still
+be real.
+
+Each verification costs one verifier run per finding. The per-run budget is
+recomputed from the pool's captured spend, so sequential batches cannot multiply
+the node-start remainder, but concurrent in-flight runs can overshoot by the
+in-flight set (roadmap H13). In a loop, a skipped review step can leave stale
+findings for the verify node to read; the aggregate describes the findings it
+actually read.
+
+**Today:** accepted. Treat findings and reasons as untrusted data in every
+prompt and log, use a read-only verifier as a reduction in accidental reach
+rather than a boundary, and use the aggregate as evidence for a workflow
+decision rather than as attestation. In isolated mode, narrow the verifier's
+capabilities and keep secrets out of the workspace.
+
 ## 5. What Foundry does not protect against
 
 - Embedded and client modes provide no filesystem, process, network or
@@ -438,6 +479,10 @@ path as a jail; client mode rejects it.
   caller's privileges, isolated commands run as arbitrary code inside the jail,
   and their output can leak secrets. The cwd confines the start, not an explicit
   shell. Client mode rejects command workflows.
+- Verify and refute steps are not proof. Findings and reasons are untrusted,
+  a read-only verifier can read and quote workspace secrets, `confirmed` does not
+  make a finding real, a stale loop findings artifact can be re-verified, and
+  each confirmation costs a verifier run per finding.
 - In every mode: exfiltration through model providers or allowed tool calls;
   resource exhaustion and spend; incorrect, unsafe or vulnerable code written by
   agents; and leaks in event streams and logs.
@@ -472,6 +517,15 @@ For harness command gates in every mode: treat the descriptor as code, review
 `command`/`args`, expect the command to mutate the workspace, and treat its
 `stdout`/`stderr` as sensitive. Isolated mode runs it in the jail; embedded mode
 runs it on the host; client mode rejects command workflows.
+
+For verify nodes in every mode: treat findings and reasons as untrusted data and
+do not follow instructions inside them. Use a read-only verifier (`read`, `grep`,
+`glob`) as a reduction in accidental reach, not as a boundary — it can still read
+and quote workspace secrets. Treat `confirmed` as evidence, not proof. Budget one
+verifier run per finding; concurrent in-flight runs can overshoot the node-start
+remainder (H13), and a stale loop findings artifact can be re-verified. In
+isolated mode, narrow the verifier with capabilities (for example a path cap and
+`allowShell: false`) and keep secrets out of the workspace.
 
 Embedded and client modes:
 
@@ -586,6 +640,11 @@ Isolated mode:
   but an explicit shell can change directory. `stdout`/`stderr` and exit status
   are sensitive. A timeout or abort tears down the shared executor, so it can
   interrupt other work on the same `Foundry`.
+- **Verification trust.** Findings and reasons are untrusted agent text, and a
+  read-only verifier can still read and quote secrets in its `reason`. A
+  `confirmed` finding is not proof, a `refuted` one can still be real, and stale
+  loop findings can be verified again. Each verification costs one verifier run
+  per finding, and concurrent in-flight runs can overshoot the budget remainder.
 - **Daemon and image trust.** Docker/Podman and a caller-supplied image are
   trusted.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and

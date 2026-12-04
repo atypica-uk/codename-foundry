@@ -23,7 +23,6 @@ Nothing queued — pick the next item from `Next`.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H8b | Verify and refute step types: a verify step compares the recorded command result with an expected outcome, and a refute step proves a claim false before the workflow continues | [harness command gate design §1, §10](superpowers/specs/2026-12-04-harness-command-gate-design.md#1-intent) | H8a | M |
 | F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 
 ## Later
@@ -48,6 +47,10 @@ Nothing queued — pick the next item from `Next`.
 | H13 | Strict shared budget tracker for a parallel group (currently branches share the group-start remainder and may overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H15 | A command whose descendant keeps stdout/stderr open delays completion until the timeout | H8a Task 1 review | — | S |
+| H16 | Adopt verify nodes in the reference factory workflow (review → verify → fix) | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b, F9 | M |
+| H17 | Verify nodes inside `parallel` groups (currently rejected) | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | M |
+| H18 | Findings resolver: compute findings from artifacts instead of a static artifact name | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | S |
+| H19 | Per-verifier model selection beyond the `agent` descriptor | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | S |
 | H20 | A verifier pool rejection maps to `VERIFY_FAILED` without usage; make `runVerifiers` non-throwing or preserve usage | H8b Task 2 review | — | S |
 
 ## Before going public
@@ -69,15 +72,34 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H8b: Verify and refute steps: a `type: "verify"` workflow node takes a
+  structured review's `findings` and runs one independent, read-only verifier per
+  finding, bounded by `concurrency`, in `verify` or `refute` mode. It stores
+  `{ mode, results, confirmed, refuted }` in finding input order, preserves a
+  verifier run's error code (`BUDGET_EXCEEDED`, `MODEL_UNAVAILABLE`, and so on),
+  fails closed with `VERIFY_FAILED` only for an invalid verdict or unexpected
+  abort, no-ops on empty findings, and adds every completed verifier run's usage
+  to the workflow. It works at the top level and in loops but is rejected in
+  `parallel`. Includes a reference `verifier` agent, guides, threat model and a
+  gated isolated proof with one confirmed and one refuted finding
+  ([verify/refute design](superpowers/specs/2026-12-04-verify-refute-steps-design.md);
+  issue #28 lesson 4). The original row's idea of comparing a recorded command
+  result with an expected outcome is already covered by H8a's `failOnError` and
+  the `CommandResult` exit status; H8b verifies review findings instead. The
+  per-run budget is recomputed from pool spend, but concurrent in-flight runs can
+  overshoot by the in-flight set; strict shared tracking is H13. Deferred:
+  factory adoption (H16), verify in `parallel` (H17), a findings resolver (H18),
+  per-verifier model selection (H19), and a pool-rejection usage gap (H20).
 - H8a: Harness-run command gates: a `type: "command"` workflow node and
   `Foundry.runCommand` execute in the mode's trust domain (embedded host,
   isolated `docker exec` inside the agent container, client rejected), with a
   full `CommandResult` artifact, bounded output and time, confined relative
   cwd, `failOnError` for completed failures, loop-aware repair gates,
   validation-only schemas, `command.*` events, guides, threat model and a gated
-  isolated test that proves the host never ran the command (#72–#75). Verify and
-  refute step types remain as H8b. The descendant-output stall is H15 and the
-  timeout/abort executor teardown effect is FUP-20.
+  isolated test that proves the host never ran the command (#72–#75). Command-
+  outcome checks are already covered by `failOnError` and the `CommandResult`
+  exit status; verify and refute review findings is H8b below. The descendant-
+  output stall is H15 and the timeout/abort executor teardown effect is FUP-20.
 - H4: Safe isolated defaults: isolated mode grants exactly the tools an agent
   declares and denies the rest; `write` permission rules normalize to `edit` in
   both modes; `permissions: []` is treated as omitted; an omitted `tools` list

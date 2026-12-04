@@ -1,25 +1,34 @@
 # Control flow
 
 A workflow's `steps` array is a list of **nodes**. A plain step runs an agent; a
-`command` node runs a harness command gate; a `loop` node repeats a body of
-steps; a `parallel` node runs branches concurrently. Nodes compose the common
-orchestration patterns — review/fix loops, conditional steps, and review panels.
+`command` node runs a harness command gate; a `verify` node confirms or refutes
+review findings; a `loop` node repeats a body of steps; a `parallel` node runs
+branches concurrently. Nodes compose the common orchestration patterns —
+review/fix loops, conditional steps, and review panels.
 
 ```ts
-type WorkflowNode = StepDescriptor | CommandDescriptor | LoopDescriptor | ParallelDescriptor;
+type WorkflowNode =
+  | StepDescriptor
+  | CommandDescriptor
+  | VerifyDescriptor
+  | LoopDescriptor
+  | ParallelDescriptor;
 ```
 
 A command gate is a node the harness executes itself; its full shape and failure
-rules are in [Workflows](workflows.md#harness-run-command-gates). This page
-covers how command nodes compose with conditions, loops and events.
+rules are in [Workflows](workflows.md#harness-run-command-gates). A verify node
+runs one verifier per finding; its shape and aggregate are in
+[Workflows](workflows.md#verify-and-refute-steps). This page covers how command
+and verify nodes compose with conditions, loops and events.
 
 ## Conditions: `when`
 
-Any step or command node may carry a `when` predicate. It receives the same
-`WorkflowContext` as `prompt` — the workflow `input` and the latest `artifacts` —
-and returns a boolean. When it returns `false`, the node is **skipped**: the
-runner emits a `step.skipped` (or `command.skipped`) event and produces no
-artifact. When `true` (or absent), it runs normally.
+Any step, command or verify node may carry a `when` predicate. It receives the
+same `WorkflowContext` as `prompt` — the workflow `input` and the latest
+`artifacts` — and returns a boolean. When it returns `false`, the node is
+**skipped**: the runner emits a `step.skipped` (or `command.skipped` /
+`verify.skipped`) event and produces no artifact. When `true` (or absent), it
+runs normally.
 
 ```ts
 {
@@ -50,7 +59,7 @@ interface LoopDescriptor {
   id: string;
   until: (ctx: WorkflowContext) => boolean;
   maxIterations: number;
-  steps: LoopStep[];      // StepDescriptor | CommandDescriptor
+  steps: LoopStep[];      // StepDescriptor | CommandDescriptor | VerifyDescriptor
 }
 ```
 
@@ -58,8 +67,8 @@ interface LoopDescriptor {
   runs at least once.
 - `maxIterations` is a positive-integer guard: if `until` never becomes true,
   the loop stops after this many iterations and the workflow **continues**.
-- `steps` are plain steps or command gates only — no nested loops or parallel
-  groups.
+- `steps` are plain steps, command gates or verify nodes only — no nested loops
+  or parallel groups.
 
 Artifacts written inside a loop are **latest-wins**, so a body step may
 re-produce a name from an earlier iteration (or from before the loop) and later
@@ -124,6 +133,53 @@ A terminal event precedes `loop.completed`; a fatal `command.failed` is followed
 by `workflow.failed`, while an abort completes the workflow with status
 `"aborted"` and emits no `command.failed` event.
 
+## Verify nodes in loops
+
+A verify node is allowed inside a loop, so a review → verify → fix cycle can
+re-run verification after every repair:
+
+```ts
+{
+  type: "loop",
+  id: "repair",
+  maxIterations: 3,
+  until: ({ artifacts }) => (artifacts.review as ReviewVerdict | undefined)?.verdict === "clean",
+  steps: [
+    { id: "review", agent: "reviewer", produces: { name: "review", schema: reviewSchema }, prompt: reviewPrompt },
+    { type: "verify", id: "verify", agent: "verifier", findings: "review", produces: { name: "verified" } },
+    {
+      id: "fix",
+      agent: "engineer",
+      consumes: ["code", "verified"],
+      produces: { name: "code" },
+      when: ({ artifacts }) => ((artifacts.verified as VerifyResult | undefined)?.confirmed.length ?? 0) > 0,
+      prompt: fixPrompt,
+    },
+  ],
+}
+```
+
+- **Event order.** `verify.started` is followed by one
+  `verify.finding.completed` per finding as each verifier run finishes, in
+  **completion order**, then a terminal `verify.completed`, `verify.failed` or
+  `verify.skipped`. The aggregate's `results`/`confirmed`/`refuted` are in
+  **finding input order**, so do not infer aggregate order from event order.
+  Finding events carry the loop id and iteration.
+- **Abort.** A caller abort stops new verifier runs, passes the signal to
+  in-flight runs, adds their usage, and completes the workflow as aborted. It
+  emits no `verify.failed`; a verifier failure caused by the caller's abort is
+  not reported as a second failure. A genuine verifier failure, invalid verdict
+  or unexpected abort fails the node (`verify.failed`) and then the workflow,
+  after in-flight runs settle.
+- **Stale findings.** The aggregate reflects the `findings` artifact available
+  when the verify node runs. If the review step is skipped on a later iteration,
+  the previous findings remain and can be verified again. Put a matching `when`
+  on the verify node (or accept that stale findings can be re-checked) before
+  gating a repair on the aggregate.
+- **No parallel.** Verify nodes are rejected inside a parallel group with
+  `INVALID_DESCRIPTOR`, even as raw descriptors: findings fan-out is internal to
+  the node and its bounded pool.
+
 ## Parallel groups
 
 A parallel node runs its branches concurrently and waits for all of them:
@@ -144,9 +200,11 @@ interface ParallelDescriptor {
   writes to one name would be ambiguous.
 - Branches may consume artifacts produced **before** the group, but not each
   other's outputs (they run simultaneously; there is no ordering between them).
-- Command nodes are **not** allowed in a parallel group: a command may mutate the
-  workspace, so gates stay sequential. See
-  [Harness-run command gates](workflows.md#harness-run-command-gates).
+- Command and verify nodes are **not** allowed in a parallel group: a command may
+  mutate the workspace, and a verify node already fans out internally; both stay
+  sequential. See
+  [Harness-run command gates](workflows.md#harness-run-command-gates) and
+  [Verify and refute steps](workflows.md#verify-and-refute-steps).
 
 The runner emits `parallel.started`, then the branches' step events tagged with
 `parallelID` (interleaved in completion order), then
@@ -172,6 +230,11 @@ Budgets follow the node structure; the full shape is in
   passes it to every branch. Branches cannot coordinate live spend, so the group
   can overshoot by the runs already in flight. Results are summed after the
   group. This is best-effort, not a strict shared tracker (roadmap H13).
+- A verify node composes its `budget` per verifier run with the workflow
+  remainder recomputed from the pool's captured spend. Sequential batches cannot
+  multiply the node-start remainder; concurrent in-flight runs can overshoot by
+  the in-flight set (roadmap H13). Its wall-clock contributes to the workflow
+  duration.
 - `WorkflowResult.usage` aggregates every completed, failed and aborted step
   once; an abort includes the aborting step. Turn, token, cost, attempts and
   tool counts are summed, `reported` is the OR of the steps, and the aggregate

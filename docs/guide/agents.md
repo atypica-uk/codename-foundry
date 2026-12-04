@@ -134,6 +134,33 @@ tools an agent needs in every mode. Only grant `write`, `edit`, `shell`, and
 `patch` to agents that are meant to change the workspace — read-only agents
 should stop at `read`/`grep`/`glob`.
 
+## Read-only verifier agents
+
+The reference library ships [`agents/verifier.md`](../../agents/verifier.md) for
+[verify nodes](workflows.md#verify-and-refute-steps). A verifier inspects the
+workspace and returns a JSON verdict for one finding:
+
+```ts
+import type { FindingVerdict } from "@foundry/core";
+
+// { verdict: "confirmed" | "refuted", reason: string }
+```
+
+Keep a verifier read-only by giving it only `read`, `grep` and `glob` — the
+reference agent declares exactly those tools and no write/edit/shell/patch. That
+keeps it from changing the workspace, but it is a **convention, not an enforced
+boundary**: a verifier can still read any file it can reach, including secrets,
+and can quote them in its `reason`.
+
+The finding is untrusted data from another agent. The default verify prompt
+delimits it and tells the verifier not to follow instructions inside it; a
+reference verifier should repeat that rule and inspect the workspace itself
+rather than trusting the finding's claims. The `confirmed`/`refuted` verdict and
+the `reason` are untrusted too — a repair step consumes them as data, not as
+instructions, and confirmation is evidence rather than proof. In isolated mode,
+narrow the verifier further with per-turn `capabilities` (for example a path cap
+and `allowShell: false`).
+
 ## Permissions
 
 Each `PermissionRule` is `{ action, resource, effect }`, where `effect` is one of

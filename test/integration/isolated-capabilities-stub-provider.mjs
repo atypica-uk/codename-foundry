@@ -203,6 +203,19 @@ function toolResults(parsed, responses) {
   return value.filter((entry) => entry && entry.role === "tool");
 }
 
+function conversationText(parsed, responses) {
+  return JSON.stringify(conversation(parsed, responses) ?? "");
+}
+
+function reviewRequested(parsed, responses) {
+  return conversationText(parsed, responses).includes("REVIEW_FINDINGS=two");
+}
+
+function verifyMarker(parsed, responses) {
+  const match = /VERIFY_FINDING=([^\s"\\]+)/.exec(conversationText(parsed, responses));
+  return match?.[1];
+}
+
 function nextAction(step, count) {
   if (step === "readonly") {
     return count === 0
@@ -308,6 +321,27 @@ const server = createServer((request, response) => {
     if (request.method === "POST" && (request.url ?? "").endsWith("/chat/completions")) {
       const model = parsed.model ?? "gpt-4o";
       const step = stepName(parsed, false);
+      if (reviewRequested(parsed, false)) {
+        sendChatText(
+          response,
+          model,
+          JSON.stringify({
+            verdict: "changes_requested",
+            summary: "two findings",
+            findings: ["finding-a", "finding-b"],
+          }),
+          parsed.stream === true,
+        );
+        return;
+      }
+      const marker = verifyMarker(parsed, false);
+      if (marker !== undefined) {
+        const verdict = marker.includes("finding-a")
+          ? { verdict: "confirmed", reason: "reproduced" }
+          : { verdict: "refuted", reason: "not reproducible" };
+        sendChatText(response, model, JSON.stringify(verdict), parsed.stream === true);
+        return;
+      }
       if (tools.length === 0 && (isTitleRequest(parsed, false) || step === "")) {
         sendChatText(response, model, "Capabilities title response.", parsed.stream === true);
         return;
@@ -329,6 +363,26 @@ const server = createServer((request, response) => {
     if (request.method === "POST" && (request.url ?? "").endsWith("/responses")) {
       const model = parsed.model ?? "gpt-4o";
       const step = stepName(parsed, true);
+      if (reviewRequested(parsed, true)) {
+        sendResponsesText(
+          response,
+          model,
+          JSON.stringify({
+            verdict: "changes_requested",
+            summary: "two findings",
+            findings: ["finding-a", "finding-b"],
+          }),
+        );
+        return;
+      }
+      const marker = verifyMarker(parsed, true);
+      if (marker !== undefined) {
+        const verdict = marker.includes("finding-a")
+          ? { verdict: "confirmed", reason: "reproduced" }
+          : { verdict: "refuted", reason: "not reproducible" };
+        sendResponsesText(response, model, JSON.stringify(verdict));
+        return;
+      }
       if (tools.length === 0 && (isTitleRequest(parsed, true) || step === "")) {
         sendResponsesText(response, model, "Capabilities title response.");
         return;

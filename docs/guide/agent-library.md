@@ -1,10 +1,11 @@
 # Agent library
 
 The repository ships a **reference agent library** in [`agents/`](../../agents/)
-— three markdown agents that together form a small software factory — plus a
-runnable script in [`examples/factory.ts`](../../examples/factory.ts) that wires
-them into a workflow. It is a working example of the core and orchestration
-layers, not a separate package.
+— three markdown agents that together form a small software factory, plus a
+read-only Verifier for verify nodes — and a runnable script in
+[`examples/factory.ts`](../../examples/factory.ts) that wires the factory agents
+into a workflow. It is a working example of the core and orchestration layers,
+not a separate package.
 
 ## The agents
 
@@ -13,8 +14,11 @@ layers, not a separate package.
 | Architect | [`agents/architect.md`](../../agents/architect.md) | `read`, `grep`, `glob` | Turns an idea into a concrete design plan. |
 | Engineer | [`agents/engineer.md`](../../agents/engineer.md) | `read`, `write`, `edit`, `shell`, `grep`, `glob`, `patch` | Implements the plan in the target directory. |
 | Reviewer | [`agents/reviewer.md`](../../agents/reviewer.md) | `read`, `grep`, `glob` | Reviews the implementation and reports issues. |
+| Verifier | [`agents/verifier.md`](../../agents/verifier.md) | `read`, `grep`, `glob` | Confirms or refutes one review finding for a verify node. |
 
-Only the Engineer has write tools; the Architect and Reviewer are read-only. The
+Only the Engineer has write tools; the Architect, Reviewer and Verifier are
+read-only. The Verifier replies with `{ verdict, reason }` and treats the finding
+as untrusted data; see [Verify and refute steps](workflows.md#verify-and-refute-steps). The
 Reviewer is instructed to reply with a single JSON object — either bare or in one
 fenced block spanning the whole output — with `verdict` (`clean` or
 `changes_requested`), `summary`, and `findings` (an array of strings, empty when
