@@ -26,7 +26,7 @@ The input to a harness-run command.
 
 > `optional` **cwd**: `string`
 
-A path relative to `directory`; defaults to `"."`.
+A path relative to `directory`; defaults to `"."`. An empty string is treated as `"."`.
 
 ***
 

@@ -10,7 +10,7 @@ export interface CommandInput {
   args?: readonly string[];
   /** The host run directory; `cwd` is resolved relative to it and confined to it. */
   directory: string;
-  /** A path relative to `directory`; defaults to `"."`. */
+  /** A path relative to `directory`; defaults to `"."`. An empty string is treated as `"."`. */
   cwd?: string;
   /** The command deadline; defaults to {@link DEFAULT_GATE_TIMEOUT_MS}. */
   timeoutMs?: number;
@@ -97,7 +97,8 @@ function createCapture(): Capture {
  *
  * Throws `FoundryError("INVALID_DESCRIPTOR")` for an empty command or
  * directory, non-string arguments, an absolute or `..`-containing cwd, or a
- * timeout that is not an integer within {@link MAX_GATE_TIMEOUT_MS}.
+ * timeout that is not an integer within {@link MAX_GATE_TIMEOUT_MS}. An empty
+ * cwd is accepted and treated as `"."`.
  */
 export function validateCommandInput(input: CommandInput): void {
   if (typeof input !== "object" || input === null) {
@@ -192,7 +193,7 @@ export async function runHostCommand(input: CommandInput): Promise<CommandResult
   validateCommandInput(input);
   if (input.signal?.aborted) throw abortError();
 
-  const cwd = input.cwd ?? ".";
+  const cwd = input.cwd === undefined || input.cwd === "" ? "." : input.cwd;
   const resolvedCwd = resolveWorkingDirectory(input.directory, cwd);
   const timeoutMs = input.timeoutMs ?? DEFAULT_GATE_TIMEOUT_MS;
   const args = [...(input.args ?? [])];
