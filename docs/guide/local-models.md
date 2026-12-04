@@ -107,14 +107,12 @@ following (the `check` object is an abbreviated `CommandResult`):
 }
 ```
 
-Choose a different model without editing the script:
+Override the model without editing the script (use one you have confirmed the
+embedded runtime can route; an `opencode models` entry alone is not enough):
 
 ```sh
 FOUNDRY_OLLAMA_MODEL=qwen3-coder:latest mise run example-ollama
-```
-
-Use a model you have confirmed the embedded runtime can route; an
-`opencode models` entry alone is not enough. A live run can take several
+``` A live run can take several
 minutes on a small local model; that is the model, not a hang.
 
 ## Notes and limits

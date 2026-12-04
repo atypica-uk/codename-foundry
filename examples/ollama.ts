@@ -76,13 +76,14 @@ console.log(`model:     ${providerID}/${modelID}`);
 console.log(`directory: ${directory}`);
 console.log("Running a live writer step and a harness-run command gate...\n");
 
-const foundry = await createFoundry({
-  modelPolicy,
-  agents: [writer],
-  retry: { attempts: 1 },
-});
+let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
 
 try {
+  foundry = await createFoundry({
+    modelPolicy,
+    agents: [writer],
+    retry: { attempts: 1 },
+  });
   const result = await runWorkflow(foundry, workflow, {
     prompt: "Write the local-model smoke file.",
     directory,
@@ -109,6 +110,9 @@ try {
   console.error("Live run failed:", error);
   process.exitCode = 1;
 } finally {
-  await foundry.close();
-  rmSync(directory, { recursive: true, force: true });
+  try {
+    await foundry?.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
