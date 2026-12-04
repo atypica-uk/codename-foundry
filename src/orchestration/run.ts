@@ -9,10 +9,18 @@ import {
   type LoopDescriptor,
   type ParallelDescriptor,
   type StepDescriptor,
+  type VerifyDescriptor,
   type WorkflowContext,
   type WorkflowDescriptor,
   type WorkflowNode,
 } from "./workflow";
+import {
+  defaultVerifyPrompt,
+  parseFindings,
+  runVerifiers,
+  type VerifyOutcome,
+  type VerifyResult,
+} from "./verify";
 import type { Foundry } from "../runtime/foundry";
 import { commandResultToJson, type CommandResult } from "../runtime/command";
 import {
@@ -97,6 +105,10 @@ function isCommand(node: WorkflowNode): node is CommandDescriptor {
   return (node as CommandDescriptor).type === "command";
 }
 
+function isVerify(node: WorkflowNode): node is VerifyDescriptor {
+  return (node as VerifyDescriptor).type === "verify";
+}
+
 function hasCommandNode(workflow: WorkflowDescriptor): boolean {
   for (const node of workflow.steps) {
     if (isCommand(node)) return true;
@@ -126,37 +138,42 @@ function resolveOutput(workflow: WorkflowDescriptor, artifacts: Record<string, u
   return artifacts[workflow.output];
 }
 
+interface CapabilityNode {
+  id: string;
+  capabilities?: CapabilitySet | ((ctx: WorkflowContext) => CapabilitySet);
+}
+
 function resolveCapabilities(
-  step: StepDescriptor,
+  node: CapabilityNode,
   input: WorkflowInput,
   context: WorkflowContext,
 ): CapabilitySet | undefined {
   const workflow =
     input.capabilities === undefined ? undefined : validateCapabilities(input.capabilities);
   const stepCaps =
-    step.capabilities === undefined
+    node.capabilities === undefined
       ? undefined
       : validateCapabilities(
-          typeof step.capabilities === "function" ? step.capabilities(context) : step.capabilities,
+          typeof node.capabilities === "function" ? node.capabilities(context) : node.capabilities,
         );
   return intersectCapabilities(workflow, stepCaps);
 }
 
 function capabilityFailure(
   workflow: WorkflowDescriptor,
-  step: StepDescriptor,
+  node: { id: string },
   error: unknown,
 ): WorkflowError {
   const detail = error instanceof Error ? error.message : String(error);
   const cause = isFoundryError(error) ? error : undefined;
   return new WorkflowError({
     code: "INVALID_DESCRIPTOR",
-    message: `Workflow "${workflow.id}" step "${step.id}" has invalid capabilities: ${detail}`,
+    message: `Workflow "${workflow.id}" step "${node.id}" has invalid capabilities: ${detail}`,
     details: cause?.details,
     kind: cause?.kind,
     retryable: cause?.retryable,
     cause: error,
-    stepID: step.id,
+    stepID: node.id,
   });
 }
 
@@ -180,7 +197,7 @@ function mergeUsageDetails(details: Json | undefined, usage: RunUsage): Json {
 
 function budgetFailure(
   workflow: WorkflowDescriptor,
-  step: StepDescriptor,
+  node: { id: string },
   budget: Budget,
   used: RunUsage,
 ): WorkflowError {
@@ -189,13 +206,13 @@ function budgetFailure(
     code: "BUDGET_EXCEEDED",
     kind: "environment",
     retryable: false,
-    message: `Workflow "${workflow.id}" step "${step.id}" exceeded the workflow budget`,
+    message: `Workflow "${workflow.id}" step "${node.id}" exceeded the workflow budget`,
     details: {
       dimension: dimension ?? "unknown",
       limit: dimension === undefined ? 0 : (budget[dimension] ?? 0),
       usage: usageToJson(used),
     },
-    stepID: step.id,
+    stepID: node.id,
   });
 }
 
@@ -546,6 +563,263 @@ async function* executeCommand(
   return { outcome: "completed" };
 }
 
+async function* executeVerify(
+  foundry: Foundry,
+  workflow: WorkflowDescriptor,
+  verify: VerifyDescriptor,
+  input: WorkflowInput,
+  artifacts: Record<string, unknown>,
+  context: StepContext,
+): AsyncGenerator<WorkflowEvent, StepResult> {
+  const tagFields: StepTag = {};
+  if (context.loopID !== undefined) tagFields.loopID = context.loopID;
+  if (context.iteration !== undefined) tagFields.iteration = context.iteration;
+  if (context.parallelID !== undefined) tagFields.parallelID = context.parallelID;
+  const readContext = { ...artifacts };
+  const mode = verify.mode ?? "verify";
+
+  if (verify.when && !verify.when({ input, artifacts: readContext })) {
+    yield {
+      type: "verify.skipped",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      ...tagFields,
+    };
+    return { outcome: "skipped" };
+  }
+
+  if (input.signal?.aborted) {
+    return { outcome: "aborted" };
+  }
+
+  let findings: string[];
+  try {
+    findings = parseFindings(readContext[verify.findings]);
+  } catch (error) {
+    const cause = isFoundryError(error) ? error : undefined;
+    const failure = new WorkflowError({
+      code: "ARTIFACT_VALIDATION_FAILED",
+      message: error instanceof Error ? error.message : String(error),
+      details: cause?.details,
+      kind: cause?.kind,
+      retryable: cause?.retryable,
+      cause: error,
+      stepID: verify.id,
+    });
+    yield {
+      type: "verify.failed",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  if (findings.length === 0) {
+    yield {
+      type: "verify.started",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      findings: 0,
+      mode,
+      ...tagFields,
+    };
+    const aggregate: VerifyResult = { mode, results: [], confirmed: [], refuted: [] };
+    const parsed = parseArtifact(verify.produces, JSON.stringify(aggregate));
+    if (!parsed.ok) {
+      const failure = new WorkflowError({
+        code: "ARTIFACT_VALIDATION_FAILED",
+        message: parsed.message,
+        stepID: verify.id,
+      });
+      yield {
+        type: "verify.failed",
+        workflowID: workflow.id,
+        verifyID: verify.id,
+        error: failure,
+        ...tagFields,
+      };
+      return { outcome: "failed", error: failure };
+    }
+    artifacts[verify.produces.name] = aggregate;
+    yield {
+      type: "verify.completed",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      artifact: { name: verify.produces.name, value: aggregate },
+      ...tagFields,
+    };
+    return { outcome: "completed" };
+  }
+
+  let capabilities: CapabilitySet | undefined;
+  try {
+    capabilities = resolveCapabilities(verify, input, { input, artifacts: readContext });
+  } catch (error) {
+    const failure = capabilityFailure(workflow, verify, error);
+    yield {
+      type: "verify.failed",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  if (!foundry.agents.has(verify.agent)) {
+    const error = new WorkflowError({
+      code: "UNKNOWN_AGENT",
+      message: `Workflow "${workflow.id}" verify "${verify.id}" references unknown agent "${verify.agent}"`,
+      stepID: verify.id,
+    });
+    yield {
+      type: "verify.failed",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      error,
+      ...tagFields,
+    };
+    return { outcome: "failed", error };
+  }
+
+  const workflowUsed = aggregateUsage(context.used, context.workflowStart);
+  const remaining = remainingBudget(input.budget, workflowUsed);
+  if (
+    input.budget !== undefined &&
+    remaining !== undefined &&
+    isBudgetExhausted(remaining, emptyRunUsage())
+  ) {
+    const error = budgetFailure(workflow, verify, input.budget, workflowUsed);
+    yield {
+      type: "verify.failed",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      error,
+      ...tagFields,
+    };
+    return { outcome: "failed", error };
+  }
+
+  yield {
+    type: "verify.started",
+    workflowID: workflow.id,
+    verifyID: verify.id,
+    findings: findings.length,
+    mode,
+    ...tagFields,
+  };
+
+  const queue = createEventQueue<WorkflowEvent>();
+  const pool = runVerifiers({
+    foundry,
+    agent: verify.agent,
+    findings,
+    mode,
+    context: { input, artifacts: readContext },
+    scenario: (ctx) => (verify.prompt ? verify.prompt(ctx) : defaultVerifyPrompt(ctx, ctx.mode)),
+    directory: input.directory,
+    files: input.files,
+    signal: input.signal,
+    workflowRemaining: remaining,
+    budget: verify.budget,
+    capabilities,
+    concurrency: verify.concurrency ?? 4,
+    onFindingCompleted: (event) => {
+      queue.push({
+        type: "verify.finding.completed",
+        workflowID: workflow.id,
+        verifyID: verify.id,
+        index: event.index,
+        verdict: event.verdict,
+        ...(event.model !== undefined ? { model: event.model } : {}),
+        ...(event.usage !== undefined ? { usage: event.usage } : {}),
+        ...tagFields,
+      });
+    },
+  });
+  void pool.then(
+    () => queue.close(),
+    () => queue.close(),
+  );
+
+  for await (const event of queue.drain()) yield event;
+
+  let outcome: VerifyOutcome;
+  try {
+    outcome = await pool;
+  } catch (error) {
+    const failure = new WorkflowError({
+      code: "VERIFY_FAILED",
+      kind: "environment",
+      retryable: false,
+      message: error instanceof Error ? error.message : String(error),
+      cause: error,
+      stepID: verify.id,
+    });
+    yield {
+      type: "verify.failed",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure };
+  }
+
+  if (!outcome.ok) {
+    if (outcome.aborted) {
+      return { outcome: "aborted", usage: outcome.usage };
+    }
+    const failure = new WorkflowError({
+      code: outcome.error.code,
+      message: outcome.error.message,
+      details: mergeUsageDetails(outcome.error.details, outcome.usage),
+      kind: outcome.error.kind,
+      retryable: outcome.error.retryable,
+      cause: outcome.error,
+      stepID: verify.id,
+    });
+    yield {
+      type: "verify.failed",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure, usage: outcome.usage };
+  }
+
+  const parsed = parseArtifact(verify.produces, JSON.stringify(outcome.result));
+  if (!parsed.ok) {
+    const failure = new WorkflowError({
+      code: "ARTIFACT_VALIDATION_FAILED",
+      message: parsed.message,
+      details: mergeUsageDetails(undefined, outcome.usage),
+      stepID: verify.id,
+    });
+    yield {
+      type: "verify.failed",
+      workflowID: workflow.id,
+      verifyID: verify.id,
+      error: failure,
+      ...tagFields,
+    };
+    return { outcome: "failed", error: failure, usage: outcome.usage };
+  }
+
+  artifacts[verify.produces.name] = outcome.result;
+  yield {
+    type: "verify.completed",
+    workflowID: workflow.id,
+    verifyID: verify.id,
+    artifact: { name: verify.produces.name, value: outcome.result },
+    ...tagFields,
+  };
+  return { outcome: "completed", usage: outcome.usage };
+}
+
 async function runBranch(
   foundry: Foundry,
   workflow: WorkflowDescriptor,
@@ -631,6 +905,13 @@ export async function* streamWorkflow(
             stepResult = yield* executeCommand(foundry, workflow, step, input, artifacts, {
               loopID: node.id,
               iteration: iterations,
+            });
+          } else if (isVerify(step)) {
+            stepResult = yield* executeVerify(foundry, workflow, step, input, artifacts, {
+              loopID: node.id,
+              iteration: iterations,
+              used: workflowUsage,
+              workflowStart,
             });
           } else {
             stepResult = yield* executeStep(foundry, workflow, step, input, artifacts, {
@@ -750,6 +1031,11 @@ export async function* streamWorkflow(
     let stepResult: StepResult;
     if (isCommand(node)) {
       stepResult = yield* executeCommand(foundry, workflow, node, input, artifacts, {});
+    } else if (isVerify(node)) {
+      stepResult = yield* executeVerify(foundry, workflow, node, input, artifacts, {
+        used: workflowUsage,
+        workflowStart,
+      });
     } else {
       stepResult = yield* executeStep(foundry, workflow, node, input, artifacts, {
         used: workflowUsage,

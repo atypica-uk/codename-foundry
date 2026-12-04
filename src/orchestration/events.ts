@@ -1,5 +1,6 @@
 import type { FoundryEvent, RunUsage } from "../runtime/events";
 import type { CommandResult } from "../runtime/command";
+import type { VerifyResult } from "./verify";
 import type { WorkflowError } from "./errors";
 
 export type { WorkflowInput } from "./workflow";
@@ -28,6 +29,11 @@ export type WorkflowEvent =
   | { type: "command.completed"; workflowID: string; commandID: string; artifact: { name: string; value: CommandResult }; failed: boolean; loopID?: string; iteration?: number }
   | { type: "command.failed"; workflowID: string; commandID: string; error: WorkflowError; loopID?: string; iteration?: number }
   | { type: "command.skipped"; workflowID: string; commandID: string; loopID?: string; iteration?: number }
+  | { type: "verify.started"; workflowID: string; verifyID: string; findings: number; mode: "verify" | "refute"; loopID?: string; iteration?: number }
+  | { type: "verify.finding.completed"; workflowID: string; verifyID: string; index: number; verdict: "confirmed" | "refuted"; model?: RunUsage["model"]; usage?: RunUsage; loopID?: string; iteration?: number }
+  | { type: "verify.completed"; workflowID: string; verifyID: string; artifact: { name: string; value: VerifyResult }; loopID?: string; iteration?: number }
+  | { type: "verify.failed"; workflowID: string; verifyID: string; error: WorkflowError; loopID?: string; iteration?: number }
+  | { type: "verify.skipped"; workflowID: string; verifyID: string; loopID?: string; iteration?: number }
   | { type: "loop.started"; workflowID: string; loopID: string }
   | { type: "loop.iteration"; workflowID: string; loopID: string; iteration: number }
   | { type: "loop.completed"; workflowID: string; loopID: string; iterations: number; converged: boolean }

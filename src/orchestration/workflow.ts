@@ -6,6 +6,7 @@ import type { Attachment } from "../runtime/events";
 import { validateRepoCapture, type RepoCapture } from "../runtime/repoState";
 import { MAX_GATE_TIMEOUT_MS } from "../runtime/command";
 import type { ArtifactSpec } from "./artifacts";
+import type { VerifyPromptContext } from "./verify";
 
 /** Input to a workflow run. */
 export interface WorkflowInput {
@@ -28,8 +29,12 @@ export interface WorkflowContext {
 /** Alias of `WorkflowContext`. */
 export type StepPromptContext = WorkflowContext;
 
-/** A single agent step: consumes/produces artifacts, builds a prompt, optionally skipped by `when`. */
+/**
+ * A single agent step: consumes/produces artifacts, builds a prompt, optionally
+ * skipped by `when`. The `type` discriminator may be omitted or set to `"step"`.
+ */
 export interface StepDescriptor {
+  type?: "step";
   id: string;
   agent: string;
   consumes?: string[];
@@ -67,8 +72,30 @@ export interface CommandDescriptor {
   when?: (ctx: WorkflowContext) => boolean;
 }
 
-/** A step inside a loop: an agent step or a command node. */
-export type LoopStep = StepDescriptor | CommandDescriptor;
+/** A verify node: runs one read-only verifier per finding and stores the aggregate. */
+export interface VerifyDescriptor {
+  type: "verify";
+  id: string;
+  agent: string;
+  /** The findings artifact name: a `string[]` or `{ findings: string[] }`. */
+  findings: string;
+  /** The aggregate artifact; `schema` is validation-only. */
+  produces: ArtifactSpec;
+  /** Builds the scenario for one finding; the framework appends the reply suffix. */
+  prompt?: (ctx: VerifyPromptContext) => string;
+  /** Confirm findings (default) or actively try to refute them. */
+  mode?: "verify" | "refute";
+  /** The verifier pool bound; an integer from 1 to 16, default 4. */
+  concurrency?: number;
+  /** Narrows the verifier capability set, intersected with the workflow baseline. */
+  capabilities?: CapabilitySet;
+  /** Limits for each verifier run, composed narrow-only with the workflow budget. */
+  budget?: Budget;
+  when?: (ctx: WorkflowContext) => boolean;
+}
+
+/** A step inside a loop: an agent step, a command node or a verify node. */
+export type LoopStep = StepDescriptor | CommandDescriptor | VerifyDescriptor;
 
 /** A loop node: repeats its steps until `until` returns true (bounded by `maxIterations`). */
 export interface LoopDescriptor {
@@ -90,8 +117,13 @@ export interface ParallelDescriptor {
   steps: StepDescriptor[];
 }
 
-/** A workflow node: a step, a loop, a parallel group, or a command. */
-export type WorkflowNode = StepDescriptor | LoopDescriptor | ParallelDescriptor | CommandDescriptor;
+/** A workflow node: a step, a loop, a parallel group, a command or a verify node. */
+export type WorkflowNode =
+  | StepDescriptor
+  | LoopDescriptor
+  | ParallelDescriptor
+  | CommandDescriptor
+  | VerifyDescriptor;
 
 /** A declarative workflow definition. */
 export interface WorkflowDescriptor {
@@ -116,6 +148,12 @@ function isParallel(node: WorkflowNode): node is ParallelDescriptor {
 function isCommand(node: WorkflowNode): node is CommandDescriptor {
   return (node as CommandDescriptor).type === "command";
 }
+
+function isVerify(node: WorkflowNode): node is VerifyDescriptor {
+  return (node as VerifyDescriptor).type === "verify";
+}
+
+const MAX_VERIFY_CONCURRENCY = 16;
 
 /** Validates and returns a `WorkflowDescriptor`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input. */
 export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor {
@@ -151,6 +189,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
 
   const validateStepShape = (step: StepDescriptor): void => {
     if (!step || typeof step !== "object") invalid("Step entry must be an object");
+    if (step.type !== undefined && step.type !== "step") {
+      invalid(`Step entry has unknown type "${String(step.type)}"`);
+    }
     if (typeof step.id !== "string" || step.id.length === 0) invalid("Step id is required");
     if (ids.has(step.id)) invalid(`Duplicate id "${step.id}"`);
     ids.add(step.id);
@@ -266,6 +307,99 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
   };
 
+  const validateVerifyShape = (verify: VerifyDescriptor, available: Set<string>): void => {
+    if (typeof verify.id !== "string" || verify.id.length === 0) {
+      invalid("Verify id is required");
+    }
+    if (ids.has(verify.id)) invalid(`Duplicate id "${verify.id}"`);
+    ids.add(verify.id);
+    if (typeof verify.agent !== "string" || verify.agent.length === 0) {
+      invalid(`Verify "${verify.id}" requires an agent`);
+    }
+    if (typeof verify.findings !== "string" || verify.findings.length === 0) {
+      invalid(`Verify "${verify.id}" requires a findings artifact name`);
+    }
+    if (!available.has(verify.findings)) {
+      invalid(
+        `Verify "${verify.id}" reads findings artifact "${verify.findings}" which is not available`,
+      );
+    }
+    if (
+      !verify.produces ||
+      typeof verify.produces.name !== "string" ||
+      verify.produces.name.length === 0
+    ) {
+      invalid(`Verify "${verify.id}" requires produces.name`);
+    }
+    if (verify.produces.name === verify.findings) {
+      invalid(
+        `Verify "${verify.id}" cannot overwrite its findings artifact "${verify.findings}"`,
+      );
+    }
+    if (verify.prompt !== undefined && typeof verify.prompt !== "function") {
+      invalid(`Verify "${verify.id}" prompt must be a function`);
+    }
+    if (
+      verify.mode !== undefined &&
+      verify.mode !== "verify" &&
+      verify.mode !== "refute"
+    ) {
+      invalid(`Verify "${verify.id}" mode must be "verify" or "refute"`);
+    }
+    if (
+      verify.concurrency !== undefined &&
+      (!Number.isInteger(verify.concurrency) ||
+        verify.concurrency < 1 ||
+        verify.concurrency > MAX_VERIFY_CONCURRENCY)
+    ) {
+      invalid(
+        `Verify "${verify.id}" concurrency must be an integer between 1 and ${MAX_VERIFY_CONCURRENCY}`,
+      );
+    }
+    if (
+      verify.capabilities !== undefined &&
+      (typeof verify.capabilities !== "object" ||
+        verify.capabilities === null ||
+        Array.isArray(verify.capabilities))
+    ) {
+      invalid(`Verify "${verify.id}" capabilities must be a capability set`);
+    }
+    if (verify.budget !== undefined) {
+      try {
+        validateBudget(verify.budget);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        invalid(`Verify "${verify.id}" has invalid budget: ${detail}`);
+      }
+    }
+    if (verify.when !== undefined && typeof verify.when !== "function") {
+      invalid(`Verify "${verify.id}" when must be a function`);
+    }
+    const record = verify as unknown as Record<string, unknown>;
+    const allowed = new Set([
+      "type",
+      "id",
+      "agent",
+      "findings",
+      "produces",
+      "prompt",
+      "mode",
+      "concurrency",
+      "capabilities",
+      "budget",
+      "when",
+    ]);
+    const unknown = Object.keys(record).filter((key) => !allowed.has(key));
+    if (unknown.length > 0) {
+      invalid(`Verify "${verify.id}" cannot define ${unknown[0]}`);
+    }
+    if (reserved.has(verify.produces.name)) {
+      invalid(
+        `Verify "${verify.id}" produces artifact "${verify.produces.name}" which is reserved for repository state`,
+      );
+    }
+  };
+
   const topScope = new Set<string>();
   for (const node of workflow.steps) {
     if (!node || typeof node !== "object") invalid("Workflow entry must be an object");
@@ -288,6 +422,15 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       for (const bodyStep of node.steps) {
         if (isLoop(bodyStep as unknown as WorkflowNode) || isParallel(bodyStep as unknown as WorkflowNode)) {
           invalid(`Loop "${node.id}" must not contain nested nodes`);
+        }
+        if (isVerify(bodyStep)) {
+          validateVerifyShape(bodyStep, known);
+          if (bodyScope.has(bodyStep.produces.name)) {
+            invalid(`Duplicate artifact "${bodyStep.produces.name}" in the same scope`);
+          }
+          bodyScope.add(bodyStep.produces.name);
+          known.add(bodyStep.produces.name);
+          continue;
         }
         if (isCommand(bodyStep)) {
           validateCommandShape(bodyStep);
@@ -328,6 +471,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         if (isCommand(branch as unknown as WorkflowNode)) {
           invalid(`Parallel "${node.id}" must not contain command nodes`);
         }
+        if (isVerify(branch as unknown as WorkflowNode)) {
+          invalid(`Parallel "${node.id}" must not contain verify nodes`);
+        }
         validateStepShape(branch);
         if (branch.capture !== undefined) {
           invalid(
@@ -341,6 +487,16 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         groupScope.add(branch.produces.name);
       }
       for (const name of groupScope) known.add(name);
+      continue;
+    }
+
+    if (isVerify(node)) {
+      validateVerifyShape(node, known);
+      if (topScope.has(node.produces.name)) {
+        invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
+      }
+      topScope.add(node.produces.name);
+      known.add(node.produces.name);
       continue;
     }
 
