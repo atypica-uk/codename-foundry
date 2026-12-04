@@ -69,6 +69,7 @@ describe("buildManifest", () => {
 
     expect(entry.tools.allow).toEqual(["read", "write", "edit", "shell"]);
     expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
       { action: "read", resource: "*", effect: "allow" },
       { action: "edit", resource: "*", effect: "allow" },
       { action: "shell", resource: "*", effect: "allow" },
@@ -85,7 +86,10 @@ describe("buildManifest", () => {
     const entry = buildManifest(policy, [agent]).agents.writer!;
 
     expect(entry.tools.allow).toEqual(["write"]);
-    expect(entry.permissions).toEqual([{ action: "edit", resource: "*", effect: "allow" }]);
+    expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "allow" },
+    ]);
   });
 
   it("deduplicates derived permission actions after normalizing write to edit", () => {
@@ -98,7 +102,10 @@ describe("buildManifest", () => {
     const entry = buildManifest(policy, [agent]).agents.writer!;
 
     expect(entry.tools.allow).toEqual(["write", "edit"]);
-    expect(entry.permissions).toEqual([{ action: "edit", resource: "*", effect: "allow" }]);
+    expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "allow" },
+    ]);
   });
 
   it("does not grant a permission for a tool the phase-1 denials reject", () => {
@@ -113,7 +120,10 @@ describe("buildManifest", () => {
     expect(entry.tools.allow).toEqual(["read"]);
     expect(entry.tools.deny).toContain("patch");
     expect(entry.tools.allow).not.toContain("patch");
-    expect(entry.permissions).toEqual([{ action: "read", resource: "*", effect: "allow" }]);
+    expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "read", resource: "*", effect: "allow" },
+    ]);
   });
 
   it("treats an empty permissions list as omitted and derives from tools", () => {
@@ -128,6 +138,7 @@ describe("buildManifest", () => {
 
     expect(entry.tools.allow).toEqual(["read", "glob"]);
     expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
       { action: "read", resource: "*", effect: "allow" },
       { action: "glob", resource: "*", effect: "allow" },
     ]);
@@ -207,8 +218,43 @@ describe("buildManifest", () => {
     expect(entry.model).toEqual({ providerID: "mistral", modelID: "large" });
     expect(entry.tools.allow).toEqual([]);
     expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
       { action: "read", resource: "*", effect: "allow" },
       { action: "edit", resource: "*", effect: "deny" },
+    ]);
+  });
+
+  it("prepends a deny-all base so an explicit partial list denies unmatched actions", () => {
+    const agent = defineAgent({
+      id: "partial",
+      description: "d",
+      system: "s",
+      tools: ["read", "write"],
+      permissions: [{ action: "read", resource: "*", effect: "allow" }],
+    });
+    const entry = buildManifest(policy, [agent]).agents.partial!;
+
+    expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "read", resource: "*", effect: "allow" },
+    ]);
+  });
+
+  it("does not duplicate an explicit leading deny-all base", () => {
+    const agent = defineAgent({
+      id: "explicit-deny",
+      description: "d",
+      system: "s",
+      permissions: [
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "read", resource: "*", effect: "allow" },
+      ],
+    });
+    const entry = buildManifest(policy, [agent]).agents["explicit-deny"]!;
+
+    expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "read", resource: "*", effect: "allow" },
     ]);
   });
 
@@ -221,7 +267,10 @@ describe("buildManifest", () => {
     });
     const entry = buildManifest(policy, [agent]).agents.writer!;
 
-    expect(entry.permissions).toEqual([{ action: "edit", resource: "*", effect: "allow" }]);
+    expect(entry.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "edit", resource: "*", effect: "allow" },
+    ]);
   });
 
   it("collects configured models per provider without duplicates", () => {
