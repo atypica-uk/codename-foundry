@@ -11,7 +11,8 @@ export type FoundryErrorCode =
   | "MODEL_UNAVAILABLE"
   | "ARTIFACT_VALIDATION_FAILED"
   | "REPO_STATE_FAILED"
-  | "BUDGET_EXCEEDED";
+  | "BUDGET_EXCEEDED"
+  | "VERIFY_FAILED";
 
 /** The failure disposition used to decide whether a run may be retried or failed over. */
 export type FoundryErrorKind = "environment" | "retryable" | "model_unavailable";
