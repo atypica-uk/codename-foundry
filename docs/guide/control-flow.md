@@ -139,32 +139,55 @@ A verify node is allowed inside a loop, so a review → verify → fix cycle can
 re-run verification after every repair:
 
 ```ts
+import type { VerifyResult } from "@foundry/core";
+import { isCleanVerdict, reviewSchema } from "../../examples/review.ts";
+
 {
   type: "loop",
   id: "repair",
   maxIterations: 3,
-  until: ({ artifacts }) => (artifacts.review as ReviewVerdict | undefined)?.verdict === "clean",
+  until: ({ artifacts }) => isCleanVerdict(artifacts.review),
   steps: [
-    { id: "review", agent: "reviewer", produces: { name: "review", schema: reviewSchema }, prompt: reviewPrompt },
-    { type: "verify", id: "verify", agent: "verifier", findings: "review", produces: { name: "verified" } },
+    {
+      id: "review",
+      agent: "reviewer",
+      produces: { name: "review", schema: reviewSchema },
+      prompt: () => "Review the code and list concrete findings.",
+    },
+    {
+      type: "verify",
+      id: "verify",
+      agent: "verifier",
+      findings: "review",
+      produces: { name: "verified" },
+    },
     {
       id: "fix",
       agent: "engineer",
       consumes: ["code", "verified"],
       produces: { name: "code" },
-      when: ({ artifacts }) => ((artifacts.verified as VerifyResult | undefined)?.confirmed.length ?? 0) > 0,
-      prompt: fixPrompt,
+      when: ({ artifacts }) =>
+        ((artifacts.verified as VerifyResult | undefined)?.confirmed.length ?? 0) > 0,
+      prompt: ({ artifacts }) => {
+        const verified = artifacts.verified as VerifyResult | undefined;
+        return `Address only these verified findings:\n${(verified?.confirmed ?? []).join("\n")}`;
+      },
     },
   ],
 }
 ```
 
-- **Event order.** `verify.started` is followed by one
+The workspace's reference factory exports `reviewSchema` and `isCleanVerdict`
+from [`examples/review.ts`](../../examples/review.ts); use your own equivalents
+if you do not reuse them.
+
+- **Event order.** A skipped verify node emits only `verify.skipped`, with no
+  `verify.started`. Otherwise `verify.started` is followed by one
   `verify.finding.completed` per finding as each verifier run finishes, in
-  **completion order**, then a terminal `verify.completed`, `verify.failed` or
-  `verify.skipped`. The aggregate's `results`/`confirmed`/`refuted` are in
-  **finding input order**, so do not infer aggregate order from event order.
-  Finding events carry the loop id and iteration.
+  **completion order**, then a terminal `verify.completed` or `verify.failed`.
+  The aggregate's `results`/`confirmed`/`refuted` are in **finding input
+  order**, so do not infer aggregate order from event order. Finding events
+  carry the loop id and iteration.
 - **Abort.** A caller abort stops new verifier runs, passes the signal to
   in-flight runs, adds their usage, and completes the workflow as aborted. It
   emits no `verify.failed`; a verifier failure caused by the caller's abort is

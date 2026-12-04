@@ -44,7 +44,7 @@ Nothing queued — pick the next item from `Next`.
 | F9 | Agent-library defaults: reviewer tier and engineer verification instructions | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
 | H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
 | H12 | Budget duration deadline does not wake a hung host call (`prepare`, `sessions.get`, `remove`, capture) | H10 Task 3 review | — | S |
-| H13 | Strict shared budget tracker for a parallel group (currently branches share the group-start remainder and may overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
+| H13 | Strict shared budget tracker for a parallel group or verifier pool (currently branches share the group-start remainder and in-flight verifier runs can overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H15 | A command whose descendant keeps stdout/stderr open delays completion until the timeout | H8a Task 1 review | — | S |
 | H16 | Adopt verify nodes in the reference factory workflow (review → verify → fix) | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b, F9 | M |
@@ -77,10 +77,13 @@ Nothing queued — pick the next item from `Next`.
   finding, bounded by `concurrency`, in `verify` or `refute` mode. It stores
   `{ mode, results, confirmed, refuted }` in finding input order, preserves a
   verifier run's error code (`BUDGET_EXCEEDED`, `MODEL_UNAVAILABLE`, and so on),
-  fails closed with `VERIFY_FAILED` only for an invalid verdict or unexpected
-  abort, no-ops on empty findings, and adds every completed verifier run's usage
-  to the workflow. It works at the top level and in loops but is rejected in
-  `parallel`. Includes a reference `verifier` agent, guides, threat model and a
+  fails closed with `VERIFY_FAILED` for invalid verdicts and unexpected aborts,
+  and also uses it for internal verifier failures (a scenario throw,
+  completion-sink error, missing terminal event or pool rejection). It no-ops on
+  empty findings and adds usage from every captured verifier run (completed,
+  failed or aborted) to the workflow. It works at the top level and in loops but
+  is rejected in `parallel`. Includes a reference `verifier` agent, guides,
+  threat model and a
   gated isolated proof with one confirmed and one refuted finding
   ([verify/refute design](superpowers/specs/2026-12-04-verify-refute-steps-design.md);
   issue #28 lesson 4). The original row's idea of comparing a recorded command
@@ -98,8 +101,8 @@ Nothing queued — pick the next item from `Next`.
   validation-only schemas, `command.*` events, guides, threat model and a gated
   isolated test that proves the host never ran the command (#72–#75). Command-
   outcome checks are already covered by `failOnError` and the `CommandResult`
-  exit status; verify and refute review findings is H8b below. The descendant-
-  output stall is H15 and the timeout/abort executor teardown effect is FUP-20.
+  exit status; verify and refute review findings is H8b. The descendant-output
+  stall is H15 and the timeout/abort executor teardown effect is FUP-20.
 - H4: Safe isolated defaults: isolated mode grants exactly the tools an agent
   declares and denies the rest; `write` permission rules normalize to `edit` in
   both modes; `permissions: []` is treated as omitted; an omitted `tools` list

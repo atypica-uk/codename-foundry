@@ -404,13 +404,15 @@ const workflow = defineWorkflow({
   value is discarded; a mismatch is `ARTIFACT_VALIDATION_FAILED`.
   `produces.name` must differ from the `findings` name.
 - **Fail closed.** The first verifier failure, invalid verdict or unexpected
-  abort fails the node and stores **no aggregate**; completed verifier usage is
-  still added to the workflow. A caller `signal` abort instead completes the
-  workflow as aborted, with no `verify.failed`. A verifier run's own error code
-  and kind are preserved (`BUDGET_EXCEEDED`, `MODEL_UNAVAILABLE`,
-  `RUNTIME_BOOT_FAILED`, and so on); `VERIFY_FAILED` is reserved for an
-  unparseable verdict and an unexpected abort, and is a new non-retryable
-  environment code. Invalid findings are `ARTIFACT_VALIDATION_FAILED`, an
+  abort fails the node and stores **no aggregate**; usage from every captured
+  verifier run (completed, failed or aborted in-flight) is still added to the
+  workflow. A caller `signal` abort instead completes the workflow as aborted,
+  with no `verify.failed`. A verifier run's own error code and kind are preserved
+  (`BUDGET_EXCEEDED`, `MODEL_UNAVAILABLE`, `RUNTIME_BOOT_FAILED`, and so on);
+  `VERIFY_FAILED` is used for an unparseable verdict, an unexpected abort and
+  internal verifier failures (a scenario throw, completion-sink error, missing
+  terminal event or pool rejection), and is a new non-retryable environment
+  code. Invalid findings are `ARTIFACT_VALIDATION_FAILED`, an
   unavailable findings name is `INVALID_DESCRIPTOR` at definition time, an
   unknown agent is `UNKNOWN_AGENT`, and an exhausted workflow remainder is
   `BUDGET_EXCEEDED` before `verify.started`.
@@ -456,11 +458,13 @@ import type { VerifyResult } from "@foundry/core";
 A repair loop can then repeat review → verify → fix. When `confirmed` is empty,
 the fix step is skipped and the loop can converge on the review's clean verdict.
 
-A verify node emits `verify.started`, then `verify.finding.completed` as each
-verifier finishes, then exactly one of `verify.completed` (with the aggregate
-artifact), `verify.failed` (with a `WorkflowError` whose `stepID` is the verify
-id) or `verify.skipped`. Loop tags (`loopID`/`iteration`) are included inside a
-loop. A caller abort emits no terminal verify event.
+A skipped verify node emits only `verify.skipped`; it does not emit
+`verify.started`. Otherwise a verify node emits `verify.started`, then
+`verify.finding.completed` as each verifier finishes, then exactly one of
+`verify.completed` (with the aggregate artifact) or `verify.failed` (with a
+`WorkflowError` whose `stepID` is the verify id). Loop tags
+(`loopID`/`iteration`) are included inside a loop. A caller abort emits no
+terminal verify event.
 
 > **Security:** findings are untrusted text from another agent, and `confirmed`
 > and `reason` are untrusted too — they are fed into a repair prompt. Treat them

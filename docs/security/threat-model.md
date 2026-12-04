@@ -135,10 +135,11 @@ session operations, and receives events.
   verifier per review finding with bounded concurrency and stores confirmed and
   refuted survivors. Each verifier is an ordinary agent run in the same trust
   domain as the review and repair steps. The node fails closed on a verifier
-  failure or invalid verdict and captures usage from completed runs. In isolated
-  mode a verifier can read workspace secrets just like any other agent; use
-  capabilities and a read-only tool set to reduce exposure, not to create a
-  boundary.
+  failure or invalid verdict and captures usage from every verifier run that
+  reports it, including completed, failed and caller-aborted in-flight runs
+  (including a failing run's `run.failed.usage`). In isolated mode a verifier can
+  read workspace secrets just like any other agent; use capabilities and a
+  read-only tool set to reduce exposure, not to create a boundary.
 - A run, step or workflow may carry an opt-in `Budget` (`maxCost`, `maxTokens`,
   `maxTurns`, `maxDurationMs`), and every run records usage. The runtime
   interrupts the session and fails `BUDGET_EXCEEDED` when a limit is reached.

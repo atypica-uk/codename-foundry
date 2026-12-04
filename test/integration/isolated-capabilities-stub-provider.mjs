@@ -321,7 +321,7 @@ const server = createServer((request, response) => {
     if (request.method === "POST" && (request.url ?? "").endsWith("/chat/completions")) {
       const model = parsed.model ?? "gpt-4o";
       const step = stepName(parsed, false);
-      if (reviewRequested(parsed, false)) {
+      if (!isTitleRequest(parsed, false) && reviewRequested(parsed, false)) {
         sendChatText(
           response,
           model,
@@ -334,7 +334,7 @@ const server = createServer((request, response) => {
         );
         return;
       }
-      const marker = verifyMarker(parsed, false);
+      const marker = isTitleRequest(parsed, false) ? undefined : verifyMarker(parsed, false);
       if (marker !== undefined) {
         const verdict = marker.includes("finding-a")
           ? { verdict: "confirmed", reason: "reproduced" }
@@ -363,7 +363,7 @@ const server = createServer((request, response) => {
     if (request.method === "POST" && (request.url ?? "").endsWith("/responses")) {
       const model = parsed.model ?? "gpt-4o";
       const step = stepName(parsed, true);
-      if (reviewRequested(parsed, true)) {
+      if (!isTitleRequest(parsed, true) && reviewRequested(parsed, true)) {
         sendResponsesText(
           response,
           model,
@@ -375,7 +375,7 @@ const server = createServer((request, response) => {
         );
         return;
       }
-      const marker = verifyMarker(parsed, true);
+      const marker = isTitleRequest(parsed, true) ? undefined : verifyMarker(parsed, true);
       if (marker !== undefined) {
         const verdict = marker.includes("finding-a")
           ? { verdict: "confirmed", reason: "reproduced" }
