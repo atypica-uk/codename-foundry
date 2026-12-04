@@ -21,10 +21,15 @@ import { defineWorkflow } from "../../src/orchestration/workflow";
 import { runWorkflow, streamWorkflow } from "../../src/orchestration/run";
 import type { RepoState } from "../../src/runtime/repoState";
 import type { CapabilitySet } from "../../src/runtime/capabilities";
+import type { CommandResult } from "../../src/runtime/command";
 import { createFoundry } from "../../src/runtime/foundry";
 import { resolveIsolatedConfig } from "../../src/runtime/isolated/config";
 import { GUARD_PLUGIN_ID, generateOpenCodeConfig } from "../../src/runtime/isolated/configFile";
-import { startContainerSet, type IsolatedContainer } from "../../src/runtime/isolated/container";
+import {
+  createExecutor,
+  startContainerSet,
+  type IsolatedContainer,
+} from "../../src/runtime/isolated/container";
 import { createControlClient } from "../../src/runtime/isolated/controlClient";
 import { createUnixFetch } from "../../src/runtime/isolated/fetch";
 import { buildManifest } from "../../src/runtime/isolated/manifest";
@@ -1341,6 +1346,271 @@ describeIntegration("isolated container integration", () => {
       if (isolatedInfo !== undefined && existsSync(isolatedInfo.ipcDir)) {
         rmSync(isolatedInfo.ipcDir, { recursive: true, force: true });
       }
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 600_000);
+
+  it("runs command gates in the container and never on the host", async () => {
+    ensureImage();
+
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-command-gate-integration-"));
+    const marker = join(tmpdir(), `foundry-gate-${randomBytes(6).toString("hex")}`);
+    rmSync(marker, { force: true });
+    let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+    let resolvedInfo: ReturnType<typeof resolveIsolatedConfig> | undefined;
+    let ipcDir: string | undefined;
+    let executorCreates = 0;
+    let hostStarts = 0;
+
+    try {
+      const policy = defineModelPolicy({
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced",
+      });
+      const agent = defineAgent({
+        id: "gate",
+        description: "Command gate integration agent",
+        system: "You are the command gate integration probe.",
+        tools: ["read"],
+        mode: "primary",
+      });
+
+      foundry = await createFoundry(
+        {
+          modelPolicy: policy,
+          agents: [agent],
+          runtime: {
+            mode: "isolated",
+            workspace,
+            image,
+            proxy: { credentials: { [providerName]: providerKey } },
+          },
+        },
+        {
+          __createExecutor: (resolved, manifest, configContent) => {
+            executorCreates += 1;
+            resolvedInfo = resolved;
+            const executor = createExecutor(resolved, manifest, configContent);
+            return {
+              async start() {
+                const started = await executor.start();
+                ipcDir = started.ipcDir;
+                return started;
+              },
+              exec: (input) => executor.exec(input),
+              close: () => executor.close(),
+            };
+          },
+          __onIsolatedStart: async () => {
+            hostStarts += 1;
+          },
+        },
+      );
+
+      const successFlow = defineWorkflow({
+        id: "command-success",
+        output: "gate",
+        steps: [
+          {
+            type: "command",
+            id: "gate",
+            command: "node",
+            args: ["-e", "process.stdout.write('ok')"],
+            produces: { name: "gate" },
+          },
+        ],
+      });
+      const successEvents: WorkflowEvent[] = [];
+      let successResult: Awaited<ReturnType<typeof runWorkflow>> | undefined;
+      for await (const event of streamWorkflow(foundry, successFlow, {
+        prompt: "run the successful command gate",
+        directory: workspace,
+      })) {
+        successEvents.push(event);
+        if (event.type === "workflow.completed") successResult = event.result;
+      }
+
+      const successArtifact = successResult?.artifacts.gate as CommandResult | undefined;
+      expect(successResult?.status).toBe("completed");
+      expect(successArtifact).toMatchObject({
+        command: "node",
+        args: ["-e", "process.stdout.write('ok')"],
+        cwd: ".",
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        stdout: "ok",
+        stderr: "",
+        truncated: { stdout: false, stderr: false },
+      });
+      expect(successArtifact?.durationMs).toBeGreaterThanOrEqual(0);
+      expect(successResult?.output).toEqual(successArtifact);
+      const successCompleted = successEvents.find((event) => event.type === "command.completed");
+      if (successCompleted?.type !== "command.completed") {
+        throw new Error("expected command.completed");
+      }
+      expect(successCompleted.failed).toBe(false);
+      expect(successCompleted.artifact).toEqual({ name: "gate", value: successArtifact });
+
+      const failFlow = defineWorkflow({
+        id: "command-fail",
+        steps: [
+          {
+            type: "command",
+            id: "gate",
+            command: "node",
+            args: ["-e", "process.exit(3)"],
+            produces: { name: "gate" },
+          },
+        ],
+      });
+      const failEvents: WorkflowEvent[] = [];
+      for await (const event of streamWorkflow(foundry, failFlow, {
+        prompt: "run the failing command gate",
+        directory: workspace,
+      })) {
+        failEvents.push(event);
+      }
+
+      const failed = failEvents.find((event) => event.type === "command.failed");
+      if (failed?.type !== "command.failed") throw new Error("expected command.failed");
+      expect(failed.error.code).toBe("COMMAND_FAILED");
+      expect(failed.error.stepID).toBe("gate");
+      expect(failed.error.details).toMatchObject({
+        exitCode: 3,
+        signal: null,
+        timedOut: false,
+      });
+      expect(failEvents.some((event) => event.type === "command.completed")).toBe(false);
+      expect(failEvents.at(-1)?.type).toBe("workflow.failed");
+
+      const continueFlow = defineWorkflow({
+        id: "command-continue",
+        steps: [
+          {
+            type: "command",
+            id: "failing",
+            command: "node",
+            args: ["-e", "process.exit(3)"],
+            produces: { name: "failing" },
+            failOnError: false,
+          },
+          {
+            type: "command",
+            id: "after",
+            command: "node",
+            args: ["-e", "process.stdout.write('after')"],
+            produces: { name: "after" },
+          },
+        ],
+      });
+      const continueEvents: WorkflowEvent[] = [];
+      let continueResult: Awaited<ReturnType<typeof runWorkflow>> | undefined;
+      for await (const event of streamWorkflow(foundry, continueFlow, {
+        prompt: "continue after a tolerated command failure",
+        directory: workspace,
+      })) {
+        continueEvents.push(event);
+        if (event.type === "workflow.completed") continueResult = event.result;
+      }
+
+      const failingArtifact = continueResult?.artifacts.failing as CommandResult | undefined;
+      const afterArtifact = continueResult?.artifacts.after as CommandResult | undefined;
+      expect(continueResult?.status).toBe("completed");
+      expect(failingArtifact?.exitCode).toBe(3);
+      expect(failingArtifact?.signal).toBeNull();
+      expect(afterArtifact?.stdout).toBe("after");
+      expect(afterArtifact?.exitCode).toBe(0);
+      const continueCompleted = continueEvents.filter(
+        (event) => event.type === "command.completed",
+      );
+      expect(continueCompleted.map((event) => [event.commandID, event.failed])).toEqual([
+        ["failing", true],
+        ["after", false],
+      ]);
+
+      const repairScript = [
+        'const fs = require("node:fs");',
+        `const marker = ${JSON.stringify(marker)};`,
+        'if (!fs.existsSync(marker)) { fs.writeFileSync(marker, "first"); process.exit(1); }',
+        "process.exit(0);",
+      ].join("\n");
+      const repairFlow = defineWorkflow({
+        id: "command-repair",
+        steps: [
+          {
+            type: "loop",
+            id: "repair",
+            maxIterations: 2,
+            until: ({ artifacts }) =>
+              (artifacts.gate as CommandResult | undefined)?.exitCode === 0,
+            steps: [
+              {
+                type: "command",
+                id: "gate",
+                command: "node",
+                args: ["-e", repairScript],
+                produces: { name: "gate" },
+                failOnError: false,
+              },
+            ],
+          },
+        ],
+      });
+      const repairEvents: WorkflowEvent[] = [];
+      let repairResult: Awaited<ReturnType<typeof runWorkflow>> | undefined;
+      for await (const event of streamWorkflow(foundry, repairFlow, {
+        prompt: "repair until the command gate passes",
+        directory: workspace,
+      })) {
+        repairEvents.push(event);
+        if (event.type === "workflow.completed") repairResult = event.result;
+      }
+
+      expect(repairResult?.status).toBe("completed");
+      expect(repairResult?.loops?.repair).toEqual({ iterations: 2, converged: true });
+      expect((repairResult?.artifacts.gate as CommandResult | undefined)?.exitCode).toBe(0);
+      const repairStarted = repairEvents
+        .filter((event) => event.type === "command.started")
+        .map((event) => [event.loopID, event.iteration]);
+      expect(repairStarted).toEqual([
+        ["repair", 0],
+        ["repair", 1],
+      ]);
+      const repairCompleted = repairEvents.filter(
+        (event) => event.type === "command.completed",
+      );
+      expect(
+        repairCompleted.map((event) => [
+          (event.artifact.value as CommandResult).exitCode,
+          event.failed,
+        ]),
+      ).toEqual([
+        [1, true],
+        [0, false],
+      ]);
+      expect(existsSync(marker)).toBe(false);
+
+      expect(hostStarts).toBe(0);
+      expect(executorCreates).toBe(1);
+      if (resolvedInfo === undefined) throw new Error("isolated executor was not created");
+      if (ipcDir === undefined) throw new Error("isolated executor did not start");
+      const instance = resolvedInfo.networkName.replace(/^foundry-/, "");
+      const managedIpcDir = ipcDir;
+      await foundry.close();
+      foundry = undefined;
+      expect(existsSync(managedIpcDir)).toBe(false);
+      expect(labelled("ps", instance)).toEqual([]);
+      expect(labelled("network ls", instance)).toEqual([]);
+    } finally {
+      try {
+        await foundry?.close();
+      } catch {}
+      rmSync(marker, { force: true });
       rmSync(workspace, { recursive: true, force: true });
     }
   }, 600_000);

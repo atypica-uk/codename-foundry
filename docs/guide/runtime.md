@@ -55,7 +55,8 @@ server cannot be reached, boot fails with a `FoundryError` code
 **Isolated.** Run the agent and its OpenCode host in a credential-free container
 with no network of its own. A sidecar proxy holds the provider API keys, and
 repository OpenCode configuration, plugins, MCP servers and instruction files are
-not loaded. This is the mode to use for an untrusted repository; the
+not loaded. Harness-run command gates execute inside the agent container, never
+on the host. This is the mode to use for an untrusted repository; the
 [isolated executor](#isolated-executor) section covers configuration, image
 build, credentials, transport and the honest boundaries.
 
@@ -395,6 +396,79 @@ Use it for review and downstream steps, not as attestation. See the
 [threat model](../security/threat-model.md) and
 [workflow repo artifacts](workflows.md#repo-state-artifacts).
 
+### Harness-run commands
+
+`Foundry.runCommand` runs one command in the runtime's trust domain and returns
+its structured result. Workflow command nodes use this seam; a direct caller can
+use it too:
+
+```ts
+import type { CommandResult } from "@foundry/core";
+
+const result: CommandResult = await foundry.runCommand({
+  command: "npm",
+  args: ["test"],
+  directory: "/srv/checkout",
+  cwd: "packages/app",   // relative to directory; default "."
+  timeoutMs: 120_000,    // default 300_000; integer 1..1_800_000
+});
+console.log(result.exitCode, result.stdout);
+```
+
+```ts
+interface CommandInput {
+  command: string;
+  args?: readonly string[];
+  directory: string;     // host run directory
+  cwd?: string;          // relative to directory; default "."
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+```
+
+- **Embedded.** `spawn` runs the command on the host in
+  `realpath(directory)/cwd` with the caller's environment. There is no implicit
+  shell: `command` and `args` stay separate. The child runs in its own process
+  group; a timeout or caller abort kills that group with `SIGKILL`.
+- **Isolated.** The host resolves and confines the run directory, maps it into
+  `/workspace`, and runs `docker exec -w <container cwd> <agent container>
+  <command> <args>`. The host never executes the command and the control socket
+  is never used, so the agent cannot reach a command endpoint through it. The
+  command inherits the container's environment, not the host's.
+- **Client.** `runCommand` is rejected with `INVALID_DESCRIPTOR`; there is no
+  command API on a remote server.
+- **Command-only boot.** A command starts only the executor: the container set
+  (proxy and agent) comes up, but the OpenCode server, control client and model
+  readiness are not started. A later agent step reuses the same container set. A
+  command after `Foundry.close()` is `RUNTIME_BOOT_FAILED`; a failed or
+  torn-down executor also reports `RUNTIME_BOOT_FAILED`, and a later call may
+  start a fresh executor.
+- **Bounds.** `cwd` must be relative, must not contain `..`, and must resolve
+  inside the run directory through `realpath`; a symlink escape or missing
+  directory is `INVALID_DESCRIPTOR`. `stdout`/`stderr` are captured up to 1 MiB
+  each, then drained and flagged via `truncated`; truncation is not a failure.
+  The default timeout is 5 minutes and the maximum is 30 minutes.
+- **Timeout and abort.** A timeout returns a result with `timedOut: true`,
+  `exitCode: null` and `signal: null`; an abort rejects with `AbortError`. In
+  embedded mode the process group is killed. In isolated mode the executor and
+  its container set are **torn down**, so the command cannot keep mutating the
+  workspace after the workflow moves on; the next command may start a fresh
+  executor. A timed-out or aborted command is always fatal in a workflow, even
+  with `failOnError: false`.
+- **Failure codes.** A launch failure (for example `ENOENT` embedded, or a
+  Docker CLI/daemon failure and reserved exit codes 125–127 isolated) is
+  `COMMAND_FAILED` and fatal. A completed non-zero exit or signal-killed process
+  is also `COMMAND_FAILED`, but only gates the workflow when `failOnError` is
+  true. The artifact is still stored when it is tolerated.
+- **No usage.** Commands contribute no token, cost or turn usage, but their
+  wall-clock time counts toward the workflow's duration.
+
+The command is **trusted workflow configuration**, not agent input. In embedded
+mode it runs with the caller's privileges; in isolated mode the container is the
+boundary, not the absence of a shell or the starting cwd. See the
+[threat model](../security/threat-model.md) and
+[workflow command gates](workflows.md#harness-run-command-gates).
+
 ### Readiness
 
 After both containers start, Foundry polls the authenticated agent until:
@@ -458,6 +532,13 @@ repository OpenCode configuration and instructions, and general egress. It does
   endpoint itself. Treat captured `status` and `diff` as sensitive data and as
   convenience, not attestation. Capture is unsupported in embedded and client
   mode by design.
+- **Harness command gates are trusted configuration.** `Foundry.runCommand`
+  does not take agent input, but a workflow author can run any command the mode
+  can; in embedded mode that is the caller's host, and in isolated mode it is
+  arbitrary code inside the jail. Command `stdout`/`stderr` can contain secrets,
+  and a timeout or abort tears down the shared isolated executor (so any
+  concurrent work on the same `Foundry` is affected). The cwd confines the
+  starting point, not what an explicit shell does.
 - **The container runtime is trusted.** Docker/Podman and its daemon are
   privileged, and a caller-supplied image is trusted. A hard kill can leave
   labelled containers, the network and the IPC directory behind; the runtime

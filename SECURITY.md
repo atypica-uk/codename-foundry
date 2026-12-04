@@ -47,6 +47,9 @@ otherwise.
   channel and state, repository-state capture (the container module, control
   endpoint and host response validation), the model proxy, the host↔agent
   handshake, the transport relays, generated configuration, and the image build.
+- Harness-run command execution (`Foundry.runCommand` and workflow command
+  gates), including the embedded host path, the isolated `docker exec` path,
+  output bounds, cwd confinement and timeout/abort teardown.
 - Budget validation and usage accounting (limits and the usage record) as
   documented operational guardrails.
 - The documented defaults themselves, including implicit allow-all permissions
@@ -74,6 +77,10 @@ otherwise.
 - Treating a captured repository state (`RepoState`) as tamper-evident proof of
   what an agent did, or sending its `diff`/`status` to a provider you would not
   send the repository to. Capture is documented as best-effort and sensitive.
+- The content, safety or side effects of a command a caller puts in a workflow
+  or passes to `Foundry.runCommand`. Commands are trusted configuration, like
+  custom tools; embedded commands run with the caller's privileges and isolated
+  commands run inside the jail. Their `stdout`/`stderr` are sensitive.
 - Relying on `Budget` as a security boundary. Budgets are operational guardrails:
   an in-flight provider step can overshoot, a provider can under-report usage, an
   ignored interrupt keeps running until the host stops, and subagent sessions in
@@ -90,6 +97,10 @@ in headless runs: unmatched actions become `ask`, which Foundry cannot answer.
 OpenCode also loads project-scoped configuration, plugins and MCP servers from
 the run directory **and its ancestors**; Foundry's tool and permission settings
 do not constrain those, and they execute with the caller's privileges.
+Harness-run command gates and `Foundry.runCommand` also execute on the host with
+the caller's environment and privileges, outside the agent's tool allowlist and
+permission rules. They are trusted workflow configuration, not agent input, but
+their output is sensitive.
 
 **Client.** Foundry connects to a remote OpenCode server. Local `tools` and
 `permissions` are inert; the remote server's configuration runs, and its
@@ -124,7 +135,13 @@ fails closed. A run or step can additionally opt in to repository-state capture;
 the container runs a fixed set of read-only Git commands and the host caps and
 validates the response, so the host never runs Git on the agent's worktree.
 Capture is best-effort, not tamper-evident, and its `status`/`diff` can contain
-secrets; embedded and client mode reject it. Startup inspects the locally built
+secrets; embedded and client mode reject it. Harness-run command gates execute
+inside the agent container through `docker exec` from the host, never on the
+host and never through the control socket; the agent cannot invoke that path,
+and client mode rejects command workflows. A command inherits the container's
+trust domain and may be repository code; a timeout or abort tears down the
+executor/container set so it cannot outlive the step, which also affects
+concurrent work on the same `Foundry`. Startup inspects the locally built
 image (it never pulls) and
 fails closed with `RUNTIME_BOOT_FAILED` unless the guard, agents, models and
 control health are ready.
@@ -138,6 +155,9 @@ orphan containers, the network and IPC directories, and the runtime does not rea
 them automatically. Per-turn capabilities are defense-in-depth, not a boundary:
 the agent can read its control token and rewrite or delete its own capability
 state, falling back to the manifest, and path caps do not constrain `shell`.
+Harness commands run as arbitrary code inside the same jail; their cwd confines
+the start, not what an explicit shell does, and their output can contain
+secrets.
 
 Opt-in `Budget`s cap cost, total tokens, model steps and wall-clock per run, step
 and workflow, and every run records usage. They are operational guardrails, not a
