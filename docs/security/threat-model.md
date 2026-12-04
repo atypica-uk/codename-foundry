@@ -1,6 +1,6 @@
 # Foundry Threat Model
 
-**Status:** current as of 2026-12-03. Covers every implemented executor mode:
+**Status:** current as of 2026-12-04. Covers every implemented executor mode:
 `embedded` (default), `client` and `isolated`.
 
 ## 1. What Foundry is
@@ -21,7 +21,7 @@ on and how the caller configures agents and tools.
 
 | Component | Trusted? | Notes |
 | --- | --- | --- |
-| Caller's code and configuration | Trusted | Chooses the directory, agents, tools, model policy, permissions and isolated workspace. |
+| Caller's code and configuration | Trusted | Chooses the directory, agents, tools, model policy, permissions, isolated workspace and workflow commands. |
 | Target repository content | **Untrusted** | May contain prompt injection **and OpenCode project configuration, plugins and MCP servers**. |
 | Agent markdown | Trusted only if you trust its source | Parsed into descriptors and prompts; it is instructions, not executable code. |
 | Custom tools and OpenCode plugins | Trusted only if you trust their source | Executed in-process in embedded/client mode; isolated mode rejects custom tools and does not load repository plugins. |
@@ -33,6 +33,7 @@ on and how the caller configures agents and tools.
 | Model providers | External | Receive prompts, attachments and workflow artifacts. |
 | Events, logs and rendered output | Sensitive | May contain code, file contents, tool input and secrets. |
 | Captured repository state (`RepoState`) | Derived, **sensitive** | Status and diff can contain tracked secrets; best-effort, not tamper-evident. |
+| Command results (`CommandResult`) | Derived, **sensitive** | `stdout`/`stderr`, exit status and duration can contain code, paths and secrets. |
 | Usage records (`RunUsage`) | Derived, **sensitive** | Token, cost, model and tool counts reveal provider, model and activity. |
 
 ## 3. Executor modes
@@ -46,7 +47,10 @@ exist; `permissions` decides whether an action is allowed, denied or asked.
 - Agents that omit `permissions` (or pass an empty list) get a single allow-all
   rule so headless runs do not block on an unanswerable prompt.
 - There is no filesystem jail, command sanitizer, network policy or credential
-  broker. A `shell` tool is a shell in the caller's environment.
+  broker. A `shell` tool is a shell in the caller's environment. A harness-run
+  command gate (`Foundry.runCommand`, `type: "command"`) also runs on the host
+  with the caller's environment and privileges; it is trusted configuration, not
+  agent input, and its `stdout`/`stderr` are sensitive.
 - **The run directory and its ancestors are passed to OpenCode, which loads
   project-scoped configuration from them**: `opencode.json(c)`,
   `.opencode/opencode.json(c)`, local plugins under `.opencode/plugin(s)`, and
@@ -69,6 +73,8 @@ session operations, and receives events.
   remote session with the tier's model.
 - Whether the remote server is isolated, credential-free or network-restricted
   is entirely the server operator's responsibility. Foundry adds no boundary.
+- Command workflows are rejected at entry with `INVALID_DESCRIPTOR`: there is no
+  command API on the remote server, and `when` cannot mask it.
 
 ### Isolated
 
@@ -117,6 +123,13 @@ session operations, and receives events.
   set of read-only Git commands over the authenticated control socket; the host
   never runs Git on the worktree, caps the response, and validates its shape
   before returning it. Capture is opt-in and isolated-only.
+- A workflow may contain a harness-run command gate (`type: "command"`) or call
+  `Foundry.runCommand` directly. Isolated mode runs it with `docker exec` into
+  the agent container from the host, never on the host and never through the
+  control socket; the host does not start the OpenCode server for a command-only
+  run. A timeout or abort tears the executor/container set down so the command
+  cannot outlive the step. The command is trusted configuration, and its output
+  is sensitive.
 - A run, step or workflow may carry an opt-in `Budget` (`maxCost`, `maxTokens`,
   `maxTurns`, `maxDurationMs`), and every run records usage. The runtime
   interrupts the session and fails `BUDGET_EXCEEDED` when a limit is reached.
@@ -134,17 +147,18 @@ session operations, and receives events.
 **It protects:** host credentials and files outside the workspace; repository
 OpenCode configuration, plugins, MCP servers and instruction files; general
 egress (models go through the proxy only); accidental file/network tool use
-through confinement and denial; and the host from executing Git against
-agent-controlled repository metadata during capture.
+through confinement and denial; the host from executing Git against
+agent-controlled repository metadata during capture; and the host from executing
+harness-run command gates, which run in the jail instead.
 
 **It does not protect:** secrets inside the workspace; arbitrary code run by the
 shell inside the container; the local server API, server password, proxy token
 and control token; the scope of the proxy's provider key; an agent that rewrites
 or deletes its own per-turn capability state; the authenticity or secrecy of
-captured repository state; the container daemon or a caller-supplied image;
-orphaned IPC directories after `SIGKILL`; or hard enforcement of budgets and
-usage (they are operational guardrails, not a boundary). Section 7 details these
-boundaries.
+captured repository state; the content or side effects of harness commands and
+their output; the container daemon or a caller-supplied image; orphaned IPC
+directories after `SIGKILL`; or hard enforcement of budgets and usage (they are
+operational guardrails, not a boundary). Section 7 details these boundaries.
 
 ## 4. Threats
 
@@ -375,6 +389,39 @@ paths, and they flow into workflow artifacts and later model calls like any
 other artifact. Embedded and client mode reject capture because there is no jail
 to run Git in (host-side capture would need its own sandbox).
 
+### T16. Harness-run commands
+
+A workflow command node (or `Foundry.runCommand`) is **trusted caller
+configuration**, not agent input: the workflow declares `command` and `args`
+separately and the harness executes them. A caller who runs a hostile workflow
+descriptor is running arbitrary code, exactly as with custom tools. The more
+common case is a trusted workflow running a repository script such as `npm
+test`; that script is repository-controlled code.
+
+In embedded mode the command runs on the host with the caller's environment and
+privileges. In isolated mode it runs through `docker exec` inside the agent
+container, never on the host. The agent cannot invoke this path: the host-side
+`docker exec` is not exposed on the control socket or the agent's server API, and
+the command workflow is rejected at entry in client mode. The command still
+shares the agent container's trust domain, so it can read the container's proxy
+token, control token and local server API, just as the agent can.
+
+The command's starting `cwd` is confined to the run directory and resolved
+through `realpath`, but that only confines the start: an explicit shell can
+change directory inside the container, and the container, not "no shell", is the
+boundary. A command can mutate the workspace, consume container resources, and
+print secrets to `stdout`/`stderr`; the result artifact is as sensitive as agent
+output. A timed-out or aborted isolated command tears down the executor and its
+container set so it cannot keep mutating the workspace, but that also affects
+concurrent work on the same `Foundry`.
+
+**Today:** treat workflow commands as code and run untrusted repositories only in
+isolated mode. The host is protected by the container boundary, not by command
+inspection. Treat `CommandResult.stdout`/`stderr` and its exit status as
+sensitive, and keep the command's output out of providers you would not send the
+repository to. Embedded and client mode do not sandbox or support the command
+path as a jail; client mode rejects it.
+
 ## 5. What Foundry does not protect against
 
 - Embedded and client modes provide no filesystem, process, network or
@@ -387,6 +434,10 @@ to run Git in (host-side capture would need its own sandbox).
 - Repository capture does not prove what the agent did: the agent can rewrite
   history or hide changes, and captured `status`/`diff` can leak secrets. It is
   unsupported in embedded and client mode.
+- Harness-run commands are trusted configuration. Embedded commands run with the
+  caller's privileges, isolated commands run as arbitrary code inside the jail,
+  and their output can leak secrets. The cwd confines the start, not an explicit
+  shell. Client mode rejects command workflows.
 - In every mode: exfiltration through model providers or allowed tool calls;
   resource exhaustion and spend; incorrect, unsafe or vulnerable code written by
   agents; and leaks in event streams and logs.
@@ -416,6 +467,11 @@ For every mode:
 3. Use the smallest `tools` allowlist that can do the job.
 4. Review the agent's changes and tool activity before trusting the result.
 5. Treat event streams and logs as sensitive.
+
+For harness command gates in every mode: treat the descriptor as code, review
+`command`/`args`, expect the command to mutate the workspace, and treat its
+`stdout`/`stderr` as sensitive. Isolated mode runs it in the jail; embedded mode
+runs it on the host; client mode rejects command workflows.
 
 Embedded and client modes:
 
@@ -461,6 +517,10 @@ Isolated mode:
     means no executable tools. Omitted/empty permissions derive from that list,
     and unmatched or `ask` actions deny. Embedded mode still defaults to
     allow-all and can hang on an unmatched `ask`.
+19. Treat workflow commands as repository code and run untrusted repositories only
+    in isolated mode. A timed-out or aborted command tears down the shared
+    executor and container set; that protects the workspace from a command that
+    outlives the step, but it affects any concurrent work on the same `Foundry`.
 
 ## 7. Isolated mode boundaries
 
@@ -488,6 +548,9 @@ Isolated mode:
   container with fixed read-only configuration, never on the host worktree, and
   the host caps and validates the response. Hostile repository metadata cannot
   reach host paths beyond the container's explicit mounts through capture.
+- Host execution surface during harness command gates: the host uses `docker
+  exec` into the agent container; the command never runs on the host and is not
+  reachable through the agent's control socket or server API.
 
 ### Not protected
 
@@ -516,6 +579,13 @@ Isolated mode:
   control token and call the capture endpoint itself. Captured `status` and
   `diff` can contain secrets. Capture is a review convenience, not a proof of
   what happened, and embedded/client mode do not support it.
+- **Harness command side effects and output.** A command is trusted
+  configuration, but it can run repository code, mutate the workspace and print
+  secrets. In isolated mode it shares the container's trust domain, including the
+  proxy token, control token and local server API. Its starting cwd is confined
+  but an explicit shell can change directory. `stdout`/`stderr` and exit status
+  are sensitive. A timeout or abort tears down the shared executor, so it can
+  interrupt other work on the same `Foundry`.
 - **Daemon and image trust.** Docker/Podman and a caller-supplied image are
   trusted.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and

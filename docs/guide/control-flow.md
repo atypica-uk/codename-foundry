@@ -1,21 +1,25 @@
 # Control flow
 
 A workflow's `steps` array is a list of **nodes**. A plain step runs an agent; a
-`loop` node repeats a body of steps; a `parallel` node runs branches
-concurrently. Nodes compose the common orchestration patterns — review/fix
-loops, conditional steps, and review panels.
+`command` node runs a harness command gate; a `loop` node repeats a body of
+steps; a `parallel` node runs branches concurrently. Nodes compose the common
+orchestration patterns — review/fix loops, conditional steps, and review panels.
 
 ```ts
-type WorkflowNode = StepDescriptor | LoopDescriptor | ParallelDescriptor;
+type WorkflowNode = StepDescriptor | CommandDescriptor | LoopDescriptor | ParallelDescriptor;
 ```
+
+A command gate is a node the harness executes itself; its full shape and failure
+rules are in [Workflows](workflows.md#harness-run-command-gates). This page
+covers how command nodes compose with conditions, loops and events.
 
 ## Conditions: `when`
 
-Any step may carry a `when` predicate. It receives the same `WorkflowContext`
-as `prompt` — the workflow `input` and the latest `artifacts` — and returns a
-boolean. When it returns `false`, the step is **skipped**: the runner emits a
-`step.skipped` event and produces no artifact. When `true` (or absent), the step
-runs normally.
+Any step or command node may carry a `when` predicate. It receives the same
+`WorkflowContext` as `prompt` — the workflow `input` and the latest `artifacts` —
+and returns a boolean. When it returns `false`, the node is **skipped**: the
+runner emits a `step.skipped` (or `command.skipped`) event and produces no
+artifact. When `true` (or absent), it runs normally.
 
 ```ts
 {
@@ -37,7 +41,8 @@ the fix step above only runs when the review is blocking.
 
 ## Loops
 
-A loop node repeats a body of plain steps until a predicate is satisfied:
+A loop node repeats a body of steps and command gates until a predicate is
+satisfied:
 
 ```ts
 interface LoopDescriptor {
@@ -45,7 +50,7 @@ interface LoopDescriptor {
   id: string;
   until: (ctx: WorkflowContext) => boolean;
   maxIterations: number;
-  steps: StepDescriptor[];
+  steps: LoopStep[];      // StepDescriptor | CommandDescriptor
 }
 ```
 
@@ -53,18 +58,71 @@ interface LoopDescriptor {
   runs at least once.
 - `maxIterations` is a positive-integer guard: if `until` never becomes true,
   the loop stops after this many iterations and the workflow **continues**.
-- `steps` are plain steps only — no nested loops or parallel groups.
+- `steps` are plain steps or command gates only — no nested loops or parallel
+  groups.
 
 Artifacts written inside a loop are **latest-wins**, so a body step may
 re-produce a name from an earlier iteration (or from before the loop) and later
 steps see the newest value. Events are tagged with the loop id and a 0-based
 iteration index (`loop.started`, `loop.iteration`, `loop.completed`, and
-`loopID`/`iteration` on step events).
+`loopID`/`iteration` on step and command events).
 
 Convergence is reported on the result: `WorkflowResult.loops[loopID]` is
 `{ iterations, converged }`, where `converged` is `true` iff `until` returned
 true and `false` if the loop hit `maxIterations`. The review/fix loop in the
 [agent library](agent-library.md) is the canonical example.
+
+## Command gates in loops
+
+A command gate is the harness's own verdict, so a repair loop uses the recorded
+exit code rather than an agent's claim. Set `failOnError: false` on the command
+or the first non-zero result fails the workflow before `until` is evaluated:
+
+```ts
+import type { CommandResult } from "@foundry/core";
+
+{
+  type: "loop",
+  id: "repair",
+  maxIterations: 3,
+  until: ({ artifacts }) => (artifacts.test as CommandResult).exitCode === 0,
+  steps: [
+    {
+      type: "command",
+      id: "test",
+      command: "npm",
+      args: ["test"],
+      produces: { name: "test" },
+      failOnError: false,
+    },
+    {
+      id: "fix",
+      agent: "engineer",
+      consumes: ["test"],
+      produces: { name: "code" },
+      when: ({ artifacts }) => (artifacts.test as CommandResult).exitCode !== 0,
+      prompt: ({ artifacts }) =>
+        `Tests failed:\n${(artifacts.test as CommandResult).stderr}\nFix the code.`,
+    },
+  ],
+}
+```
+
+- `when` on a command is recomputed each iteration; a false predicate emits
+  `command.skipped` and leaves the previous artifact in place.
+- A tolerated non-zero result is latest-wins and tagged with
+  `loopID`/`iteration`, so `until` sees the run from the iteration that just
+  finished.
+- A caller abort ends the workflow as aborted; a timeout, launch failure,
+  invalid descriptor or schema mismatch fails it, regardless of `failOnError`.
+  These end the workflow instead of feeding another iteration.
+
+Command events are ordered and loop-tagged: `command.started` is followed by
+exactly one of `command.completed`, `command.failed` or `command.skipped` —
+unless the workflow aborts, in which case no terminal command event is emitted.
+A terminal event precedes `loop.completed`; a fatal `command.failed` is followed
+by `workflow.failed`, while an abort completes the workflow with status
+`"aborted"` and emits no `command.failed` event.
 
 ## Parallel groups
 
@@ -86,6 +144,9 @@ interface ParallelDescriptor {
   writes to one name would be ambiguous.
 - Branches may consume artifacts produced **before** the group, but not each
   other's outputs (they run simultaneously; there is no ordering between them).
+- Command nodes are **not** allowed in a parallel group: a command may mutate the
+  workspace, so gates stay sequential. See
+  [Harness-run command gates](workflows.md#harness-run-command-gates).
 
 The runner emits `parallel.started`, then the branches' step events tagged with
 `parallelID` (interleaved in completion order), then
@@ -114,7 +175,8 @@ Budgets follow the node structure; the full shape is in
 - `WorkflowResult.usage` aggregates every completed, failed and aborted step
   once; an abort includes the aborting step. Turn, token, cost, attempts and
   tool counts are summed, `reported` is the OR of the steps, and the aggregate
-  duration is workflow wall-clock.
+  duration is workflow wall-clock. Command gates add no token, cost or turn
+  usage, but their wall-clock time counts toward the workflow duration.
 
 ## Repository capture
 

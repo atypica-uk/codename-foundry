@@ -20,7 +20,7 @@ interface WorkflowDescriptor {
 steps, unique node ids, non-empty `produces.name`, and that every `consumes` name
 is visible when the step runs, among others) and throws a `FoundryError` with
 code `INVALID_DESCRIPTOR` on invalid input. A `WorkflowNode` is a step, a loop,
-or a parallel group.
+a parallel group, or a command gate.
 
 ## Steps
 
@@ -154,6 +154,149 @@ for the direct-run form.
 > rewrite history or hide changes — so use it for review convenience, not as
 > proof of what happened.
 
+## Harness-run command gates
+
+A **command node** is executed by the harness, not by an agent. It turns
+"the agent said the tests pass" into a recorded exit code and output that the
+workflow can gate on:
+
+```ts
+interface CommandDescriptor {
+  type: "command";
+  id: string;
+  command: string;
+  args?: string[];
+  cwd?: string;          // relative to the run directory; default "."
+  timeoutMs?: number;    // default 300_000; integer 1..1_800_000
+  produces: ArtifactSpec;
+  failOnError?: boolean; // default true
+  when?: (ctx: WorkflowContext) => boolean;
+}
+```
+
+```ts
+const verify = defineWorkflow({
+  id: "verify",
+  output: "test",
+  steps: [
+    {
+      type: "command",
+      id: "test",
+      command: "npm",
+      args: ["test"],
+      timeoutMs: 120_000,
+      produces: { name: "test" },
+    },
+  ],
+});
+```
+
+- **Where it runs.** Embedded mode runs the command on the host with the
+  caller's environment. Isolated mode runs it **inside the agent container**,
+  never on the host. Client mode rejects a command workflow at entry with
+  `INVALID_DESCRIPTOR`. See [Runtime](runtime.md#harness-run-commands).
+- **The artifact is the full result.** `artifacts[produces.name]` is a
+  `CommandResult`, not just the exit code:
+
+  ```ts
+  interface CommandResult {
+    command: string;
+    args: string[];
+    cwd: string;           // the relative cwd, never a host/container path
+    exitCode: number | null;
+    signal: string | null;
+    timedOut: boolean;
+    stdout: string;
+    stderr: string;
+    truncated: { stdout: boolean; stderr: boolean };
+    durationMs: number;
+  }
+  ```
+
+  `stdout` and `stderr` are each capped at 1 MiB. Beyond the cap the stream is
+  drained and discarded so the child cannot block, the matching `truncated`
+  flag is set, and truncation is **not** a failure.
+- **No implicit shell.** `command` and `args` are passed separately, so
+  `command: "npm", args: ["test"]` is not `sh -c "npm test"`. An author may
+  invoke a shell explicitly; the mode's trust domain, not the absence of a
+  shell, is the boundary.
+- **`cwd` is relative and confined.** It defaults to `"."` and must resolve
+  inside the run directory. Absolute paths and `..` are rejected at definition;
+  a symlink escape or missing directory is `INVALID_DESCRIPTOR` at execution.
+- **`timeoutMs` is bounded.** The default is 5 minutes; the value must be an
+  integer from 1 ms to 30 minutes.
+- **`failOnError` gates completed failures only.** It defaults to `true`. A
+  completed non-zero exit or signal-killed process fails the workflow with
+  `COMMAND_FAILED`. With `failOnError: false` the result is stored,
+  `command.completed.failed` is `true`, and the workflow continues. A timeout,
+  launch failure, invalid descriptor/cwd or schema mismatch fails the workflow,
+  and a caller abort ends it as aborted, regardless of `failOnError`.
+- **`produces.schema` is validation-only.** When present, the full
+  `CommandResult` must satisfy it, but the parsed value is discarded. The
+  artifact is always the full result, so a schema may validate a subset such as
+  `{ stdout: string }` without stripping the result. A mismatch fails
+  `ARTIFACT_VALIDATION_FAILED`.
+- **Commands are sequential.** They run at the top level and inside loops, one
+  at a time in workflow order, and are rejected inside a `parallel` group
+  because a command may mutate the workspace. They contribute no token, cost or
+  turn usage. Their wall-clock time **does** count toward the workflow's
+  `maxDurationMs` and the aggregate `durationMs`; a command node is not
+  preflight-rejected by the workflow budget because it has its own timeout.
+- **`when` skips without running.** A false predicate emits `command.skipped`
+  and stores no artifact; it is recomputed on every loop iteration.
+
+### Repair loops
+
+A command gate becomes a repair loop by tolerating its failure, inspecting the
+artifact, and stopping when the exit code reaches zero:
+
+```ts
+import type { CommandResult } from "@foundry/core";
+
+{
+  type: "loop",
+  id: "repair",
+  maxIterations: 3,
+  until: ({ artifacts }) => (artifacts.test as CommandResult).exitCode === 0,
+  steps: [
+    {
+      type: "command",
+      id: "test",
+      command: "npm",
+      args: ["test"],
+      produces: { name: "test" },
+      failOnError: false,
+    },
+    {
+      id: "fix",
+      agent: "engineer",
+      consumes: ["test"],
+      produces: { name: "code" },
+      when: ({ artifacts }) => (artifacts.test as CommandResult).exitCode !== 0,
+      prompt: ({ artifacts }) =>
+        `Tests failed:\n${(artifacts.test as CommandResult).stderr}\nFix the code.`,
+    },
+  ],
+}
+```
+
+The artifact is latest-wins, so `until` sees the most recent run. A command
+whose result is tolerated (`failOnError: false`) must still complete within its
+timeout; a timeout or launch failure fails the workflow before the next
+iteration.
+
+Commands emit `command.started`, then exactly one of `command.completed`
+(with the artifact and `failed`), `command.failed` (with a `WorkflowError`
+whose `stepID` is the command id), or `command.skipped`; loop tags are included
+inside a loop. If the workflow aborts, no terminal command event is emitted. A
+fatal command failure is followed by `workflow.failed`.
+
+> **Security:** a command is **trusted workflow configuration**, not agent
+> input. In embedded mode it runs with the caller's privileges; in isolated
+> mode it runs inside the jail. It can mutate the workspace and print secrets,
+> and its `stdout`/`stderr` are sensitive like agent output. The cwd confines
+> where it starts, not what an explicit shell can do.
+
 ## Budgets and usage
 
 A workflow can bound what its steps spend. `StepDescriptor.budget` limits one
@@ -261,7 +404,8 @@ for await (const event of foundry.stream("assistant", { prompt: "…" })) {
 
 To watch step boundaries, switch on the workflow event variants
 (`workflow.started`, `step.started`, `step.completed`, `step.skipped`,
-`artifact.captured`, `loop.*`, `parallel.*`, `workflow.completed`,
+`artifact.captured`, `command.started`, `command.completed`, `command.failed`,
+`command.skipped`, `loop.*`, `parallel.*`, `workflow.completed`,
 `workflow.failed`). An `artifact.captured` event for a repo artifact is emitted
 before that step's `step.completed`.
 

@@ -23,7 +23,7 @@ Nothing queued — pick the next item from `Next`.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | — | L |
+| H8b | Verify and refute step types: a verify step compares the recorded command result with an expected outcome, and a refute step proves a claim false before the workflow continues | [harness command gate design §1, §10](superpowers/specs/2026-12-04-harness-command-gate-design.md#1-intent) | H8a | M |
 | F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 
 ## Later
@@ -53,7 +53,7 @@ Nothing queued — pick the next item from `Next`.
 
 - [ ] npm scope and package name confirmed or renamed ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
 - [ ] GitHub private vulnerability reporting enabled
-- [x] Threat model updated for every implemented executor mode (H7a)
+- [x] Threat model updated for every implemented executor mode and host/container execution surface (H7a, H8a)
 - [x] Per-turn capabilities shipped (H7b)
 - [x] Safe defaults shipped (H4)
 - [x] `SECURITY.md` and threat model in place (H5)
@@ -68,6 +68,15 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H8a: Harness-run command gates: a `type: "command"` workflow node and
+  `Foundry.runCommand` execute in the mode's trust domain (embedded host,
+  isolated `docker exec` inside the agent container, client rejected), with a
+  full `CommandResult` artifact, bounded output and time, confined relative
+  cwd, `failOnError` for completed failures, loop-aware repair gates,
+  validation-only schemas, `command.*` events, guides, threat model and a gated
+  isolated test that proves the host never ran the command (#72–#75). Verify and
+  refute step types remain as H8b. The descendant-output stall is H15 and the
+  timeout/abort executor teardown effect is FUP-20.
 - H4: Safe isolated defaults: isolated mode grants exactly the tools an agent
   declares and denies the rest; `write` permission rules normalize to `edit` in
   both modes; `permissions: []` is treated as omitted; an omitted `tools` list
