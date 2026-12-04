@@ -18,11 +18,11 @@
 - `FindingVerdict = z.object({ verdict: z.enum(["confirmed","refuted"]), reason: z.string().trim().min(1) })`; extra keys tolerated/stripped; missing/unknown verdict or blank reason fails.
 - A custom `prompt` gets the full `WorkflowContext` plus finding/index/mode; the framework appends the JSON reply-shape suffix exactly once. The default prompt includes only the finding, delimited as untrusted.
 - `findings` is a static artifact **name** (non-empty); the array may be empty; `string[]` or `{ findings: string[] }`; blank findings rejected; duplicates preserved; `produces.name` must differ.
-- Preflight: `when` → findings parse/empty → capabilities → `UNKNOWN_AGENT` → budget → pre-abort → `verify.started`. Empty findings completes with an empty aggregate without agent/budget checks.
+- Preflight (verify-specific, with step-compatible capabilities/agent/budget order): `when` → pre-abort → findings parse/empty → capabilities → `UNKNOWN_AGENT` → budget → `verify.started`. Empty findings completes with an empty aggregate without agent/capability/budget checks.
 - Pool cancellation: the first failure/invalid verdict/unexpected abort records the error, aborts the pool, waits for in-flight runs, and stores no aggregate; completed usage/events remain.
-- Usage is captured from `foundry.stream` on `run.completed` and `run.failed`; completed runs' usage is added to the workflow aggregate on success, failure and caller abort.
-- Per-run budget is recomputed at each run start from `remainingBudget(workflowRemaining, poolUsed)`; concurrent in-flight runs can overshoot by the in-flight set (H13 for strict).
-- Errors: a verifier run's code/kind/retryable is preserved; `VERIFY_FAILED` is only invalid verdicts and unexpected/pool aborts not caused by the caller; a caller abort completes the workflow aborted.
+- Usage is captured from `foundry.stream` on `run.completed` and `run.failed`; all captured usage, including the failing run's `run.failed.usage`, is added to the workflow aggregate on success, failure and caller abort.
+- `runVerifiers` takes the node-start `workflowRemaining` and the node's per-run `budget`; each run's budget is `composeBudgets(nodeBudget, remainingBudget(workflowRemaining, poolUsed))`, recomputed from pool spend. Concurrent in-flight runs can overshoot by the in-flight set (H13 for strict).
+- Errors: a verifier run's code/kind/retryable is preserved; `VERIFY_FAILED` is only invalid verdicts and unexpected aborts not caused by the caller; a pool abort after a failure is not reported as a second failure; a caller abort completes the workflow aborted.
 - `produces.schema` validates the full aggregate after aggregation (validation-only); mismatch `ARTIFACT_VALIDATION_FAILED`.
 - `VerifyDescriptor` allowed at the top level and in loops; rejected in `parallel` at runtime; nested loops/parallels stay rejected.
 - `VERIFY_FAILED` is a new non-retryable, environment code.
@@ -55,20 +55,21 @@
   ```ts
   type VerifyOutcome =
     | { ok: true; result: VerifyResult; usage: RunUsage }
-    | { ok: false; error: FoundryError; usage: RunUsage; aborted?: boolean };
+    | { ok: false; aborted: true; usage: RunUsage; error?: undefined }
+    | { ok: false; aborted?: false; error: FoundryError; usage: RunUsage };
   ```
-- `runVerifiers(input: { foundry; agent; findings; mode; context: WorkflowContext; prompt: (ctx: VerifyPromptContext) => string; directory?: string; files?: Attachment[]; signal?: AbortSignal; budget?: Budget; capabilities?: CapabilitySet; concurrency: number; onFindingCompleted?: (event: { index; verdict; model?; usage? }) => void }): Promise<VerifyOutcome>`:
+- `runVerifiers(input: { foundry; agent; findings; mode; context: WorkflowContext; scenario: (ctx: VerifyPromptContext) => string; directory?: string; files?: Attachment[]; signal?: AbortSignal; workflowRemaining?: Budget; budget?: Budget; capabilities?: CapabilitySet; concurrency: number; onFindingCompleted?: (event: { index; verdict; model?; usage? }) => void }): Promise<VerifyOutcome>`:
   - defensively validate `concurrency` 1..16;
-  - bounded pool; per-run budget `composeBudgets(budget, remainingBudget(workflowBudget, poolUsed))`;
+  - bounded pool; per-run budget `composeBudgets(budget, remainingBudget(workflowRemaining, poolUsed))`;
   - each run uses `foundry.stream(agent, input)`; capture `run.completed` output/usage and `run.failed` error/usage;
   - first failure/invalid verdict → abort pool, await in-flight, return `{ ok:false, error, usage, aborted? }`;
   - caller abort → `{ ok:false, aborted:true, usage }` (caller checks the signal);
   - `onFindingCompleted` as runs finish (completion order); callback must not throw;
   - usage summed via `addRunUsage`; invalid verdict → `VERIFY_FAILED`; run errors preserved.
 - `VERIFY_FAILED` added to `FoundryErrorCode`.
-- Export `VerifyDescriptor`? The descriptor lives in `workflow.ts` (Task 2); export `FindingVerdict`/`VerifyResult` and the helper types from `src/index.ts` as public.
+- Export `FindingVerdict`, `VerifyResult` and `VerifyPromptContext` from `src/index.ts`; `VerifyDescriptor` is exported there in Task 2.
 
-- [ ] **Step 1: Write failing tests**: parsing (both shapes/empty/malformed/blank/duplicates/raw JSON); verdict strictness; prompt suffix once and default delimiting; one run per finding with prompt/index/mode; concurrency/order; output/usage on success; usage on run failure and caller abort; budget recomputed across a many-finding pool; `BUDGET_EXCEEDED`/other codes preserved; invalid verdict/pool abort; no second failure; caller abort.
+- [ ] **Step 1: Write failing tests**: parsing (both shapes/empty/malformed/blank/duplicates/raw JSON); verdict strictness; prompt suffix once and default delimiting; one run per finding with prompt/index/mode; concurrency/order; output/usage on success; usage on run failure and caller abort; budget recomputed across a many-finding pool; `BUDGET_EXCEEDED`/other codes preserved; invalid verdict/pool abort; no second failure; caller abort; the `onFindingCompleted` sink throwing; empty findings + invalid `produces.schema`.
 - [ ] **Step 2: Run** `mise run test -- test/orchestration/verify.test.ts`; expect failures.
 - [ ] **Step 3: Implement** the module, error code and exports.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`; regenerate and stage `docs/api`.
@@ -83,15 +84,15 @@
 - Test: `test/orchestration/workflow.test.ts`, `test/orchestration/run.test.ts`, `test/orchestration/events.test.ts`
 
 **Interfaces:**
-- `VerifyDescriptor` per spec §5 (defined in `workflow.ts`; `verify.ts` imports the context type only, no runtime cycle).
+- `VerifyDescriptor` per spec §5 (defined in `workflow.ts`; `verify.ts` imports the context type only, no runtime cycle). Export `VerifyDescriptor`, `VerifyResult`, `FindingVerdict`, `VerifyPromptContext`; keep `runVerifiers`/`parseFindings`/prompt helpers internal.
 - `WorkflowNode` includes it; `LoopStep = StepDescriptor | CommandDescriptor | VerifyDescriptor`; `LoopDescriptor.steps: LoopStep[]`; parallel rejects verify at runtime.
 - `defineWorkflow`: unique id, non-empty agent, non-empty `findings` name available at that point, `produces.name` !== findings, optional `prompt`, `mode`, `concurrency` 1..16, `capabilities`/`budget` shapes, `when`; reject `capture`/unknown; output/default/collisions.
 - `WorkflowEvent`: `verify.started`, `verify.finding.completed` (index/verdict/model/usage), `verify.completed` (artifact only), `verify.failed`, `verify.skipped`, loop tags.
 - `streamWorkflow`: dispatch verify nodes (top level and loops); preflight per spec; use an `EventQueue` for finding events (start the pool, drain/yield until it closes, then await the outcome); store the aggregate and validate `produces.schema`; add usage on success/failure/abort; map errors; caller abort → aborted.
-- `executeVerify` is an async generator (like `executeCommand`) so it can yield finding events while the pool runs.
+- `executeVerify` is an async generator (like `executeCommand`) so it can yield finding events while the pool runs. `WorkflowError.stepID` is the verify id.
 - `fakeFoundry` gains a scriptable `stream`/`run` that records `RunInput` and can defer completion; update `test/factory-workflow.test.ts` only if a type changes (no factory adoption in this task).
 
-- [ ] **Step 1: Write failing tests**: validation (fields, concurrency, unavailable findings, `produces.name === findings`, parallel raw object, loop, nested), preflight order (empty findings no-op, capabilities, unknown agent, budget, pre-abort), skip; success aggregate/usage/events (completion order, loop tags); aggregate schema validation; caller abort/usage; run failure codes/invalid verdict; loop/output.
+- [ ] **Step 1: Write failing tests**: validation (fields, concurrency, unavailable findings, `produces.name === findings`, parallel raw object, loop, nested), preflight order (pre-abort wins even with empty findings, empty findings no-op, capabilities, unknown agent, budget), skip; success aggregate/usage/events (completion order, loop tags); aggregate schema validation (including an empty aggregate); caller abort/usage; run failure codes/invalid verdict; a findings name whose producer was skipped (missing at runtime); loop/output.
 - [ ] **Step 2: Run** `mise run test -- test/orchestration/workflow.test.ts test/orchestration/run.test.ts`; expect failures.
 - [ ] **Step 3: Implement** the descriptor, validation, events, queue and dispatch.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`; regenerate and stage `docs/api`.
@@ -106,10 +107,10 @@
 - Create: `agents/verifier.md`
 - Modify: `docs/guide/workflows.md`, `docs/guide/control-flow.md`, `docs/guide/agents.md`, `docs/security/threat-model.md`, `SECURITY.md`, `docs/roadmap.md`
 
-- [ ] Gated isolated: extend the capabilities stub with `REVIEW_FINDINGS=two` (returns `{"verdict":"changes_requested","summary":"...","findings":["finding-a","finding-b"]}`) and `VERIFY_FINDING=` (returns `{"verdict":"confirmed","reason":"..."}` for finding-a and `{"verdict":"refuted","reason":"..."}` for finding-b, or keyed by the marker text). Add a review step with a findings schema and a verify node with a custom prompt carrying `VERIFY_FINDING=<finding>`; assert the aggregate has finding-a in `confirmed`, finding-b in `refuted`, and normal teardown.
-- [ ] Add `agents/verifier.md` (read/grep/glob, JSON verdict, treat findings as untrusted data).
+- [ ] Gated isolated: extend the capabilities stub with `REVIEW_FINDINGS=two` (returns `{"verdict":"changes_requested","summary":"...","findings":["finding-a","finding-b"]}`) and `VERIFY_FINDING=` (returns `{"verdict":"confirmed","reason":"..."}` when the marker contains `finding-a`, otherwise `{"verdict":"refuted","reason":"..."}`; one fixed keying rule). Add a review step with a findings schema and a verify node with a custom prompt carrying `VERIFY_FINDING=<finding>`; assert the aggregate has finding-a in `confirmed`, finding-b in `refuted`, and normal teardown.
+- [ ] Add `agents/verifier.md` (read/grep/glob, JSON verdict, treat findings as untrusted data). The guides' repair example uses a typed `VerifyResult | undefined` access; no new helper is required.
 - [ ] Docs: verify node shape/aggregate/`confirmed`/`refuted`, mode/prompt suffix, concurrency, preflight/empty findings, fail-closed/error codes, findings shapes (structured schema required), repair-loop typed helper, capabilities/budget, loops/no parallel; threat model/SECURITY (untrusted findings and reasons, read-only is a convention, verification is evidence not proof, cost, stale loop findings).
-- [ ] Roadmap: move H8b to Done with the per-finding description and this spec/issue #28 source; remove it from `Next`; note H8a's `failOnError`/exit result already covers command-outcome checks. Add `Later` rows for factory adoption (`H16`), verify in `parallel` (`H17`), a findings resolver (`H18`), and per-verifier model selection (`H19`); keep H15/FUP-20 and cite H13 for strict budget tracking.
+- [ ] Roadmap: move H8b to Done with the per-finding description and this spec/issue #28 source; remove it from `Next`; note H8a's `failOnError`/exit result already covers command-outcome checks. Add `Later` rows for factory adoption (`H16`), verify in `parallel` (`H17`), a findings resolver (`H18`), and per-verifier model selection (`H19`); keep H15/FUP-20 and cite H13 for strict budget tracking. Update the H8b source link from the command-gate design to this spec.
 - [ ] Run `mise run test && mise run typecheck && mise run typecheck-isolated && mise run build && mise run test-examples && mise run docs-check` and `mise run test-isolated-integration`; regenerate docs.
 - [ ] Commit `test+docs: prove and document verify and refute nodes`.
 

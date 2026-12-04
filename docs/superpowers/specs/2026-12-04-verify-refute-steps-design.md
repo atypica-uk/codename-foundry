@@ -129,30 +129,33 @@ interface VerifyResult {
 `streamWorkflow` dispatches a verify node before agent steps (and inside loops).
 
 1. `when` false → `verify.skipped`, no artifact.
-2. Resolve and validate the findings artifact. Malformed → `verify.failed`
-   `ARTIFACT_VALIDATION_FAILED` (or `INVALID_DESCRIPTOR` for an unavailable
-   name at definition time).
-3. If the findings array is empty → `verify.started` (`findings: 0`) and
-   `verify.completed` with an empty aggregate; no runs.
-4. Resolve capabilities (node ∩ workflow input); invalid → `INVALID_DESCRIPTOR`.
-5. Unknown agent → `UNKNOWN_AGENT`.
-6. Budget: an exhausted workflow remainder → `BUDGET_EXCEEDED` before
-   `verify.started`. For each run, the effective budget is recomputed at that
-   run's start:
-   `composeBudgets(node.budget, remainingBudget(workflowRemaining, poolUsed))`,
-   where `poolUsed` is the usage of completed runs. Sequential batches therefore
-   cannot multiply the node-start remainder. Concurrent in-flight runs can still
+2. If `input.signal` is already aborted → complete aborted without
+   `verify.started` (this wins even for empty findings).
+3. Resolve and validate the findings artifact. Malformed/missing →
+   `verify.failed` `ARTIFACT_VALIDATION_FAILED` (or `INVALID_DESCRIPTOR` for an
+   unavailable name at definition time).
+4. If the findings array is empty → `verify.started` (`findings: 0`) and
+   `verify.completed` with an empty aggregate; no runs, no capabilities/agent/
+   budget checks. The empty aggregate still passes `produces.schema` or fails
+   `ARTIFACT_VALIDATION_FAILED`.
+5. Resolve capabilities (node ∩ workflow input); invalid → `INVALID_DESCRIPTOR`.
+6. Unknown agent → `UNKNOWN_AGENT`.
+7. Budget: an exhausted workflow remainder → `BUDGET_EXCEEDED` before
+   `verify.started`. `runVerifiers` receives the node-start
+   `workflowRemaining` (the remainder after earlier workflow usage) and the
+   node's per-run `budget`; for each run it computes
+   `composeBudgets(nodeBudget, remainingBudget(workflowRemaining, poolUsed))`,
+   where `poolUsed` is the usage of completed runs. Sequential batches cannot
+   multiply the node-start remainder. Concurrent in-flight runs can still
    overshoot by up to the in-flight set; a strict shared tracker is H13.
-7. If `input.signal` is already aborted → complete aborted without
-   `verify.started`.
 8. Emit `verify.started`; run one verifier per finding with bounded concurrency.
 
 Each run uses `foundry.stream` (not `run`) so usage is captured from both
 `run.completed` and `run.failed` events:
-`foundry.stream(agent, { prompt: prompt(ctx) + suffix, directory, files, signal:
-combined, budget: perRunBudget, capabilities })`. The pool's own
-`AbortController` is combined with `input.signal`. Results are stored by input
-index.
+`foundry.stream(agent, { prompt: scenario(ctx) + suffix, directory, files,
+signal: combined, budget: perRunBudget, capabilities })`. The pool's own
+`AbortController` is combined with `input.signal` using `AbortSignal.any` (no
+listener leaks). Results are stored by input index.
 
 ### Cancellation and usage
 
@@ -174,7 +177,8 @@ failure.
   `RUNTIME_BOOT_FAILED`), with the verifier index in details.
 - `VERIFY_FAILED` (new; kind environment, non-retryable) is reserved for an
   unparseable/invalid verdict and an aborted run not caused by the caller or
-  the pool.
+  the pool. Error details use `{ index }` (0-based); raw verdict output is not
+  included.
 - Missing/invalid findings → `ARTIFACT_VALIDATION_FAILED`; unavailable name →
   `INVALID_DESCRIPTOR`; unknown agent → `UNKNOWN_AGENT`; exhausted budget →
   `BUDGET_EXCEEDED`.
@@ -200,11 +204,15 @@ failure.
   - `verify.failed { workflowID, verifyID, error, loopID?, iteration? }`
   - `verify.skipped { workflowID, verifyID, loopID?, iteration? }`
 - Finding events stream through a queue drained by `executeVerify` while the
-  pool runs, so long pools report progress instead of buffering.
+  pool runs, so long pools report progress instead of buffering. The
+  `onFindingCompleted` sink is internal and must not throw; if it does, the
+  pool fails `VERIFY_FAILED`.
 - Usage from every verifier run is added to `WorkflowResult.usage`; the
-  aggregate is in `WorkflowResult.artifacts`.
-- A repair step consumes the aggregate via a typed helper, for example
-  `when: ({ artifacts }) => confirmed(artifacts.verified).length > 0`.
+  aggregate is in `WorkflowResult.artifacts`. `workflow.output` may reference
+  the aggregate; the default output handles a trailing verify node.
+- `WorkflowError.stepID` is the verify id for verify failures.
+- A repair step consumes the aggregate, for example
+  `when: ({ artifacts }) => ((artifacts.verified as VerifyResult | undefined)?.confirmed.length ?? 0) > 0`; the guides show the typed shape.
 - Commands and verify nodes are not budget-preflighted as agent steps; verify
   has its own preflight and per-run budgets. The workflow aggregate duration
   includes the pool's wall-clock.
