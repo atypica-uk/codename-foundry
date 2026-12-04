@@ -46,7 +46,14 @@ import { buildManifest, type AgentManifest } from "./isolated/manifest";
 import { mapWorkspacePath } from "./isolated/workspace";
 import { newID } from "./ids";
 import { validateRepoCapture, type RepoCapture, type RepoState } from "./repoState";
-import { runHostCommand, type CommandInput, type CommandResult } from "./command";
+import {
+  DEFAULT_GATE_TIMEOUT_MS,
+  resolveCommandCwd,
+  runHostCommand,
+  validateCommandInput,
+  type CommandInput,
+  type CommandResult,
+} from "./command";
 
 const HINT_DEADLINE_MS = 250;
 const FINAL_DEADLINE_MS = 5000;
@@ -87,6 +94,11 @@ interface FoundryInternals {
     controlSocketPath: string;
     controlToken: string;
   }) => void | Promise<void>;
+}
+
+interface BootedExecutor {
+  executor: Executor;
+  started: Awaited<ReturnType<Executor["start"]>>;
 }
 
 interface AttemptState {
@@ -192,6 +204,14 @@ function combineAbortSignals(
     signal.addEventListener("abort", () => controller.abort(), { once: true });
   }
   return controller.signal;
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function commandAbortError(): DOMException {
+  return new DOMException("The command was aborted", "AbortError");
 }
 
 interface RunDeadline {
@@ -371,7 +391,9 @@ export async function createFoundry(
   const validatedDirectories = new Set<string>();
   let host: Host | undefined = internals.__host;
   let hostPromise: Promise<Host> | undefined;
-  let activeExecutor: Executor | undefined;
+  let executorState: BootedExecutor | undefined;
+  let executorPromise: Promise<BootedExecutor> | undefined;
+  let executorGeneration = 0;
   let controlClient: ControlClient | undefined;
   let closed = false;
 
@@ -382,50 +404,113 @@ export async function createFoundry(
     });
   }
 
-  async function startIsolatedHost(): Promise<Host> {
+  function createIsolatedExecutor(): Executor {
     if (!isolatedDeps) throw isolatedClosed();
     const { resolved, manifest, configContent } = isolatedDeps;
-    const executor = internals.__createExecutor
+    return internals.__createExecutor
       ? internals.__createExecutor(resolved, manifest, configContent)
       : createExecutor(resolved, manifest, configContent);
-    activeExecutor = executor;
+  }
+
+  async function closeExecutor(): Promise<void> {
+    const current = executorState;
+    executorState = undefined;
+    executorPromise = undefined;
+    if (current === undefined) return;
     try {
-      const started = await executor.start();
-      if (closed) throw isolatedClosed();
+      await current.executor.close();
+    } catch {}
+  }
+
+  async function resetExecutor(): Promise<void> {
+    executorGeneration += 1;
+    host = undefined;
+    hostPromise = undefined;
+    controlClient = undefined;
+    await closeExecutor();
+  }
+
+  function ensureExecutor(): Promise<BootedExecutor> {
+    if (executorState !== undefined) return Promise.resolve(executorState);
+    if (executorPromise === undefined) {
+      const generation = executorGeneration;
+      const starting = (async (): Promise<BootedExecutor> => {
+        let created: Executor | undefined;
+        try {
+          if (closed) throw isolatedClosed();
+          created = createIsolatedExecutor();
+          const started = await created.start();
+          if (closed || generation !== executorGeneration) throw isolatedClosed();
+          const booted = { executor: created, started };
+          executorState = booted;
+          return booted;
+        } catch (error) {
+          if (created !== undefined) {
+            try {
+              await created.close();
+            } catch {}
+          }
+          if (error instanceof FoundryError && error.code === "RUNTIME_BOOT_FAILED") {
+            throw error;
+          }
+          throw new FoundryError({
+            code: "RUNTIME_BOOT_FAILED",
+            message:
+              error instanceof Error ? error.message : "Failed to start the isolated executor",
+            cause: error,
+          });
+        }
+      })();
+      executorPromise = starting;
+      void starting.catch(() => {
+        if (executorPromise === starting) executorPromise = undefined;
+      });
+    }
+    return executorPromise;
+  }
+
+  async function startIsolatedHost(): Promise<Host> {
+    if (!isolatedDeps) throw isolatedClosed();
+    const { resolved } = isolatedDeps;
+    const generation = executorGeneration;
+    try {
+      const booted = await ensureExecutor();
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
       if (internals.__onIsolatedStart) {
         await internals.__onIsolatedStart({
           resolved,
-          controlSocketPath: started.controlSocketPath,
-          controlToken: started.controlToken,
+          controlSocketPath: booted.started.controlSocketPath,
+          controlToken: booted.started.controlToken,
         });
       }
-      if (closed) throw isolatedClosed();
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
       const createFetch = internals.__unixFetch ?? createUnixFetch;
       const client = await createClient({
-        baseURL: started.baseURL,
-        headers: started.headers,
+        baseURL: booted.started.baseURL,
+        headers: booted.started.headers,
         fetch: createFetch({
-          socketPath: started.socketPath,
-          password: started.serverPassword,
+          socketPath: booted.started.socketPath,
+          password: booted.started.serverPassword,
         }),
       }).catch((error: unknown) => {
         throw normalizeError(error, "RUNTIME_BOOT_FAILED", "Failed to start OpenCode runtime");
       });
-      if (closed) throw isolatedClosed();
-      await started.waitReady(client);
-      if (closed) throw isolatedClosed();
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
+      await booted.started.waitReady(client);
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
       const createCapabilityClient = internals.__createControlClient ?? createControlClient;
       controlClient = createCapabilityClient({
-        controlSocketPath: started.controlSocketPath,
-        controlToken: started.controlToken,
+        controlSocketPath: booted.started.controlSocketPath,
+        controlToken: booted.started.controlToken,
       });
-      host = adaptClientToHost(client);
-      return host;
+      const adapted = adaptClientToHost(client);
+      if (closed || generation !== executorGeneration) throw isolatedClosed();
+      host = adapted;
+      return adapted;
     } catch (error) {
-      try {
-        await executor.close();
-      } catch {}
-      if (activeExecutor === executor) activeExecutor = undefined;
+      if (generation === executorGeneration && !closed) {
+        await resetExecutor();
+      }
       throw error;
     }
   }
@@ -434,9 +519,10 @@ export async function createFoundry(
     if (host) return host;
     if (isolatedDeps) {
       if (hostPromise === undefined) {
-        hostPromise = startIsolatedHost().catch((error: unknown) => {
-          hostPromise = undefined;
-          throw error;
+        const starting = startIsolatedHost();
+        hostPromise = starting;
+        void starting.catch(() => {
+          if (hostPromise === starting) hostPromise = undefined;
         });
       }
       return hostPromise;
@@ -1293,10 +1379,45 @@ export async function createFoundry(
       });
     }
     if (mode === "embedded") return runHostCommand(input);
-    throw new FoundryError({
-      code: "INVALID_DESCRIPTOR",
-      message: `Command execution is not supported in ${mode} mode`,
-    });
+    if (mode !== "isolated") {
+      throw new FoundryError({
+        code: "INVALID_DESCRIPTOR",
+        message: `Command execution is not supported in ${mode} mode`,
+      });
+    }
+
+    validateCommandInput(input);
+    if (input.signal?.aborted) throw commandAbortError();
+    const cwd = input.cwd === undefined || input.cwd === "" ? "." : input.cwd;
+    const hostCwd = resolveCommandCwd(input.directory, cwd);
+    if (isolated === undefined) {
+      throw new FoundryError({
+        code: "RUNTIME_BOOT_FAILED",
+        message: "Isolated runtime is unavailable",
+      });
+    }
+    const containerCwd = mapWorkspacePath(isolated.workspace, hostCwd);
+    const timeoutMs = input.timeoutMs ?? DEFAULT_GATE_TIMEOUT_MS;
+    const args = [...(input.args ?? [])];
+
+    const booted = await ensureExecutor();
+    let output: Awaited<ReturnType<Executor["exec"]>>;
+    try {
+      output = await booted.executor.exec({
+        command: input.command,
+        args,
+        cwd: containerCwd,
+        timeoutMs,
+        signal: input.signal,
+      });
+    } catch (error) {
+      if (input.signal?.aborted === true || isAbortError(error)) {
+        await resetExecutor();
+      }
+      throw error;
+    }
+    if (output.timedOut) await resetExecutor();
+    return { ...output, cwd };
   }
 
   return {
@@ -1309,6 +1430,12 @@ export async function createFoundry(
       if (closed) return;
       closed = true;
       if (isolatedDeps) {
+        const pendingExecutor = executorPromise;
+        if (pendingExecutor) {
+          try {
+            await pendingExecutor;
+          } catch {}
+        }
         if (hostPromise) {
           try {
             await hostPromise;
@@ -1316,9 +1443,7 @@ export async function createFoundry(
             hostPromise = undefined;
           }
         }
-        const executor = activeExecutor;
-        activeExecutor = undefined;
-        if (executor) await executor.close();
+        await closeExecutor();
         return;
       }
       if (host) await host.close();

@@ -1,3 +1,5 @@
+import type { CommandResult } from "../command";
+
 /** A list result that may be returned directly or wrapped in an SDK `data` envelope. */
 export type ReadinessList<T> = readonly T[] | { readonly data: readonly T[] };
 
@@ -37,6 +39,20 @@ export interface ReadinessClient {
   };
 }
 
+/** The captured result of one command run inside the agent container. */
+export type ExecOutput = Omit<CommandResult, "cwd">;
+
+/** The input to one command run inside the agent container. */
+export interface ExecInput {
+  command: string;
+  args: readonly string[];
+  /** The working directory inside the agent container. */
+  cwd: string;
+  /** The command deadline in milliseconds. */
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
 /** The host-side seam Task 2 implements over a container set. */
 export interface Executor {
   start(): Promise<{
@@ -50,5 +66,6 @@ export interface Executor {
     networkName: string;
     waitReady(client: ReadinessClient): Promise<void>;
   }>;
+  exec(input: ExecInput): Promise<ExecOutput>;
   close(): Promise<void>;
 }

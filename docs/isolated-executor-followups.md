@@ -25,6 +25,7 @@ fixed.
 | FUP-17 | Per-turn capability state is agent-writable: the agent can read the control token and delete or rewrite `/run/foundry/state/caps/<session>.json`, falling back to the manifest baseline. Accepted as defense-in-depth, not a boundary; do not rely on caps against a compromised agent. | H7b spec §8; Task 5 | — |
 | FUP-18 | Repository capture keeps host and image copies of the capture/validation modules (the image module cannot import host code), so they must stay structurally compatible. The host client and control server `captureTimeoutMs` must be configured to the same value; the image server silently uses its 15 s default when unconfigured. The server also does not abort an in-flight capture when the client disconnects; it continues inside the jail until the capture deadline. | H9 Task 2 review | S |
 | FUP-19 | Repository capture is best-effort, not tamper-evident. The agent owns the workspace and can rewrite history, hide changes with `.gitignore`/`.git/info/exclude`, set index flags, or alter Git's output inside the jail; it can also read the control token and call the endpoint itself. Captured `status`/`diff` can contain secrets. Keep this limitation documented and never treat `RepoState` as attestation. | H9 spec §8; H9 Task 5 | — |
+| FUP-20 | A command timeout/abort tears down the shared isolated executor, so any concurrent run on the same Foundry is also aborted. Runs are effectively sequential. | H8a Task 2 review | S |
 
 ## Closed
 
