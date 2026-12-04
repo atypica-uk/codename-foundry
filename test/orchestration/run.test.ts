@@ -97,6 +97,9 @@ function fakeFoundry(
     run: async () => {
       throw new Error("not used");
     },
+    runCommand: async () => {
+      throw new Error("not used");
+    },
     stream: (agent, input) => {
       const id = String(agent);
       calls[id] = (calls[id] ?? 0) + 1;
@@ -354,6 +357,9 @@ function scriptedFoundry(outputs: Record<string, (call: number) => string>): Fou
     mode: "embedded",
     agents: new Map(Object.keys(outputs).map((id) => [id, defineAgent({ id, description: "d", system: "s" })])),
     run: async () => {
+      throw new Error("unused");
+    },
+    runCommand: async () => {
       throw new Error("unused");
     },
     stream: (agent) => {

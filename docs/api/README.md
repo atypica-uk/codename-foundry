@@ -16,6 +16,8 @@
 - [Attachment](interfaces/Attachment.md)
 - [Budget](interfaces/Budget.md)
 - [CapabilitySet](interfaces/CapabilitySet.md)
+- [CommandInput](interfaces/CommandInput.md)
+- [CommandResult](interfaces/CommandResult.md)
 - [Foundry](interfaces/Foundry.md)
 - [FoundryConfig](interfaces/FoundryConfig.md)
 - [FoundryErrorOptions](interfaces/FoundryErrorOptions.md)
@@ -62,8 +64,11 @@
 
 ## Variables
 
+- [DEFAULT\_GATE\_TIMEOUT\_MS](variables/DEFAULT_GATE_TIMEOUT_MS.md)
 - [DEFAULT\_RETRY](variables/DEFAULT_RETRY.md)
+- [GATE\_OUTPUT\_LIMIT\_BYTES](variables/GATE_OUTPUT_LIMIT_BYTES.md)
 - [KNOWN\_TOOLS](variables/KNOWN_TOOLS.md)
+- [MAX\_GATE\_TIMEOUT\_MS](variables/MAX_GATE_TIMEOUT_MS.md)
 - [VERSION](variables/VERSION.md)
 
 ## Functions

@@ -54,6 +54,24 @@ The configured runtime mode; repository capture requires `"isolated"`.
 
 ***
 
+### runCommand()
+
+> **runCommand**(`input`): `Promise`\<[`CommandResult`](CommandResult.md)\>
+
+Runs a command in the runtime's trust domain.
+
+#### Parameters
+
+##### input
+
+[`CommandInput`](CommandInput.md)
+
+#### Returns
+
+`Promise`\<[`CommandResult`](CommandResult.md)\>
+
+***
+
 ### stream()
 
 > **stream**(`agent`, `input`): `AsyncIterable`\<[`FoundryEvent`](../type-aliases/FoundryEvent.md)\>
