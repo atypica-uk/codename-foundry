@@ -2224,7 +2224,7 @@ describe("streamWorkflow commands", () => {
     expect(events.some((event) => event.type === "command.failed")).toBe(false);
   });
 
-  it("tags command events with the loop position and recomputes when each iteration", async () => {
+  it("tags command events with the loop position", async () => {
     const workflow = defineWorkflow({
       id: "w",
       steps: [
@@ -2276,6 +2276,100 @@ describe("streamWorkflow commands", () => {
     expect(completedIndex).toBeLessThan(loopCompletedIndex);
     expect(result?.loops?.loop).toEqual({ iterations: 2, converged: true });
     expect((result?.artifacts.check as CommandResult).exitCode).toBe(0);
+  });
+
+  it("recomputes a command's when each loop iteration", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 2,
+          until: () => false,
+          steps: [
+            {
+              type: "command",
+              id: "check",
+              command: "check",
+              produces: { name: "check" },
+              when: ({ artifacts }) => artifacts.check === undefined,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry, commandCalls } = fakeFoundry(
+      {},
+      { commands: { check: commandResult() } },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const started = events
+      .filter((event) => event.type === "command.started")
+      .map((event) => [event.loopID, event.iteration]);
+    expect(started).toEqual([["loop", 0]]);
+    const skipped = events
+      .filter((event) => event.type === "command.skipped")
+      .map((event) => [event.loopID, event.iteration]);
+    expect(skipped).toEqual([["loop", 1]]);
+    expect(commandCalls).toHaveLength(1);
+  });
+
+  it("tags command.failed and command.skipped with the loop position", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 2,
+          until: () => false,
+          steps: [
+            {
+              type: "command",
+              id: "skipMe",
+              command: "skipMe",
+              produces: { name: "skipped" },
+              when: () => false,
+            },
+            {
+              type: "command",
+              id: "failMe",
+              command: "failMe",
+              produces: { name: "failed" },
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {},
+      { commands: { failMe: commandResult({ exitCode: 1 }) } },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const skipped = events.find((event) => event.type === "command.skipped");
+    if (skipped?.type !== "command.skipped") throw new Error("expected command.skipped");
+    expect(skipped.commandID).toBe("skipMe");
+    expect(skipped.loopID).toBe("loop");
+    expect(skipped.iteration).toBe(0);
+
+    const failed = events.find((event) => event.type === "command.failed");
+    if (failed?.type !== "command.failed") throw new Error("expected command.failed");
+    expect(failed.commandID).toBe("failMe");
+    expect(failed.loopID).toBe("loop");
+    expect(failed.iteration).toBe(0);
+    expect(failed.error.code).toBe("COMMAND_FAILED");
+    expect(events.at(-1)?.type).toBe("workflow.failed");
   });
 
   it("repairs with an agent when a tolerated command fails", async () => {
@@ -2423,6 +2517,37 @@ describe("streamWorkflow commands", () => {
       { prompt: "go" },
     );
     expect(second.output).toEqual(result);
+  });
+
+  it("uses a loop's trailing command artifact as the default output", async () => {
+    const result = commandResult({ stdout: "loop-done", exitCode: 1 });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 2,
+          until: ({ artifacts }) =>
+            (artifacts.check as CommandResult | undefined)?.exitCode === 0,
+          steps: [
+            {
+              type: "command",
+              id: "check",
+              command: "check",
+              produces: { name: "check" },
+              failOnError: false,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({}, { commands: { check: result } });
+
+    const workflowResult = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(workflowResult.loops?.loop).toEqual({ iterations: 2, converged: false });
+    expect(workflowResult.output).toEqual(result);
   });
 
   it("rejects a command workflow in client mode before workflow.started even when skipped", async () => {

@@ -588,6 +588,10 @@ async function runBranch(
  * Re-validates the descriptor and the workflow budget at entry, so an invalid
  * or raw descriptor throws `FoundryError("INVALID_DESCRIPTOR")` before
  * `workflow.started` instead of yielding `workflow.failed`.
+ *
+ * In client mode a workflow containing a command node throws
+ * `INVALID_DESCRIPTOR` before `workflow.started`, even when its `when`
+ * predicate is false.
  */
 export async function* streamWorkflow(
   foundry: Foundry,
