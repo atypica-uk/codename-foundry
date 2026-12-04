@@ -229,8 +229,8 @@ const verify = defineWorkflow({
   completed non-zero exit or signal-killed process fails the workflow with
   `COMMAND_FAILED`. With `failOnError: false` the result is stored,
   `command.completed.failed` is `true`, and the workflow continues. A timeout,
-  caller abort, launch failure, invalid descriptor/cwd or schema mismatch is
-  **always fatal**, independent of `failOnError`.
+  launch failure, invalid descriptor/cwd or schema mismatch fails the workflow,
+  and a caller abort ends it as aborted, regardless of `failOnError`.
 - **`produces.schema` is validation-only.** When present, the full
   `CommandResult` must satisfy it, but the parsed value is discarded. The
   artifact is always the full result, so a schema may validate a subset such as
@@ -282,13 +282,14 @@ import type { CommandResult } from "@foundry/core";
 
 The artifact is latest-wins, so `until` sees the most recent run. A command
 whose result is tolerated (`failOnError: false`) must still complete within its
-timeout; a timeout or launch failure ends the workflow before the next
+timeout; a timeout or launch failure fails the workflow before the next
 iteration.
 
 Commands emit `command.started`, then exactly one of `command.completed`
 (with the artifact and `failed`), `command.failed` (with a `WorkflowError`
 whose `stepID` is the command id), or `command.skipped`; loop tags are included
-inside a loop. A fatal command failure is followed by `workflow.failed`.
+inside a loop. If the workflow aborts, no terminal command event is emitted. A
+fatal command failure is followed by `workflow.failed`.
 
 > **Security:** a command is **trusted workflow configuration**, not agent
 > input. In embedded mode it runs with the caller's privileges; in isolated

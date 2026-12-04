@@ -440,9 +440,10 @@ interface CommandInput {
 - **Command-only boot.** A command starts only the executor: the container set
   (proxy and agent) comes up, but the OpenCode server, control client and model
   readiness are not started. A later agent step reuses the same container set. A
-  command after `Foundry.close()` is `RUNTIME_BOOT_FAILED`; a failed or
-  torn-down executor also reports `RUNTIME_BOOT_FAILED`, and a later call may
-  start a fresh executor.
+  command after `Foundry.close()`, or against a closed or failed executor,
+  reports `RUNTIME_BOOT_FAILED`. A timed-out or aborted executor is torn down
+  and replaced on the next call; the timed-out call itself returns a `timedOut`
+  result, not `RUNTIME_BOOT_FAILED`.
 - **Bounds.** `cwd` must be relative, must not contain `..`, and must resolve
   inside the run directory through `realpath`; a symlink escape or missing
   directory is `INVALID_DESCRIPTOR`. `stdout`/`stderr` are captured up to 1 MiB
@@ -452,9 +453,9 @@ interface CommandInput {
   `exitCode: null` and `signal: null`; an abort rejects with `AbortError`. In
   embedded mode the process group is killed. In isolated mode the executor and
   its container set are **torn down**, so the command cannot keep mutating the
-  workspace after the workflow moves on; the next command may start a fresh
-  executor. A timed-out or aborted command is always fatal in a workflow, even
-  with `failOnError: false`.
+  workspace after the workflow moves on; the next command starts a fresh
+  executor. A timed-out command fails the workflow and a caller abort ends it as
+  aborted, even with `failOnError: false`.
 - **Failure codes.** A launch failure (for example `ENOENT` embedded, or a
   Docker CLI/daemon failure and reserved exit codes 125–127 isolated) is
   `COMMAND_FAILED` and fatal. A completed non-zero exit or signal-killed process

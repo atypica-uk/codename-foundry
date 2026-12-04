@@ -1354,7 +1354,7 @@ describeIntegration("isolated container integration", () => {
     ensureImage();
 
     const workspace = mkdtempSync(join(tmpdir(), "foundry-command-gate-integration-"));
-    const marker = join(tmpdir(), `foundry-gate-${randomBytes(6).toString("hex")}`);
+    const marker = `/tmp/foundry-gate-${randomBytes(6).toString("hex")}`;
     rmSync(marker, { force: true });
     let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
     let resolvedInfo: ReturnType<typeof resolveIsolatedConfig> | undefined;

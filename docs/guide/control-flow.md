@@ -113,14 +113,15 @@ import type { CommandResult } from "@foundry/core";
 - A tolerated non-zero result is latest-wins and tagged with
   `loopID`/`iteration`, so `until` sees the run from the iteration that just
   finished.
-- A timeout, caller abort, launch failure or schema mismatch is fatal regardless
-  of `failOnError`, so it ends the workflow instead of feeding another
-  iteration.
+- A caller abort ends the workflow as aborted; a timeout, launch failure,
+  invalid descriptor or schema mismatch fails it, regardless of `failOnError`.
+  These end the workflow instead of feeding another iteration.
 
 Command events are ordered and loop-tagged: `command.started` is followed by
-exactly one of `command.completed`, `command.failed` or `command.skipped`, and
-that terminal event precedes `loop.completed`. A fatal `command.failed` is
-followed by `workflow.failed`; an abort completes the workflow with status
+exactly one of `command.completed`, `command.failed` or `command.skipped` —
+unless the workflow aborts, in which case no terminal command event is emitted.
+A terminal event precedes `loop.completed`; a fatal `command.failed` is followed
+by `workflow.failed`, while an abort completes the workflow with status
 `"aborted"` and emits no `command.failed` event.
 
 ## Parallel groups
