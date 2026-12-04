@@ -1,8 +1,10 @@
+import path from "node:path";
 import { FoundryError } from "../runtime/errors";
 import { validateBudget, type Budget } from "../runtime/budget";
 import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment } from "../runtime/events";
 import { validateRepoCapture, type RepoCapture } from "../runtime/repoState";
+import { MAX_GATE_TIMEOUT_MS } from "../runtime/command";
 import type { ArtifactSpec } from "./artifacts";
 
 /** Input to a workflow run. */
@@ -49,13 +51,32 @@ export interface StepDescriptor {
   capture?: RepoCapture[] | "all";
 }
 
+/** A harness-run command node: runs in the runtime's trust domain and stores its full result. */
+export interface CommandDescriptor {
+  type: "command";
+  id: string;
+  command: string;
+  args?: string[];
+  /** A path relative to the run directory without `..`; defaults to `"."`. */
+  cwd?: string;
+  /** The command deadline; defaults to the runtime default and must be an integer within bounds. */
+  timeoutMs?: number;
+  produces: ArtifactSpec;
+  /** When false, a completed non-zero/signal result is stored and the workflow continues. */
+  failOnError?: boolean;
+  when?: (ctx: WorkflowContext) => boolean;
+}
+
+/** A step inside a loop: an agent step or a command node. */
+export type LoopStep = StepDescriptor | CommandDescriptor;
+
 /** A loop node: repeats its steps until `until` returns true (bounded by `maxIterations`). */
 export interface LoopDescriptor {
   type: "loop";
   id: string;
   until: (ctx: WorkflowContext) => boolean;
   maxIterations: number;
-  steps: StepDescriptor[];
+  steps: LoopStep[];
 }
 
 /** A parallel node: runs its branches concurrently and waits for all to settle. */
@@ -69,8 +90,8 @@ export interface ParallelDescriptor {
   steps: StepDescriptor[];
 }
 
-/** A workflow node: a step, a loop, or a parallel group. */
-export type WorkflowNode = StepDescriptor | LoopDescriptor | ParallelDescriptor;
+/** A workflow node: a step, a loop, a parallel group, or a command. */
+export type WorkflowNode = StepDescriptor | LoopDescriptor | ParallelDescriptor | CommandDescriptor;
 
 /** A declarative workflow definition. */
 export interface WorkflowDescriptor {
@@ -90,6 +111,10 @@ function isLoop(node: WorkflowNode): node is LoopDescriptor {
 
 function isParallel(node: WorkflowNode): node is ParallelDescriptor {
   return (node as ParallelDescriptor).type === "parallel";
+}
+
+function isCommand(node: WorkflowNode): node is CommandDescriptor {
+  return (node as CommandDescriptor).type === "command";
 }
 
 /** Validates and returns a `WorkflowDescriptor`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input. */
@@ -179,6 +204,68 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
   };
 
+  const validateCommandShape = (command: CommandDescriptor): void => {
+    if (typeof command.id !== "string" || command.id.length === 0) {
+      invalid("Command id is required");
+    }
+    if (ids.has(command.id)) invalid(`Duplicate id "${command.id}"`);
+    ids.add(command.id);
+    if (typeof command.command !== "string" || command.command.length === 0) {
+      invalid(`Command "${command.id}" requires a non-empty command`);
+    }
+    if (command.args !== undefined) {
+      if (!Array.isArray(command.args) || command.args.some((arg) => typeof arg !== "string")) {
+        invalid(`Command "${command.id}" args must be an array of strings`);
+      }
+    }
+    if (command.cwd !== undefined) {
+      if (typeof command.cwd !== "string") {
+        invalid(`Command "${command.id}" cwd must be a string`);
+      }
+      if (path.isAbsolute(command.cwd) || path.win32.isAbsolute(command.cwd)) {
+        invalid(`Command "${command.id}" cwd must be a relative path`);
+      }
+      if (command.cwd.split(/[\\/]/).includes("..")) {
+        invalid(`Command "${command.id}" cwd must not contain ..`);
+      }
+    }
+    if (command.timeoutMs !== undefined) {
+      if (
+        !Number.isInteger(command.timeoutMs) ||
+        command.timeoutMs < 1 ||
+        command.timeoutMs > MAX_GATE_TIMEOUT_MS
+      ) {
+        invalid(
+          `Command "${command.id}" timeoutMs must be an integer between 1 and ${MAX_GATE_TIMEOUT_MS}`,
+        );
+      }
+    }
+    if (
+      !command.produces ||
+      typeof command.produces.name !== "string" ||
+      command.produces.name.length === 0
+    ) {
+      invalid(`Command "${command.id}" requires produces.name`);
+    }
+    if (command.failOnError !== undefined && typeof command.failOnError !== "boolean") {
+      invalid(`Command "${command.id}" failOnError must be a boolean`);
+    }
+    if (command.when !== undefined && typeof command.when !== "function") {
+      invalid(`Command "${command.id}" when must be a function`);
+    }
+    const record = command as unknown as Record<string, unknown>;
+    for (const field of ["agent", "prompt", "capabilities", "budget", "capture"]) {
+      if (record[field] !== undefined) {
+        invalid(`Command "${command.id}" cannot define ${field}`);
+      }
+    }
+    if (reserved.has(command.produces.name)) {
+      invalid(
+        `Command "${command.id}" produces artifact "${command.produces.name}" which is reserved for repository state`,
+      );
+    }
+  };
+
   const topScope = new Set<string>();
   for (const node of workflow.steps) {
     if (!node || typeof node !== "object") invalid("Workflow entry must be an object");
@@ -201,6 +288,15 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       for (const bodyStep of node.steps) {
         if (isLoop(bodyStep as unknown as WorkflowNode) || isParallel(bodyStep as unknown as WorkflowNode)) {
           invalid(`Loop "${node.id}" must not contain nested nodes`);
+        }
+        if (isCommand(bodyStep)) {
+          validateCommandShape(bodyStep);
+          if (bodyScope.has(bodyStep.produces.name)) {
+            invalid(`Duplicate artifact "${bodyStep.produces.name}" in the same scope`);
+          }
+          bodyScope.add(bodyStep.produces.name);
+          known.add(bodyStep.produces.name);
+          continue;
         }
         validateStepShape(bodyStep);
         if (bodyScope.has(bodyStep.produces.name)) {
@@ -229,6 +325,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         if (isLoop(branch as unknown as WorkflowNode) || isParallel(branch as unknown as WorkflowNode)) {
           invalid(`Parallel "${node.id}" must not contain nested nodes`);
         }
+        if (isCommand(branch as unknown as WorkflowNode)) {
+          invalid(`Parallel "${node.id}" must not contain command nodes`);
+        }
         validateStepShape(branch);
         if (branch.capture !== undefined) {
           invalid(
@@ -242,6 +341,16 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         groupScope.add(branch.produces.name);
       }
       for (const name of groupScope) known.add(name);
+      continue;
+    }
+
+    if (isCommand(node)) {
+      validateCommandShape(node);
+      if (topScope.has(node.produces.name)) {
+        invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
+      }
+      topScope.add(node.produces.name);
+      known.add(node.produces.name);
       continue;
     }
 

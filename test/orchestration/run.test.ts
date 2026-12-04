@@ -8,6 +8,7 @@ import type { Foundry } from "../../src/runtime/foundry";
 import type { FoundryEvent, RunInput, RunUsage } from "../../src/runtime/events";
 import type { CapabilitySet } from "../../src/runtime/capabilities";
 import type { RepoState } from "../../src/runtime/repoState";
+import { commandResultToJson, type CommandInput, type CommandResult } from "../../src/runtime/command";
 import { usageToJson } from "../../src/runtime/usage";
 import type { Json } from "../../src/types";
 import type { WorkflowEvent } from "../../src/orchestration/events";
@@ -81,13 +82,23 @@ function usageWith(
 
 function fakeFoundry(
   scripts: Record<string, FoundryEvent[] | ((call: number) => FoundryEvent[])>,
-  options: { mode?: Foundry["mode"] } = {},
+  options: {
+    mode?: Foundry["mode"];
+    commands?: Record<
+      string,
+      | CommandResult
+      | Error
+      | ((input: CommandInput, call: number) => CommandResult | Promise<CommandResult>)
+    >;
+  } = {},
 ) {
   const prompts: Record<string, string> = {};
   const capabilities: Record<string, CapabilitySet | undefined> = {};
   const captures: Record<string, Array<RunInput["capture"]>> = {};
   const budgets: Record<string, Array<RunInput["budget"]>> = {};
   const calls: Record<string, number> = {};
+  const commandCalls: CommandInput[] = [];
+  const commandCounts: Record<string, number> = {};
   const agents = new Map(
     Object.keys(scripts).map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
   );
@@ -97,8 +108,14 @@ function fakeFoundry(
     run: async () => {
       throw new Error("not used");
     },
-    runCommand: async () => {
-      throw new Error("not used");
+    runCommand: async (input) => {
+      commandCalls.push(input);
+      commandCounts[input.command] = (commandCounts[input.command] ?? 0) + 1;
+      const script = options.commands?.[input.command];
+      if (script === undefined) throw new Error(`unexpected command: ${input.command}`);
+      if (script instanceof Error) throw script;
+      if (typeof script === "function") return script(input, commandCounts[input.command]!);
+      return script;
     },
     stream: (agent, input) => {
       const id = String(agent);
@@ -115,7 +132,23 @@ function fakeFoundry(
     },
     close: async () => {},
   };
-  return { foundry, prompts, capabilities, captures, budgets };
+  return { foundry, prompts, capabilities, captures, budgets, commandCalls, commandCounts };
+}
+
+function commandResult(overrides: Partial<CommandResult> = {}): CommandResult {
+  return {
+    command: "check",
+    args: [],
+    cwd: ".",
+    exitCode: 0,
+    signal: null,
+    timedOut: false,
+    stdout: "",
+    stderr: "",
+    truncated: { stdout: false, stderr: false },
+    durationMs: 5,
+    ...overrides,
+  };
 }
 
 describe("streamWorkflow", () => {
@@ -1818,6 +1851,756 @@ describe("streamWorkflow budgets and usage", () => {
       expect(result.usage?.durationMs).toBe(3000);
     } finally {
       spy.mockRestore();
+    }
+  });
+});
+
+describe("streamWorkflow commands", () => {
+  it("runs a command, stores the full result and emits command events", async () => {
+    const result = commandResult({ stdout: "ok\n" });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          type: "command",
+          id: "check",
+          command: "check",
+          args: ["--fast"],
+          cwd: "packages/app",
+          timeoutMs: 1000,
+          produces: { name: "checkResult" },
+        },
+      ],
+    });
+    const { foundry, commandCalls } = fakeFoundry({}, { commands: { check: result } });
+
+    const events: WorkflowEvent[] = [];
+    let workflowResult;
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      directory: "/repo",
+    })) {
+      events.push(event);
+      if (event.type === "workflow.completed") workflowResult = event.result;
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "workflow.started",
+      "command.started",
+      "command.completed",
+      "workflow.completed",
+    ]);
+    const completed = events.find((event) => event.type === "command.completed");
+    if (completed?.type !== "command.completed") throw new Error("expected command.completed");
+    expect(completed.commandID).toBe("check");
+    expect(completed.failed).toBe(false);
+    expect(completed.artifact).toEqual({ name: "checkResult", value: result });
+    expect(workflowResult?.artifacts.checkResult).toEqual(result);
+    expect(workflowResult?.output).toEqual(result);
+    expect(commandCalls[0]).toMatchObject({
+      command: "check",
+      args: ["--fast"],
+      directory: "/repo",
+      cwd: "packages/app",
+      timeoutMs: 1000,
+    });
+  });
+
+  it("passes the workflow signal to runCommand", async () => {
+    const controller = new AbortController();
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ type: "command", id: "check", command: "check", produces: { name: "check" } }],
+    });
+    const { foundry, commandCalls } = fakeFoundry(
+      {},
+      { commands: { check: commandResult() } },
+    );
+
+    await runWorkflow(foundry, workflow, { prompt: "go", signal: controller.signal });
+
+    expect(commandCalls[0]?.signal).toBe(controller.signal);
+  });
+
+  it("skips a command when its predicate is false without running it", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "seed", agent: "agent-a", produces: { name: "flag" }, prompt: () => "seed" },
+        {
+          type: "command",
+          id: "check",
+          command: "check",
+          produces: { name: "check" },
+          when: ({ artifacts }) => artifacts.flag !== "skip",
+        },
+      ],
+    });
+    const { foundry, commandCalls } = fakeFoundry({ "agent-a": completed("skip") });
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "workflow.started",
+      "step.started",
+      "step.event",
+      "step.event",
+      "step.completed",
+      "command.skipped",
+      "workflow.completed",
+    ]);
+    expect(commandCalls).toHaveLength(0);
+    expect(result?.artifacts.check).toBeUndefined();
+  });
+
+  it("fails the workflow on a non-zero exit by default", async () => {
+    const result = commandResult({ exitCode: 3, stderr: "bad" });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ type: "command", id: "check", command: "check", produces: { name: "check" } }],
+    });
+    const { foundry } = fakeFoundry({}, { commands: { check: result } });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "workflow.started",
+      "command.started",
+      "command.failed",
+      "workflow.failed",
+    ]);
+    const failed = events.find((event) => event.type === "command.failed");
+    if (failed?.type !== "command.failed") throw new Error("expected command.failed");
+    expect(failed.error.code).toBe("COMMAND_FAILED");
+    expect(failed.error.stepID).toBe("check");
+    expect(failed.error.details).toEqual(commandResultToJson(result));
+    const last = events.at(-1);
+    if (last?.type !== "workflow.failed") throw new Error("expected workflow.failed");
+    expect(last.error.code).toBe("COMMAND_FAILED");
+    expect(last.error.stepID).toBe("check");
+  });
+
+  it("stores a non-zero result and continues when failOnError is false", async () => {
+    const failure = commandResult({ exitCode: 3, stderr: "bad" });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          type: "command",
+          id: "check",
+          command: "check",
+          produces: { name: "check" },
+          failOnError: false,
+        },
+        {
+          id: "after",
+          agent: "agent-a",
+          consumes: ["check"],
+          produces: { name: "out" },
+          prompt: ({ artifacts }) => `exit:${(artifacts.check as CommandResult).exitCode}`,
+        },
+      ],
+    });
+    const { foundry, prompts } = fakeFoundry(
+      { "agent-a": completed("A") },
+      { commands: { check: failure } },
+    );
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    const completedEvent = events.find((event) => event.type === "command.completed");
+    if (completedEvent?.type !== "command.completed") throw new Error("expected command.completed");
+    expect(completedEvent.failed).toBe(true);
+    expect(completedEvent.artifact).toEqual({ name: "check", value: failure });
+    expect(result?.artifacts.check).toEqual(failure);
+    expect(prompts["agent-a"]).toBe("exit:3");
+  });
+
+  it("fails on a timeout even when failOnError is false", async () => {
+    const result = commandResult({ exitCode: null, signal: null, timedOut: true });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          type: "command",
+          id: "check",
+          command: "check",
+          produces: { name: "check" },
+          failOnError: false,
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({}, { commands: { check: result } });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    expect(events.some((event) => event.type === "command.completed")).toBe(false);
+    const failed = events.find((event) => event.type === "command.failed");
+    if (failed?.type !== "command.failed") throw new Error("expected command.failed");
+    expect(failed.error.code).toBe("COMMAND_FAILED");
+    expect(failed.error.stepID).toBe("check");
+    expect(failed.error.details).toEqual(commandResultToJson(result));
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
+  it("fails a launch error even when failOnError is false", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          type: "command",
+          id: "check",
+          command: "check",
+          produces: { name: "check" },
+          failOnError: false,
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {},
+      {
+        commands: {
+          check: new FoundryError({ code: "COMMAND_FAILED", message: "spawn failed" }),
+        },
+      },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failed = events.find((event) => event.type === "command.failed");
+    if (failed?.type !== "command.failed") throw new Error("expected command.failed");
+    expect(failed.error.code).toBe("COMMAND_FAILED");
+    expect(failed.error.message).toBe("spawn failed");
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
+  it("treats a signal-killed result according to failOnError", async () => {
+    const result = commandResult({ exitCode: null, signal: "SIGSEGV" });
+    for (const failOnError of [true, false]) {
+      const workflow = defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            type: "command",
+            id: "check",
+            command: "check",
+            produces: { name: "check" },
+            failOnError,
+          },
+        ],
+      });
+      const { foundry } = fakeFoundry({}, { commands: { check: result } });
+
+      const events: WorkflowEvent[] = [];
+      for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+        events.push(event);
+      }
+
+      if (failOnError) {
+        expect(events.some((event) => event.type === "command.completed")).toBe(false);
+        expect(events.some((event) => event.type === "command.failed")).toBe(true);
+        expect(events.at(-1)?.type).toBe("workflow.failed");
+        continue;
+      }
+
+      const completed = events.find((event) => event.type === "command.completed");
+      if (completed?.type !== "command.completed") throw new Error("expected command.completed");
+      expect(completed.failed).toBe(true);
+      expect(completed.artifact.value).toEqual(result);
+      expect(events.at(-1)?.type).toBe("workflow.completed");
+    }
+  });
+
+  it("validates a subset schema but stores the full result", async () => {
+    const result = commandResult({ stdout: "hello", exitCode: 0 });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          type: "command",
+          id: "check",
+          command: "check",
+          produces: { name: "check", schema: z.object({ stdout: z.string() }) },
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({}, { commands: { check: result } });
+
+    const events: WorkflowEvent[] = [];
+    let workflowResult;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") workflowResult = event.result;
+    }
+
+    const completed = events.find((event) => event.type === "command.completed");
+    if (completed?.type !== "command.completed") throw new Error("expected command.completed");
+    expect(completed.artifact.value).toEqual(result);
+    expect(workflowResult?.artifacts.check).toEqual(result);
+  });
+
+  it("fails a schema mismatch even when failOnError is false", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          type: "command",
+          id: "check",
+          command: "check",
+          produces: { name: "check", schema: z.object({ stdout: z.number() }) },
+          failOnError: false,
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({}, { commands: { check: commandResult() } });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failed = events.find((event) => event.type === "command.failed");
+    if (failed?.type !== "command.failed") throw new Error("expected command.failed");
+    expect(failed.error.code).toBe("ARTIFACT_VALIDATION_FAILED");
+    expect(failed.error.stepID).toBe("check");
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+    expect(events.some((event) => event.type === "command.completed")).toBe(false);
+  });
+
+  it("aborts the workflow without a command failure event", async () => {
+    const controller = new AbortController();
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ type: "command", id: "check", command: "check", produces: { name: "check" } }],
+    });
+    const { foundry, commandCalls } = fakeFoundry(
+      {},
+      {
+        commands: {
+          check: () => {
+            controller.abort();
+            throw new DOMException("aborted", "AbortError");
+          },
+        },
+      },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      signal: controller.signal,
+    })) {
+      events.push(event);
+    }
+
+    expect(commandCalls).toHaveLength(1);
+    expect(events.map((event) => event.type)).toEqual([
+      "workflow.started",
+      "command.started",
+      "workflow.completed",
+    ]);
+    const last = events.at(-1);
+    if (last?.type !== "workflow.completed") throw new Error("expected workflow.completed");
+    expect(last.result.status).toBe("aborted");
+    expect(events.some((event) => event.type === "command.failed")).toBe(false);
+  });
+
+  it("tags command events with the loop position", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 3,
+          until: ({ artifacts }) =>
+            (artifacts.check as CommandResult | undefined)?.exitCode === 0,
+          steps: [
+            {
+              type: "command",
+              id: "check",
+              command: "check",
+              produces: { name: "check" },
+              failOnError: false,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {},
+      {
+        commands: {
+          check: (_input, call) => commandResult({ exitCode: call === 1 ? 1 : 0 }),
+        },
+      },
+    );
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    const tags = events
+      .filter((event) => event.type === "command.started")
+      .map((event) => [event.loopID, event.iteration]);
+    expect(tags).toEqual([
+      ["loop", 0],
+      ["loop", 1],
+    ]);
+    expect(events.filter((event) => event.type === "command.completed")).toHaveLength(2);
+    const completedIndex = events.findIndex((event) => event.type === "command.completed");
+    const loopCompletedIndex = events.findIndex((event) => event.type === "loop.completed");
+    expect(completedIndex).toBeGreaterThan(-1);
+    expect(completedIndex).toBeLessThan(loopCompletedIndex);
+    expect(result?.loops?.loop).toEqual({ iterations: 2, converged: true });
+    expect((result?.artifacts.check as CommandResult).exitCode).toBe(0);
+  });
+
+  it("recomputes a command's when each loop iteration", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 2,
+          until: () => false,
+          steps: [
+            {
+              type: "command",
+              id: "check",
+              command: "check",
+              produces: { name: "check" },
+              when: ({ artifacts }) => artifacts.check === undefined,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry, commandCalls } = fakeFoundry(
+      {},
+      { commands: { check: commandResult() } },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const started = events
+      .filter((event) => event.type === "command.started")
+      .map((event) => [event.loopID, event.iteration]);
+    expect(started).toEqual([["loop", 0]]);
+    const skipped = events
+      .filter((event) => event.type === "command.skipped")
+      .map((event) => [event.loopID, event.iteration]);
+    expect(skipped).toEqual([["loop", 1]]);
+    expect(commandCalls).toHaveLength(1);
+  });
+
+  it("tags command.failed and command.skipped with the loop position", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 2,
+          until: () => false,
+          steps: [
+            {
+              type: "command",
+              id: "skipMe",
+              command: "skipMe",
+              produces: { name: "skipped" },
+              when: () => false,
+            },
+            {
+              type: "command",
+              id: "failMe",
+              command: "failMe",
+              produces: { name: "failed" },
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {},
+      { commands: { failMe: commandResult({ exitCode: 1 }) } },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const skipped = events.find((event) => event.type === "command.skipped");
+    if (skipped?.type !== "command.skipped") throw new Error("expected command.skipped");
+    expect(skipped.commandID).toBe("skipMe");
+    expect(skipped.loopID).toBe("loop");
+    expect(skipped.iteration).toBe(0);
+
+    const failed = events.find((event) => event.type === "command.failed");
+    if (failed?.type !== "command.failed") throw new Error("expected command.failed");
+    expect(failed.commandID).toBe("failMe");
+    expect(failed.loopID).toBe("loop");
+    expect(failed.iteration).toBe(0);
+    expect(failed.error.code).toBe("COMMAND_FAILED");
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
+  it("repairs with an agent when a tolerated command fails", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 3,
+          until: ({ artifacts }) =>
+            (artifacts.check as CommandResult | undefined)?.exitCode === 0,
+          steps: [
+            {
+              type: "command",
+              id: "check",
+              command: "check",
+              produces: { name: "check" },
+              failOnError: false,
+            },
+            {
+              id: "repair",
+              agent: "repairer",
+              consumes: ["check"],
+              produces: { name: "repair" },
+              prompt: () => "fix",
+              when: ({ artifacts }) => (artifacts.check as CommandResult).exitCode !== 0,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry, commandCalls } = fakeFoundry(
+      { repairer: (call) => completed(`fixed-${call}`) },
+      {
+        commands: {
+          check: (_input, call) => commandResult({ exitCode: call === 1 ? 1 : 0 }),
+        },
+      },
+    );
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(commandCalls).toHaveLength(2);
+    expect(result.loops?.loop).toEqual({ iterations: 2, converged: true });
+    expect(result.artifacts.repair).toBe("fixed-1");
+    expect((result.artifacts.check as CommandResult).exitCode).toBe(0);
+  });
+
+  it("counts command wall-clock toward the next agent preflight and the workflow duration", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { type: "command", id: "check", command: "check", produces: { name: "check" } },
+        { id: "after", agent: "agent-a", produces: { name: "out" }, prompt: () => "go" },
+      ],
+    });
+    let now = 0;
+    const { foundry, budgets } = fakeFoundry(
+      { "agent-a": completedWithUsage("A", usageWith(1, 0)) },
+      {
+        commands: {
+          check: () => {
+            now = 2500;
+            return commandResult({ durationMs: 2500 });
+          },
+        },
+      },
+    );
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const originalStream = foundry.stream;
+    foundry.stream = (agent, input) => {
+      now = 3000;
+      return originalStream(agent, input);
+    };
+
+    try {
+      const result = await runWorkflow(foundry, workflow, {
+        prompt: "go",
+        budget: { maxDurationMs: 10000 },
+      });
+
+      expect(budgets["agent-a"]).toEqual([{ maxDurationMs: 7500 }]);
+      expect(result.usage?.durationMs).toBe(3000);
+      expect(result.usage).toMatchObject({ inputTokens: 1, totalTokens: 1, reported: true });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not budget-preflight a command node", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" },
+        { type: "command", id: "check", command: "check", produces: { name: "check" } },
+        { id: "b", agent: "agent-b", produces: { name: "two" }, prompt: () => "b" },
+      ],
+    });
+    const { foundry, commandCalls } = fakeFoundry(
+      {
+        "agent-a": completedWithUsage("A", usageWith(10, 0)),
+        "agent-b": completedWithUsage("B", usageWith(1, 0)),
+      },
+      { commands: { check: commandResult() } },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      budget: { maxTokens: 10 },
+    })) {
+      events.push(event);
+    }
+
+    expect(commandCalls).toHaveLength(1);
+    expect(events.some((event) => event.type === "command.completed")).toBe(true);
+    const failed = events.find((event) => event.type === "step.failed");
+    expect(failed?.type === "step.failed" && failed.error.code).toBe("BUDGET_EXCEEDED");
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
+  it("resolves workflow.output from a command artifact including a trailing default", async () => {
+    const result = commandResult({ stdout: "done" });
+    const explicit = defineWorkflow({
+      id: "w",
+      output: "check",
+      steps: [{ type: "command", id: "check", command: "check", produces: { name: "check" } }],
+    });
+    const implicit = defineWorkflow({
+      id: "w",
+      steps: [{ type: "command", id: "check", command: "check", produces: { name: "check" } }],
+    });
+
+    const first = await runWorkflow(
+      fakeFoundry({}, { commands: { check: result } }).foundry,
+      explicit,
+      { prompt: "go" },
+    );
+    expect(first.output).toEqual(result);
+
+    const second = await runWorkflow(
+      fakeFoundry({}, { commands: { check: result } }).foundry,
+      implicit,
+      { prompt: "go" },
+    );
+    expect(second.output).toEqual(result);
+  });
+
+  it("uses a loop's trailing command artifact as the default output", async () => {
+    const result = commandResult({ stdout: "loop-done", exitCode: 1 });
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop",
+          maxIterations: 2,
+          until: ({ artifacts }) =>
+            (artifacts.check as CommandResult | undefined)?.exitCode === 0,
+          steps: [
+            {
+              type: "command",
+              id: "check",
+              command: "check",
+              produces: { name: "check" },
+              failOnError: false,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({}, { commands: { check: result } });
+
+    const workflowResult = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(workflowResult.loops?.loop).toEqual({ iterations: 2, converged: false });
+    expect(workflowResult.output).toEqual(result);
+  });
+
+  it("rejects a command workflow in client mode before workflow.started even when skipped", async () => {
+    const workflows = [
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            type: "command",
+            id: "check",
+            command: "check",
+            when: () => false,
+            produces: { name: "check" },
+          },
+        ],
+      }),
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            id: "loop",
+            type: "loop",
+            maxIterations: 1,
+            until: () => true,
+            steps: [
+              {
+                type: "command",
+                id: "check",
+                command: "check",
+                when: () => false,
+                produces: { name: "check" },
+              },
+            ],
+          },
+        ],
+      }),
+    ];
+
+    for (const workflow of workflows) {
+      const { foundry, commandCalls } = fakeFoundry(
+        {},
+        { mode: "client", commands: { check: commandResult() } },
+      );
+      const events: WorkflowEvent[] = [];
+      await expect(
+        (async () => {
+          for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+            events.push(event);
+          }
+        })(),
+      ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+      expect(events).toEqual([]);
+      expect(commandCalls).toHaveLength(0);
     }
   });
 });
