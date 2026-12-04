@@ -1,9 +1,10 @@
 # Local models with Ollama
 
 Foundry can run entirely against a model served by
-[Ollama](https://ollama.com) on your machine: no cloud provider, no API key,
-and no data leaving the host. This is a good way to try Foundry, develop
-workflows, and run the live end-to-end smoke test.
+[Ollama](https://ollama.com) on your machine: no cloud provider and no API key,
+and prompts/completions stay on the host. (OpenCode may still refresh
+models.dev metadata over the network.) This is a good way to try Foundry,
+develop workflows, and run the live end-to-end smoke test.
 
 The model must support **tool calling**. A model that can only produce text can
 write prose but cannot use Foundry's tools (write, read, shell, and so on).
@@ -26,8 +27,10 @@ write prose but cannot use Foundry's tools (write, read, shell, and so on).
   # ollama/qwen3-coder:latest
   ```
 
-The provider ID is `ollama`; the model ID is the name Ollama lists (for example
-`qwen3-coder:latest`).
+The provider ID is `ollama`; the model ID is the name Ollama lists. **The list
+is not a guarantee that the embedded SDK can route a model**: some listed
+models fail with `provider.no-route`. `qwen3-coder:latest` is the model this
+guide and the example use.
 
 ## Configure the model policy
 
@@ -58,9 +61,10 @@ console.log(result.usage);
 await foundry.close();
 ```
 
-`result.usage` reports the local token counts, turns, duration, tool activity
-and the model that answered. Local models have no price, so `cost` is `0` and
-`reported` is `true` when the provider reports token usage.
+`result.usage` reports the local token counts, turns, duration and tool
+activity. Local models have no price, so `cost` is `0` and `reported` is `true`
+when the provider reports token usage. A workflow result's aggregate omits the
+`model` field; a direct `foundry.run` result includes it.
 
 ## Run the live example
 
@@ -79,7 +83,8 @@ It builds the package and runs `examples/ollama.ts`. The script:
    non-zero if the content is wrong;
 4. prints the workflow status, usage, command result and file content.
 
-A successful run ends with a completed workflow and a command result like:
+A successful run ends with a completed workflow and a command result like the
+following (the `check` object is an abbreviated `CommandResult`):
 
 ```json
 {
@@ -87,26 +92,30 @@ A successful run ends with a completed workflow and a command result like:
   "usage": {
     "inputTokens": 16551,
     "outputTokens": 64,
+    "reasoningTokens": 0,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0,
+    "totalTokens": 16615,
     "turns": 3,
     "attempts": 1,
     "durationMs": 421512,
     "cost": 0,
     "reported": true,
-    "model": { "providerID": "ollama", "modelID": "qwen3-coder:latest" },
     "tools": { "write": { "started": 1, "completed": 1, "failed": 0 } }
   },
-  "check": { "exitCode": 0, "stdout": "hello from foundry", "timedOut": false }
+  "check": { "exitCode": 0, "stdout": "hello from foundry", "stderr": "", "timedOut": false }
 }
 ```
 
 Choose a different model without editing the script:
 
 ```sh
-FOUNDRY_OLLAMA_MODEL=ornith-1.5:9b mise run example-ollama
+FOUNDRY_OLLAMA_MODEL=qwen3-coder:latest mise run example-ollama
 ```
 
-A live run can take several minutes on a small local model; that is the model,
-not a hang.
+Use a model you have confirmed the embedded runtime can route; an
+`opencode models` entry alone is not enough. A live run can take several
+minutes on a small local model; that is the model, not a hang.
 
 ## Notes and limits
 
@@ -123,7 +132,9 @@ not a hang.
   container; reaching a model on the host from that container needs extra
   network setup and is outside this guide.
 - **Cost budgets and cost usage** are not meaningful for a local model (`cost`
-  is `0`); token, turn and duration budgets still apply.
+  is `0`); token, turn and duration budgets still apply. Do **not** set
+  `maxCost: 0` to express "free": a zero cost limit trips immediately because
+  the budget check is at-or-over.
 
 ## Troubleshooting
 
@@ -132,11 +143,14 @@ not a hang.
 - The writer step finishes but no file appears: the model did not call the
   `write` tool. Use a tool-capable model and a direct prompt ("use the write
   tool to create …").
-- The command gate fails: inspect `check.stderr`/`check.stdout` in the output;
-  the gate is doing its job.
+- The command gate fails: `runWorkflow` throws a `COMMAND_FAILED` error whose
+  `details` carry the command result (`stdout`/`stderr`/`exitCode`); inspect
+  those. The gate is doing its job.
 - The run is very slow: local models can take minutes for a few turns. The
-  example sets a single retry and a temporary directory; a timeout is reported
-  as `timedOut: true` with `exitCode: null`.
+  example uses a single attempt and a temporary directory, which it removes on
+  exit. The **command gate** has a 5-minute default timeout (`timedOut: true`,
+  `exitCode: null`); the writer step has no timeout unless you add a
+  `maxDurationMs` budget, and that fails as `BUDGET_EXCEEDED`, not `timedOut`.
 
 ## See also
 

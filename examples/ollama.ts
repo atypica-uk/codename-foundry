@@ -13,7 +13,7 @@
  * qwen3-coder`). The model should support tool calling; a full run can take a
  * few minutes on a small local model.
  */
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -110,4 +110,5 @@ try {
   process.exitCode = 1;
 } finally {
   await foundry.close();
+  rmSync(directory, { recursive: true, force: true });
 }
