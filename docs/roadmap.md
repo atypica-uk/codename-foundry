@@ -23,7 +23,6 @@ Nothing queued — pick the next item from `Next`.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| H4 | Safe defaults for isolated mode (deny, or ask only with a permission-answering path); the embedded dev-mode trade-off is documented in H5 | #28 (Before going public) | — | S |
 | H8 | Harness-run command gate (tests/lint) plus verify and refute step types | #28 (lesson 4) | — | L |
 | F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 
@@ -55,7 +54,7 @@ Nothing queued — pick the next item from `Next`.
 - [ ] GitHub private vulnerability reporting enabled
 - [x] Threat model updated for every implemented executor mode (H7a)
 - [x] Per-turn capabilities shipped (H7b)
-- [ ] Safe defaults shipped (H4)
+- [x] Safe defaults shipped (H4)
 - [x] `SECURITY.md` and threat model in place (H5)
 - [ ] Personal environment details removed from examples and guides (#28)
 - [ ] All `Now` and `Next` hardening items closed
@@ -68,6 +67,13 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H4: Safe isolated defaults: isolated mode grants exactly the tools an agent
+  declares and denies the rest; `write` permission rules normalize to `edit` in
+  both modes; `permissions: []` is treated as omitted; an omitted `tools` list
+  means no executable tools. Embedded keeps allow-all and the client uses the
+  remote server's policy; the guard denies unmatched `ask`. Gated proof, guides,
+  threat model and FUP-11 closure (#69, #70). The reference agents already
+  declared `tools` and are unchanged.
 - H10: Budgets and telemetry: opt-in `Budget` on runs, steps and workflows with
   min composition, hard `BUDGET_EXCEEDED` stops, always-on `RunUsage` on runs and
   `WorkflowResult.usage` aggregates, guides, threat model and a gated isolated

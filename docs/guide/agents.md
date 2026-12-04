@@ -13,8 +13,8 @@ construction and later compiled into an OpenCode agent by the runtime.
 | `system` | `string` | yes | The system prompt. In markdown agents this is the file body. |
 | `name` | `string` | no | Display name. Defaults to `id` when omitted. |
 | `model` | `ModelRef` | no | A `{ tier }` alias or an explicit `{ providerID, modelID }`. Falls back to the policy's `defaultTier` when omitted. |
-| `tools` | `string[]` | no | Per-agent allowlist of tool names. Omit to expose the host's full tool set. |
-| `permissions` | `PermissionRule[]` | no | Explicit `{ action, resource, effect }` rules. Omit for allow-all. |
+| `tools` | `string[]` | no | Per-agent allowlist of tool names. Embedded: omit for the host's full set. Client: ignored (the remote server decides). Isolated: required — omitted means no executable tools. |
+| `permissions` | `PermissionRule[]` | no | Explicit `{ action, resource, effect }` rules. Embedded: omit for allow-all. Isolated: omit to derive allow rules from `tools`. |
 | `mode` | `"primary" \| "subagent"` | no | OpenCode agent mode. Defaults to `"primary"`. |
 | `temperature` | `number` | no | Sampling temperature, `0`–`2`. |
 | `maxTokens` | `number` | no | Positive integer output-token cap. |
@@ -127,26 +127,49 @@ const reader = defineAgent({
 });
 ```
 
-Omit `tools` to leave the host's full tool set available. Only grant `write`,
-`edit`, `shell`, and `patch` to agents that are meant to change the workspace —
-read-only agents should stop at `read`/`grep`/`glob`.
+In embedded and client mode, omitting `tools` leaves the host's full tool set
+available (in client mode, the remote server's set). In isolated mode there is
+no default: omit `tools` and the agent gets no executable tools. Declare the
+tools an agent needs in every mode. Only grant `write`, `edit`, `shell`, and
+`patch` to agents that are meant to change the workspace — read-only agents
+should stop at `read`/`grep`/`glob`.
 
 ## Permissions
 
 Each `PermissionRule` is `{ action, resource, effect }`, where `effect` is one of
-`"allow"`, `"deny"`, or `"ask"`. When an agent omits `permissions` (or supplies
-an empty list), the runtime defaults to a single allow-all rule
-(`{ action: "*", resource: "*", effect: "allow" }`) so headless runs don't block
-on an approval prompt. Supply a **complete** rule set to narrow that (every
-action the agent's tools can use must be covered):
+`"allow"`, `"deny"`, or `"ask"`. Actions use OpenCode's names; there is no
+`write` action, so a `write` rule is normalized to `edit` (the `write` tool is
+governed by `edit`) in both modes.
 
-OpenCode treats any action/resource **not matched** by an explicit rule as
-`ask`. Foundry exposes no way to answer a permission request, so in a headless
-run an `ask` blocks indefinitely. Supply either no rules (allow-all) or a
-**complete** rule set; a partial list is a hang risk, not deny-by-default.
+The default and unmatched-action behaviour depend on the runtime mode:
 
-In `client` mode the bridge is not installed, so the local agent's `tools` and
-`permissions` are ignored; configure them on the remote OpenCode server.
+| Mode | Omitted or empty `permissions` | Unmatched action | `ask` |
+| --- | --- | --- | --- |
+| `embedded` | one allow-all rule | `ask` | blocks (unanswerable) |
+| `isolated` | allow rules derived from the effective `tools`; no `tools` means deny-all | denied | rewritten to `deny` |
+| `client` | remote server's policy | remote server's policy | remote server's policy |
+
+- **Isolated — deny-by-declaration.** An agent may use exactly the tools it
+  declared. Omitted or empty `permissions` become one `allow` rule per effective
+  tool on top of a deny-all base (deduplicated; `write` becomes `edit`). An
+  omitted or empty `tools` list
+  yields no executable tools and a deny-all permission set. Explicit rules are
+  honoured with `ask` rewritten to `deny`, so a partial list denies unmatched
+  actions instead of hanging. Undeclared tools may still be visible to the model
+  but cannot execute.
+- **Embedded — permissive dev mode.** Omitted or empty `permissions` remain
+  allow-all. Explicit rules are normalized, but an unmatched action becomes
+  `ask`; Foundry cannot answer it, so a partial list can hang a headless run.
+  Supply a complete rule set, or omit permissions entirely. Embedded is not a
+  sandbox.
+- **Client.** The bridge is not installed locally, so the remote OpenCode
+  server's agent, tool and permission policy applies; local `tools` and
+  `permissions` are ignored.
+
+`permissions: []` is treated exactly like omitting the field.
+
+The example below is a complete embedded rule set. In isolated mode the same
+rules are derived from `tools`, so the list is optional there:
 
 ```ts
 const locked = defineAgent({
@@ -164,7 +187,8 @@ const locked = defineAgent({
 
 The tool allowlist and the permission rules are complementary: the allowlist
 decides which tools exist for the agent, and permissions decide whether a given
-action is `allow`ed, `deny`ed, or requires an `ask`.
+action is `allow`ed, `deny`ed, or requires an `ask`. In isolated mode the
+allowlist is also the permission surface: nothing outside it executes.
 
 ## See also
 

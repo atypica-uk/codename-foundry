@@ -992,11 +992,33 @@ describeIntegration("isolated container integration", () => {
         tools: ["read", "write", "shell", "glob", "grep", "edit"],
         mode: "primary",
       });
+      const partial = defineAgent({
+        id: "partial",
+        description: "Partial-permission integration agent",
+        system: "You are the partial-permission integration probe.",
+        tools: ["read", "write"],
+        permissions: [{ action: "read", resource: "*", effect: "allow" }],
+        mode: "primary",
+      });
+      const nodefault = defineAgent({
+        id: "nodefault",
+        description: "No-tools integration agent",
+        system: "You are the no-tools integration probe.",
+        mode: "primary",
+      });
+      const writeperm = defineAgent({
+        id: "writeperm",
+        description: "Explicit-write integration agent",
+        system: "You are the explicit-write integration probe.",
+        tools: ["write"],
+        permissions: [{ action: "write", resource: "*", effect: "allow" }],
+        mode: "primary",
+      });
 
       foundry = await createFoundry(
         {
           modelPolicy: policy,
-          agents: [agent],
+          agents: [agent, partial, nodefault, writeperm],
           runtime: {
             mode: "isolated",
             workspace,
@@ -1029,6 +1051,69 @@ describeIntegration("isolated container integration", () => {
       );
 
       const baseline: CapabilitySet = { tools: ["read", "write", "shell"] };
+
+      const partialFlow = defineWorkflow({
+        id: "capabilities-partial-permissions",
+        steps: [
+          {
+            id: "partial",
+            agent: "partial",
+            produces: { name: "partial" },
+            prompt: () => "CAPS_STEP=baseline",
+          },
+        ],
+      });
+      const partialResult = await runWorkflow(foundry, partialFlow, {
+        prompt: "capabilities partial permissions",
+        directory: workspace,
+      });
+      expect(String(partialResult.artifacts.partial)).toContain(
+        "CAPS_FINAL step=baseline results=1 denied=true",
+      );
+      expect(existsSync(join(workspace, "caps-baseline-write.txt"))).toBe(false);
+
+      const nodefaultFlow = defineWorkflow({
+        id: "capabilities-no-tools",
+        steps: [
+          {
+            id: "nodefault",
+            agent: "nodefault",
+            produces: { name: "nodefault" },
+            prompt: () => "CAPS_STEP=readonly",
+          },
+        ],
+      });
+      const nodefaultResult = await runWorkflow(foundry, nodefaultFlow, {
+        prompt: "capabilities no tools",
+        directory: workspace,
+      });
+      expect(String(nodefaultResult.artifacts.nodefault)).toContain(
+        "CAPS_FINAL step=readonly results=1 denied=true",
+      );
+      expect(existsSync(join(workspace, "caps-readonly-write.txt"))).toBe(false);
+
+      const writepermFlow = defineWorkflow({
+        id: "capabilities-explicit-write",
+        steps: [
+          {
+            id: "writeperm",
+            agent: "writeperm",
+            produces: { name: "writeperm" },
+            prompt: () => "CAPS_STEP=writeperm",
+          },
+        ],
+      });
+      const writepermResult = await runWorkflow(foundry, writepermFlow, {
+        prompt: "capabilities explicit write",
+        directory: workspace,
+      });
+      expect(String(writepermResult.artifacts.writeperm)).toContain(
+        "CAPS_FINAL step=writeperm results=1 denied=false",
+      );
+      expect(readFileSync(join(workspace, "caps-writeperm-write.txt"), "utf8")).toBe(
+        "written-by-caps-stub\n",
+      );
+
       const baselineFlow = defineWorkflow({
         id: "capabilities-baseline",
         steps: [

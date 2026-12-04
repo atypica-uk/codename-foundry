@@ -97,6 +97,13 @@ session operations, and receives events.
   workspace, no `ask` permissions, and the denial of network, subagent, question,
   patch and unknown tools. The shell deny-list and forced Git configuration are
   defense-in-depth, **not** a boundary.
+- Isolated permissions are **deny-by-declaration**. An omitted or empty
+  `permissions` list derives allow rules from the effective `tools` allowlist
+  (deduplicated; `write`→`edit`), and an omitted or empty `tools` list yields no
+  executable tools. Explicit rules are normalized, `permissions: []` is treated
+  as omitted, and an `ask` is rewritten to `deny`, so unmatched actions deny
+  instead of hanging. Undeclared tools may be visible to the model but cannot
+  execute. Embedded mode keeps allow-all.
 - A run or workflow step may send a narrow-only `CapabilitySet` (`tools`,
   `paths`, `allowShell`) over an authenticated control socket. The guard reads a
   per-session state file from the `/run/foundry/state` tmpfs and intersects it
@@ -194,12 +201,14 @@ Foundry exposes no permission-reply API and does not surface permission requests
 as events, so an `ask` cannot be answered **through Foundry** in embedded or
 client mode. A partial `permissions` list therefore makes every unmatched action
 hang the run instead of denying it. Only an omitted/empty list (allow-all) or a
-complete rule set is safe for headless use.
+complete rule set is safe for headless use in embedded/client mode.
 
 **Today:** fail-closed in the sense that the run blocks, but not usefully, in
-embedded/client mode. Use complete rules or none. Isolated mode rewrites every
-`ask` to `deny`; an omitted or empty list still means allow-all, but the guard
-hooks continue to enforce the allowlist, path rules and denials.
+embedded/client mode. Use complete rules or none. Isolated mode is
+deny-by-declaration: an omitted or empty `permissions` list derives allow rules
+from the effective `tools` allowlist, an omitted or empty `tools` list grants
+nothing, and every `ask` is rewritten to `deny`. The guard hooks still enforce
+the allowlist, path rules and denials.
 
 ### T5. Credential exposure
 
@@ -390,9 +399,11 @@ to run Git in (host-side capture would need its own sandbox).
   sessions in embedded/client are outside the primary budget. There is no
   per-run container teardown.
 
-Permission rules are OpenCode policy, not a security boundary. They are not a
-sandbox, do not default to deny, and cannot be answered by Foundry. The isolated
-guard is defense-in-depth inside a container; the container is the boundary.
+Permission rules are OpenCode policy, not a security boundary. Embedded
+permission rules do not default to deny and cannot be answered by Foundry;
+isolated mode derives them from the declared tools and denies unmatched
+actions, but that default is still defense-in-depth, not a sandbox. The isolated
+guard runs inside a container; the container is the boundary.
 
 ## 6. Guidance
 
@@ -446,6 +457,10 @@ Isolated mode:
     `status`/`diff` can contain secrets; do not use it as attestation, and do
     not consume it into a model call on a provider you would not send the
     repository to.
+18. Declare every tool an isolated agent needs: an omitted or empty `tools` list
+    means no executable tools. Omitted/empty permissions derive from that list,
+    and unmatched or `ask` actions deny. Embedded mode still defaults to
+    allow-all and can hang on an unmatched `ask`.
 
 ## 7. Isolated mode boundaries
 
@@ -466,6 +481,9 @@ Isolated mode:
 - Per-turn narrowing for a cooperative agent: capabilities can only remove
   manifest-granted tools or narrow file paths, and unknown/malformed capability
   state fails closed.
+- Undeclared tool execution by the model: isolated permissions derive from the
+  declared tool allowlist and deny the rest, so a cooperative model cannot call
+  a tool the agent did not declare.
 - Host execution surface during repository capture: Git runs only in the agent
   container with fixed read-only configuration, never on the host worktree, and
   the host caps and validates the response. Hostile repository metadata cannot
@@ -476,7 +494,9 @@ Isolated mode:
 - **Workspace secrets.** The workspace, including `.env` and `.git/config`, is
   read-write.
 - **Shell inside the container.** Arbitrary code is allowed by design; the
-  deny-list is best-effort and can be bypassed (for example `find -delete`).
+  deny-list is best-effort and can be bypassed (for example `find -delete`). The
+  deny-by-declaration permission default governs model tool calls, not code the
+  shell can run inside the container.
 - **Local server API and tokens.** The agent can call the loopback server and
   read its own server password, proxy token and control token. The proxy token
   reaches only allowed provider paths, but the local API is inside the trust

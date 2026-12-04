@@ -50,8 +50,9 @@ otherwise.
 - Budget validation and usage accounting (limits and the usage record) as
   documented operational guardrails.
 - The documented defaults themselves, including implicit allow-all permissions
-  in embedded mode and the loading of project-scoped OpenCode configuration,
-  plugins or MCP servers from the run directory and its ancestors.
+  in embedded mode, the isolated deny-by-declaration permission default, and
+  the loading of project-scoped OpenCode configuration, plugins or MCP servers
+  from the run directory and its ancestors.
 - Behaviours that are unsafe in a way the documentation does not disclose.
 - Documentation that materially misleads users about a security boundary.
 
@@ -83,12 +84,12 @@ otherwise.
 
 **Embedded.** The runtime executes in the caller's process with the caller's
 filesystem, environment and credentials. Agents that omit `permissions` default
-to allow-all so headless runs do not block on prompts. OpenCode also loads
-project-scoped configuration, plugins and MCP servers from the run directory
-**and its ancestors**; Foundry's tool and permission settings do not constrain
-those, and they execute with the caller's privileges. Partial permission lists
-are unsafe in headless runs: unmatched actions become `ask`, which Foundry
-cannot answer.
+to allow-all so headless runs do not block on prompts. Explicit permission
+actions are normalized (`write`→`edit`), but partial permission lists are unsafe
+in headless runs: unmatched actions become `ask`, which Foundry cannot answer.
+OpenCode also loads project-scoped configuration, plugins and MCP servers from
+the run directory **and its ancestors**; Foundry's tool and permission settings
+do not constrain those, and they execute with the caller's privileges.
 
 **Client.** Foundry connects to a remote OpenCode server. Local `tools` and
 `permissions` are inert; the remote server's configuration runs, and its
@@ -110,8 +111,13 @@ configuration, plugins, MCP servers and Claude instructions are suppressed. A
 guard plugin enforces a per-agent tool allowlist, path confinement under the
 workspace, no `ask` permissions, and denial of network, subagent, question,
 patch and unknown tools; the shell deny-list and forced Git configuration are
-best-effort, not a boundary. A run or workflow step may also send a narrow-only
-`CapabilitySet` over an authenticated control socket; the guard reads a
+best-effort, not a boundary. Permissions are deny-by-declaration: an omitted or
+empty `permissions` list derives allow rules from the effective `tools`
+allowlist, an omitted or empty `tools` list grants no executable tools,
+explicit actions are normalized (`write`→`edit`), `permissions: []` is treated
+as omitted, and unmatched or `ask` actions deny instead of hanging. A run or
+workflow step may also send a narrow-only `CapabilitySet` over an authenticated
+control socket; the guard reads a
 per-session state file from a container tmpfs. A capability can only remove
 tools or narrow file paths, never widen the agent manifest, and a malformed set
 fails closed. A run or step can additionally opt in to repository-state capture;
