@@ -22,9 +22,10 @@ The isolated manifest therefore prepends an explicit
 `{ action: "*", resource: "*", effect: "deny" }` base to every configured
 agent's permission list. When an explicit list already starts with that exact
 rule, the base is not duplicated. Derived or explicit allow rules follow it and
-win for their actions; session and per-turn capability rules are applied later
-by OpenCode and can only narrow or overlay them. The guard still rewrites any
-remaining `ask` to `deny`.
+win for their actions; session permission rules are applied later by OpenCode
+and can only narrow or overlay them. Per-turn capabilities are enforced
+separately by the guard and only narrow the result further. The guard still
+rewrites any remaining `ask` to `deny`.
 
 ## No-tools gated case
 
