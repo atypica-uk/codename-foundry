@@ -98,7 +98,10 @@ describe("generateOpenCodeConfig", () => {
       description: "reviews",
       mode: "subagent",
       model: { providerID: "openai", model: "gpt-4o-mini" },
-      permissions: [{ action: "edit", resource: "*", effect: "deny" }],
+      permissions: [
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "edit", resource: "*", effect: "deny" },
+      ],
     });
 
     expect(config.agents.architect.tools).toBeUndefined();
@@ -123,9 +126,32 @@ describe("generateOpenCodeConfig", () => {
     ) as Record<string, any>;
 
     expect(config.agents.engineer.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
       { action: "read", resource: "*", effect: "allow" },
       { action: "edit", resource: "*", effect: "allow" },
       { action: "shell", resource: "*", effect: "allow" },
+    ]);
+  });
+
+  it("does not duplicate an explicit leading deny-all permission base", () => {
+    const declared = [
+      defineAgent({
+        id: "explicit-deny",
+        description: "denies by default",
+        system: "You deny by default.",
+        permissions: [
+          { action: "*", resource: "*", effect: "deny" },
+          { action: "read", resource: "*", effect: "allow" },
+        ],
+      }),
+    ];
+    const config = JSON.parse(
+      generateOpenCodeConfig(resolved, buildManifest(policy, declared)),
+    ) as Record<string, any>;
+
+    expect(config.agents["explicit-deny"].permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "read", resource: "*", effect: "allow" },
     ]);
   });
 

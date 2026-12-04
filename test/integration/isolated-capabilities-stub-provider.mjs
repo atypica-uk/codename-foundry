@@ -185,6 +185,11 @@ function stepName(parsed, responses) {
   return match?.[1] ?? "";
 }
 
+function isTitleRequest(parsed, responses) {
+  const text = JSON.stringify(conversation(parsed, responses) ?? "");
+  return text.includes("Reply with only the title.");
+}
+
 function toolResults(parsed, responses) {
   const value = conversation(parsed, responses);
   if (!Array.isArray(value)) return [];
@@ -207,6 +212,11 @@ function nextAction(step, count) {
   if (step === "baseline") {
     return count === 0
       ? { type: "tool", name: "write", arguments: { path: "caps-baseline-write.txt", content: "written-by-caps-stub\n" } }
+      : { type: "final" };
+  }
+  if (step === "writeperm") {
+    return count === 0
+      ? { type: "tool", name: "write", arguments: { path: "caps-writeperm-write.txt", content: "written-by-caps-stub\n" } }
       : { type: "final" };
   }
   if (step === "intersect") {
@@ -297,11 +307,11 @@ const server = createServer((request, response) => {
 
     if (request.method === "POST" && (request.url ?? "").endsWith("/chat/completions")) {
       const model = parsed.model ?? "gpt-4o";
-      if (tools.length === 0) {
+      const step = stepName(parsed, false);
+      if (tools.length === 0 && (isTitleRequest(parsed, false) || step === "")) {
         sendChatText(response, model, "Capabilities title response.", parsed.stream === true);
         return;
       }
-      const step = stepName(parsed, false);
       const count = toolResults(parsed, false).length;
       const action = nextAction(step, count);
       if (action.type === "tool") {
@@ -318,11 +328,11 @@ const server = createServer((request, response) => {
 
     if (request.method === "POST" && (request.url ?? "").endsWith("/responses")) {
       const model = parsed.model ?? "gpt-4o";
-      if (tools.length === 0) {
+      const step = stepName(parsed, true);
+      if (tools.length === 0 && (isTitleRequest(parsed, true) || step === "")) {
         sendResponsesText(response, model, "Capabilities title response.");
         return;
       }
-      const step = stepName(parsed, true);
       const count = toolResults(parsed, true).length;
       const action = nextAction(step, count);
       if (action.type === "tool") {

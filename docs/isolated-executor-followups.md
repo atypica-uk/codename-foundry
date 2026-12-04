@@ -17,7 +17,6 @@ fixed.
 | FUP-8 | Custom/unknown provider routes use a `*` model-path allowlist under their base URL, so the proxy token can call any path there. Narrow this or document it more loudly. | H7a Task 7 review | S |
 | FUP-9 | `host.docker.internal` is not configured by the executor; the Ollama example only works if the host resolves it. | H7a Task 7 review | S |
 | FUP-10 | Proxy readiness checks socket existence, not `stat().isSocket()`, and does not bound the Unix socket path length. | H7a Task 4 review | S |
-| FUP-11 | Empty `permissions` still means allow-all (documented). Confirm this is the intended contract. | H7a Task 1 review | S |
 | FUP-12 | Podman parity is a follow-up; the command is pluggable but Docker is the tested path (egress network name is `bridge`). | H7a spec §3/§10 | M |
 | FUP-13 | The image rebuild label hashes `isolated/` only; host `src/runtime/isolated` changes do not invalidate the cache. Include them in the hash. | H7a Task 6 review | S |
 | FUP-14 | Shell deny-list remains best-effort (`find -delete`, loops); accepted, but the guide must keep saying so. Per-turn path caps also do not constrain shell, so a read-only turn must pair them with `allowShell: false`. | H7a spec §7; H7b Task 5 | — |
@@ -26,3 +25,9 @@ fixed.
 | FUP-17 | Per-turn capability state is agent-writable: the agent can read the control token and delete or rewrite `/run/foundry/state/caps/<session>.json`, falling back to the manifest baseline. Accepted as defense-in-depth, not a boundary; do not rely on caps against a compromised agent. | H7b spec §8; Task 5 | — |
 | FUP-18 | Repository capture keeps host and image copies of the capture/validation modules (the image module cannot import host code), so they must stay structurally compatible. The host client and control server `captureTimeoutMs` must be configured to the same value; the image server silently uses its 15 s default when unconfigured. The server also does not abort an in-flight capture when the client disconnects; it continues inside the jail until the capture deadline. | H9 Task 2 review | S |
 | FUP-19 | Repository capture is best-effort, not tamper-evident. The agent owns the workspace and can rewrite history, hide changes with `.gitignore`/`.git/info/exclude`, set index flags, or alter Git's output inside the jail; it can also read the control token and call the endpoint itself. Captured `status`/`diff` can contain secrets. Keep this limitation documented and never treat `RepoState` as attestation. | H9 spec §8; H9 Task 5 | — |
+
+## Closed
+
+| ID | Gap | Outcome | Closed by |
+| --- | --- | --- | --- |
+| FUP-11 | Empty `permissions` still means allow-all (documented). Confirm this is the intended contract. | Confirmed and changed for isolated mode: omitted or empty `permissions` now derives allow rules from the effective `tools` allowlist, `permissions: []` is treated as omitted, and no `tools` means no executable tools. Embedded remains allow-all by design (H5 documents the trade-off). | H4 (#69, #70) |

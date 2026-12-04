@@ -7,9 +7,10 @@ from a `FoundryConfig` and boots an OpenCode host lazily on the first run.
 > **Security:** embedded and client modes run with the host's filesystem,
 > environment and credentials, and embedded agents default to allow-all
 > permissions when none are set. Neither mode is a sandbox. Isolated mode adds a
-> credential-free container, a model proxy and tool guards, but still has
-> documented boundaries. Read the [threat model](../security/threat-model.md)
-> before running against a repository you do not control.
+> credential-free container, a model proxy and tool guards, and agents may use
+> only the tools they declare. It still has documented boundaries. Read the
+> [threat model](../security/threat-model.md) before running against a
+> repository you do not control.
 
 ## Connection modes
 
@@ -196,16 +197,18 @@ The agent container is the boundary; the transports do not add egress:
 The guard plugin is defense-in-depth inside the container, not a second sandbox:
 
 - **Per-agent tool allowlist.** The read-only manifest grants only the tools the
-  agent requested from `read`, `write`, `edit`, `glob`, `grep` and `shell`
-  (default: all six). Unknown and denied tools are never granted; a wildcard
-  allowlist is rejected at creation.
+  agent requested from `read`, `write`, `edit`, `glob`, `grep` and `shell`.
+  There is no default tool set: an omitted or empty `tools` list grants nothing.
+  Unknown and denied tools are never granted; a wildcard allowlist is rejected
+  at creation.
 - **Path confinement.** File tool paths are resolved through `realpath` and must
   stay under the session directory, which must stay under `/workspace`; `..`,
   absolute escapes and symlink escapes are denied. A shell workdir must stay
   under `/workspace`.
-- **No `ask`.** Generated permissions never ask: an `ask` becomes `deny`. An
-  omitted or empty permission list still becomes allow-all, but the guard hooks
-  continue to enforce the allowlist, path rules and denials below.
+- **No `ask`.** Generated permissions never ask: an `ask` becomes `deny`, so an
+  unmatched action cannot hang the run. Omitted or empty permissions derive
+  allow rules from the effective tool allowlist; with no tools they deny
+  everything. See [Permissions and the tool default](#permissions-and-the-tool-default).
 - **Denied tools.** `patch`, `cd`, subagents/tasks, questions/forms, `webfetch`,
   `websearch`, browsers, MCP, machine/PTY and unknown tools are denied. Network
   tools are denied rather than proxied, and the container has no network.
@@ -220,6 +223,43 @@ The guard plugin is defense-in-depth inside the container, not a second sandbox:
   arbitrary code inside the container. It does not cover every destructive
   command (for example `find -delete`), and code can invoke tools with its own
   environment. `ripgrep` is installed so `grep` works without network access.
+
+### Permissions and the tool default
+
+Isolated mode is **deny-by-declaration**: an agent may use exactly the tools it
+declared, and everything else is denied.
+
+- **Omitted or empty `permissions`** derive one `allow` rule per effective tool
+  on top of an explicit deny-all base, deduplicated by action. `write` is
+  normalized to `edit` because OpenCode has no `write` permission action.
+  Phase-1 denials (`patch`, `task`, `webfetch`, …) are never derived.
+- **Omitted or empty `tools`** means no executable tools. There is no default
+  tool set in this mode. Explicit permissions are preserved, but the empty
+  allowlist still denies execution.
+- **`permissions: []`** is treated as omitted.
+- **Explicit rules** are honoured on top of the deny-all base and normalized
+  (`write`→`edit`); an `ask` is rewritten to `deny`.
+- **Unmatched actions** are denied by an explicit deny-all base rule. The guard
+  also rewrites any remaining `ask` to `deny`, so a partial explicit list cannot
+  hang.
+- **Visibility is not execution.** Undeclared tools may still appear in the
+  model's tool list; the guard denies their execution.
+
+This changed the default. Previously an agent that omitted `tools` got the full
+safe set (`read`, `write`, `edit`, `glob`, `grep`, `shell`), and an omitted or
+empty `permissions` list meant allow-all. Breaking configurations:
+
+- An agent that omits `tools` now has **no** executable tools in isolated mode;
+  declare them. This includes an agent that declares permissions but not tools.
+- An agent that relied on `permissions: []` as allow-all now gets rules derived
+  from its tools.
+- An explicit `write` permission rule now takes effect (mapped to `edit`)
+  instead of being silently ignored.
+- The reference agents already declare `tools` and keep the same effective
+  capabilities; no changes were needed.
+
+Embedded mode keeps allow-all and its unanswerable-`ask` behaviour; client mode
+uses the remote server's policy. See [Agents: Permissions](agents.md#permissions).
 
 ### Per-turn capabilities
 

@@ -69,15 +69,22 @@ function modelCandidates(policy: ModelPolicy, agents: readonly AgentDescriptor[]
   return candidates;
 }
 
+const DENY_ALL: PermissionRule = { action: "*", resource: "*", effect: "deny" };
+
+function isDenyAll(rule: PermissionRule | undefined): boolean {
+  return rule?.action === "*" && rule.resource === "*" && rule.effect === "deny";
+}
+
 function normalizePermissions(
   agent: AgentDescriptor,
   allow: readonly string[],
 ): PermissionRule[] {
   if (agent.permissions && agent.permissions.length > 0) {
-    return normalizePermissionRules(agent.permissions).map((rule) => ({
+    const rules = normalizePermissionRules(agent.permissions).map((rule) => ({
       ...rule,
       effect: rule.effect === "ask" ? "deny" : rule.effect,
     }));
+    return isDenyAll(rules[0]) ? rules : [DENY_ALL, ...rules];
   }
 
   if (allow.length > 0) {
@@ -86,14 +93,17 @@ function normalizePermissions(
       const action = permissionAction(tool);
       if (!actions.includes(action)) actions.push(action);
     }
-    return actions.map((action) => ({
-      action,
-      resource: "*",
-      effect: "allow" as const,
-    }));
+    return [
+      DENY_ALL,
+      ...actions.map((action) => ({
+        action,
+        resource: "*",
+        effect: "allow" as const,
+      })),
+    ];
   }
 
-  return [{ action: "*", resource: "*", effect: "deny" }];
+  return [DENY_ALL];
 }
 
 function allowlist(agent: AgentDescriptor): AgentToolAllowlist {
