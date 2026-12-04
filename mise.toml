@@ -34,6 +34,10 @@ run = "docker build -f isolated/Dockerfile isolated -t foundry/isolated:dev"
 [tasks.example]
 run = "pnpm exec tsup && node --env-file-if-exists=.env examples/run.ts"
 
+# Manual live check against a local Ollama model (no cloud key).
+[tasks.example-ollama]
+run = "pnpm exec tsup && node --env-file-if-exists=.env examples/ollama.ts"
+
 [tasks.factory]
 run = "pnpm exec tsup && node --env-file-if-exists=.env examples/factory.ts"
 

@@ -49,6 +49,7 @@ await foundry.close();
 ## Documentation
 
 - [Getting started](docs/guide/getting-started.md)
+- [Local models with Ollama](docs/guide/local-models.md)
 - [Agents](docs/guide/agents.md)
 - [Workflows](docs/guide/workflows.md)
 - [Control flow](docs/guide/control-flow.md)
