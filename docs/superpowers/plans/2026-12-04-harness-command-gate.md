@@ -67,14 +67,14 @@
 - Test: `test/runtime/isolated/container.test.ts`, `test/runtime/foundry.test.ts`, `test/runtime/isolated/wiring.test.ts` (fakes)
 
 **Interfaces:**
-- `Executor.exec(input: { command; args; cwd; timeoutMs; signal? }): Promise<CommandResult>`; cwd is the container path.
+- `ExecOutput = Omit<CommandResult, "cwd">`; `Executor.exec(input: { command; args; cwd; timeoutMs; signal? }): Promise<ExecOutput>`; cwd is the container path and is not returned.
 - `buildExecArgs(resolved, input): string[]` — pure; `["exec","-w",cwd,resolved.containerName,command,...args]`.
 - `ContainerSetOptions.exec?: ContainerExec` (`(input) => Promise<CommandResult>`); the default uses a dedicated `spawn` of `resolved.command` with `buildExecArgs`, stdin ignored, 1 MiB draining caps, per-call timeout, abort; **not** `ContainerRunner`.
 - `IsolatedContainer.exec(input)`; `createExecutor` forwards it.
-- `Foundry.runCommand` isolated: `ensureExecutor` (single lazy executor; dedupe concurrent starts, clear on failure; `ensureHost` reuses it), realpath/confine the host `directory/cwd`, map the resolved host cwd with `mapWorkspacePath`, call `executor.exec`, overwrite `result.cwd` with the relative cwd. No SDK client/model readiness. Timeout closes the executor and clears the active executor; the command fails `COMMAND_FAILED`. Docker exit 125/126/127 are launch failures (`COMMAND_FAILED`, fatal). Closed/failed executor → `RUNTIME_BOOT_FAILED`.
+- `Foundry.runCommand` isolated: `ensureExecutor` (single lazy executor; dedupe concurrent starts, clear on failure; `ensureHost` reuses it), realpath/confine the host `directory/cwd`, map the resolved host cwd with `mapWorkspacePath`, call `executor.exec`, build the `CommandResult` with the relative cwd. No SDK client/model readiness. Timeout **and abort** close the executor and clear the active executor; timeout/launch failure fails `COMMAND_FAILED`, abort ends the workflow. Docker exit 125/126/127 are launch failures (`COMMAND_FAILED`, fatal, reserved). Closed/failed executor/daemon at start → `RUNTIME_BOOT_FAILED`.
 - Client path stays `INVALID_DESCRIPTOR`.
 
-- [ ] **Step 1: Write failing tests**: `buildExecArgs` exact argv; fake exec sees the mapped container cwd; the host never spawns the command; `result.cwd` stays relative; command-then-agent uses one executor (fake start count); timeout closes the executor; Docker 125/126/127 fatal; closed executor; client rejection; spawn/daemon failure.
+- [ ] **Step 1: Write failing tests**: `buildExecArgs` exact argv; fake exec sees the mapped container cwd and returns `ExecOutput`; the host never spawns the command; `result.cwd` stays relative; command-then-agent uses one executor (fake start count); timeout and abort close the executor; Docker 125/126/127 fatal; closed executor/daemon at start → `RUNTIME_BOOT_FAILED`; client rejection.
 - [ ] **Step 2: Run** `mise run test -- test/runtime/isolated/container.test.ts test/runtime/foundry.test.ts`; expect failures.
 - [ ] **Step 3: Implement** `ensureExecutor`, the exec seam/helper, cwd mapping and timeout teardown; update fakes.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run typecheck-isolated && mise run docs-check`.
@@ -99,7 +99,7 @@
 - [ ] **Step 1: Write failing tests**: validation (fields, `..`/absolute cwd, parallel, loop), client rejection before `workflow.started` with `when:false`, success artifact, non-zero `failOnError` true/false, timeout always fatal, spawn failure with false, schema subset passes and stores the full result, schema mismatch fatal, signal-killed failure, abort → aborted, event ordering/tags, `workflow.output`, artifact collision, loop repair, duration counts toward the next agent preflight.
 - [ ] **Step 2: Run** `mise run test -- test/orchestration/workflow.test.ts test/orchestration/run.test.ts`; expect failures.
 - [ ] **Step 3: Implement** the descriptor, validation, events and dispatch; add `runCommand` to `fakeFoundry`.
-- [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`; regenerate docs.
+- [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run docs-check`; regenerate and stage `docs/api`.
 - [ ] **Step 5: Commit** `feat: add harness-run command nodes to workflows`.
 
 ---
