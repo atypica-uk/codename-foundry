@@ -107,9 +107,11 @@ interface VerifyResult {
   artifact is `ARTIFACT_VALIDATION_FAILED` before any run. Finding strings must
   be non-blank; empty/whitespace findings are rejected. Duplicates are
   preserved (two runs, duplicate list entries) — no finding is dropped.
-- Empty findings: after `when`, emit `verify.started` (`findings: 0`) and
-  `verify.completed` with an empty aggregate; no agent/budget/capability
-  preflight and no runs. An empty verification is a no-op, not a budget error.
+- Empty findings: after `when` and the pre-abort check, emit `verify.started`
+  (`findings: 0`); validate the empty aggregate; emit `verify.completed` on a
+  pass or `verify.failed` `ARTIFACT_VALIDATION_FAILED` on a schema mismatch. No
+  agent/capability/budget preflight and no runs. An empty verification is a
+  no-op, not a budget error.
 - `produces.name` must differ from the `findings` name (no overwriting the
   review with its aggregate). Collisions with other artifacts follow the
   existing rules.
@@ -177,8 +179,8 @@ failure.
   `RUNTIME_BOOT_FAILED`), with the verifier index in details.
 - `VERIFY_FAILED` (new; kind environment, non-retryable) is reserved for an
   unparseable/invalid verdict and an aborted run not caused by the caller or
-  the pool. Error details use `{ index }` (0-based); raw verdict output is not
-  included.
+  the pool. Error details merge `{ index }` (0-based) into the preserved run
+  details; raw verdict output is not included.
 - Missing/invalid findings → `ARTIFACT_VALIDATION_FAILED`; unavailable name →
   `INVALID_DESCRIPTOR`; unknown agent → `UNKNOWN_AGENT`; exhausted budget →
   `BUDGET_EXCEEDED`.
@@ -251,8 +253,8 @@ failure.
   `BUDGET_EXCEEDED` preserved; other run codes preserved; invalid verdict
   `VERIFY_FAILED`; caller abort aborted, not failed; pool abort not a second
   failure; completed usage/events kept.
-- Workflow: preflight order (`when`/findings/empty/capabilities/unknown
-  agent/budget/aborted), skip, events order/tags (finding events completion
+- Workflow: preflight order (pre-abort first, then findings/empty, capabilities,
+  unknown agent, budget), skip, events order/tags (finding events completion
   order), aggregate schema validation, empty findings, loop, output.
 - Gated isolated: a stub reviewer returns two findings; a stub verifier returns
   one confirmed and one refuted; the aggregate exposes the survivors; teardown.
@@ -273,8 +275,8 @@ failure.
   fails or aborts.
 - Per-run budget is recomputed from pool spend; in-flight overshoot is bounded
   by concurrency (H13 for strict).
-- Preflight: `when` → findings/empty → capabilities → unknown agent → budget →
-  aborted check → started.
+- Preflight: `when` → pre-abort → findings/empty → capabilities → unknown
+  agent → budget → started.
 - Empty findings is a no-op with an empty aggregate, not a budget/agent error.
 - Verdicts tolerate extra keys but require a valid verdict and non-blank reason.
 - Custom prompts get the full context and always receive the reply suffix.

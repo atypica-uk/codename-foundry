@@ -21,7 +21,7 @@
 - Preflight (verify-specific, with step-compatible capabilities/agent/budget order): `when` → pre-abort → findings parse/empty → capabilities → `UNKNOWN_AGENT` → budget → `verify.started`. Empty findings completes with an empty aggregate without agent/capability/budget checks.
 - Pool cancellation: the first failure/invalid verdict/unexpected abort records the error, aborts the pool, waits for in-flight runs, and stores no aggregate; completed usage/events remain.
 - Usage is captured from `foundry.stream` on `run.completed` and `run.failed`; all captured usage, including the failing run's `run.failed.usage`, is added to the workflow aggregate on success, failure and caller abort.
-- `runVerifiers` takes the node-start `workflowRemaining` and the node's per-run `budget`; each run's budget is `composeBudgets(nodeBudget, remainingBudget(workflowRemaining, poolUsed))`, recomputed from pool spend. Concurrent in-flight runs can overshoot by the in-flight set (H13 for strict).
+- `runVerifiers` takes the node-start `workflowRemaining` and the node's per-run `budget`; each run's budget is `composeBudgets(budget, remainingBudget(workflowRemaining, poolUsed))`, recomputed from pool spend. Concurrent in-flight runs can overshoot by the in-flight set (H13 for strict).
 - Errors: a verifier run's code/kind/retryable is preserved; `VERIFY_FAILED` is only invalid verdicts and unexpected aborts not caused by the caller; a pool abort after a failure is not reported as a second failure; a caller abort completes the workflow aborted.
 - `produces.schema` validates the full aggregate after aggregation (validation-only); mismatch `ARTIFACT_VALIDATION_FAILED`.
 - `VerifyDescriptor` allowed at the top level and in loops; rejected in `parallel` at runtime; nested loops/parallels stay rejected.
@@ -59,12 +59,12 @@
     | { ok: false; aborted?: false; error: FoundryError; usage: RunUsage };
   ```
 - `runVerifiers(input: { foundry; agent; findings; mode; context: WorkflowContext; scenario: (ctx: VerifyPromptContext) => string; directory?: string; files?: Attachment[]; signal?: AbortSignal; workflowRemaining?: Budget; budget?: Budget; capabilities?: CapabilitySet; concurrency: number; onFindingCompleted?: (event: { index; verdict; model?; usage? }) => void }): Promise<VerifyOutcome>`:
-  - defensively validate `concurrency` 1..16;
+  - defensively validate `concurrency` 1..16; combine the pool signal with `input.signal` using `AbortSignal.any`;
   - bounded pool; per-run budget `composeBudgets(budget, remainingBudget(workflowRemaining, poolUsed))`;
   - each run uses `foundry.stream(agent, input)`; capture `run.completed` output/usage and `run.failed` error/usage;
   - first failure/invalid verdict → abort pool, await in-flight, return `{ ok:false, error, usage, aborted? }`;
-  - caller abort → `{ ok:false, aborted:true, usage }` (caller checks the signal);
-  - `onFindingCompleted` as runs finish (completion order); callback must not throw;
+  - caller abort → `{ ok:false, aborted:true, usage }` (the other failure variant omits `aborted` or sets it to false);
+  - `onFindingCompleted` as runs finish (completion order); if the sink throws, the pool fails `VERIFY_FAILED`;
   - usage summed via `addRunUsage`; invalid verdict → `VERIFY_FAILED`; run errors preserved.
 - `VERIFY_FAILED` added to `FoundryErrorCode`.
 - Export `FindingVerdict`, `VerifyResult` and `VerifyPromptContext` from `src/index.ts`; `VerifyDescriptor` is exported there in Task 2.
