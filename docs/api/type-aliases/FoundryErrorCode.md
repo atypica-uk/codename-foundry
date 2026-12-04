@@ -6,6 +6,6 @@
 
 # Type Alias: FoundryErrorCode
 
-> **FoundryErrorCode**: `"INVALID_DESCRIPTOR"` \| `"UNKNOWN_AGENT"` \| `"RUNTIME_BOOT_FAILED"` \| `"RUN_FAILED"` \| `"MODEL_UNAVAILABLE"` \| `"ARTIFACT_VALIDATION_FAILED"` \| `"REPO_STATE_FAILED"` \| `"BUDGET_EXCEEDED"`
+> **FoundryErrorCode**: `"INVALID_DESCRIPTOR"` \| `"UNKNOWN_AGENT"` \| `"RUNTIME_BOOT_FAILED"` \| `"RUN_FAILED"` \| `"COMMAND_FAILED"` \| `"MODEL_UNAVAILABLE"` \| `"ARTIFACT_VALIDATION_FAILED"` \| `"REPO_STATE_FAILED"` \| `"BUDGET_EXCEEDED"`
 
 The set of normalized foundation error codes.

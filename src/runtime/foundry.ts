@@ -46,6 +46,7 @@ import { buildManifest, type AgentManifest } from "./isolated/manifest";
 import { mapWorkspacePath } from "./isolated/workspace";
 import { newID } from "./ids";
 import { validateRepoCapture, type RepoCapture, type RepoState } from "./repoState";
+import { runHostCommand, type CommandInput, type CommandResult } from "./command";
 
 const HINT_DEADLINE_MS = 250;
 const FINAL_DEADLINE_MS = 5000;
@@ -67,6 +68,8 @@ export interface Foundry {
   readonly mode: "embedded" | "client" | "isolated";
   run(agent: AgentDescriptor | string, input: RunInput): Promise<RunResult>;
   stream(agent: AgentDescriptor | string, input: RunInput): AsyncIterable<FoundryEvent>;
+  /** Runs a command in the runtime's trust domain. */
+  runCommand(input: CommandInput): Promise<CommandResult>;
   close(): Promise<void>;
 }
 
@@ -1282,11 +1285,26 @@ export async function createFoundry(
     throw new FoundryError({ code: "RUN_FAILED", message: "Run produced no terminal event" });
   }
 
+  async function runCommand(input: CommandInput): Promise<CommandResult> {
+    if (closed) {
+      throw new FoundryError({
+        code: "RUNTIME_BOOT_FAILED",
+        message: "Foundry is closed",
+      });
+    }
+    if (mode === "embedded") return runHostCommand(input);
+    throw new FoundryError({
+      code: "INVALID_DESCRIPTOR",
+      message: `Command execution is not supported in ${mode} mode`,
+    });
+  }
+
   return {
     agents: catalog,
     mode,
     run,
     stream,
+    runCommand,
     async close() {
       if (closed) return;
       closed = true;

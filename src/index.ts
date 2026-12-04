@@ -34,6 +34,13 @@ export { loadAgents } from "./loader/loadAgents";
 
 export { createFoundry, type Foundry } from "./runtime/foundry";
 export {
+  DEFAULT_GATE_TIMEOUT_MS,
+  GATE_OUTPUT_LIMIT_BYTES,
+  MAX_GATE_TIMEOUT_MS,
+  type CommandInput,
+  type CommandResult,
+} from "./runtime/command";
+export {
   FoundryError,
   isFoundryError,
   type FoundryErrorCode,

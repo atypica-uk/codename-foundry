@@ -27,6 +27,9 @@ function scriptedFoundry(reviews: string[]) {
     run: async () => {
       throw new Error("not used");
     },
+    runCommand: async () => {
+      throw new Error("not used");
+    },
     stream: (agent, input) => {
       const id = String(agent);
       (prompts[id] ??= []).push(input.prompt);

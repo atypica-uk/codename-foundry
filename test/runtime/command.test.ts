@@ -1,0 +1,352 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  DEFAULT_GATE_TIMEOUT_MS,
+  GATE_OUTPUT_LIMIT_BYTES,
+  MAX_GATE_TIMEOUT_MS,
+  runHostCommand,
+  validateCommandInput,
+  type CommandInput,
+} from "../../src/runtime/command";
+import { createFoundry } from "../../src/runtime/foundry";
+import { FoundryError } from "../../src/runtime/errors";
+
+const directories: string[] = [];
+
+function tempDir(): string {
+  const directory = mkdtempSync(path.join(tmpdir(), "foundry-command-"));
+  directories.push(directory);
+  return directory;
+}
+
+function nodeInput(
+  directory: string,
+  script: string,
+  extra: Partial<CommandInput> = {},
+): CommandInput {
+  return { command: process.execPath, args: ["-e", script], directory, ...extra };
+}
+
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected the call to reject");
+}
+
+function errorOf(fn: () => unknown): FoundryError {
+  try {
+    fn();
+  } catch (error) {
+    return error as FoundryError;
+  }
+  throw new Error("expected the call to throw");
+}
+
+const modelPolicy = {
+  tiers: {
+    fast: { providerID: "provider", modelID: "model" },
+    balanced: { providerID: "provider", modelID: "model" },
+    powerful: { providerID: "provider", modelID: "model" },
+  },
+  defaultTier: "fast" as const,
+};
+
+afterEach(() => {
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe("runHostCommand", () => {
+  it("runs a command and reports a successful result", async () => {
+    const directory = tempDir();
+    const result = await runHostCommand(nodeInput(directory, 'process.stdout.write("hello")'));
+    expect(result.command).toBe(process.execPath);
+    expect(result.args).toEqual(["-e", 'process.stdout.write("hello")']);
+    expect(result.cwd).toBe(".");
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.timedOut).toBe(false);
+    expect(result.stdout).toBe("hello");
+    expect(result.stderr).toBe("");
+    expect(result.truncated).toEqual({ stdout: false, stderr: false });
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("returns a non-zero exit result instead of throwing", async () => {
+    const directory = tempDir();
+    const result = await runHostCommand(
+      nodeInput(directory, 'process.stderr.write("bad"); process.exit(7)'),
+    );
+    expect(result.exitCode).toBe(7);
+    expect(result.signal).toBeNull();
+    expect(result.timedOut).toBe(false);
+    expect(result.stderr).toBe("bad");
+  });
+
+  it("maps a spawn failure to COMMAND_FAILED", async () => {
+    const directory = tempDir();
+    const error = await rejection(
+      runHostCommand({
+        command: `foundry-missing-binary-${process.pid}`,
+        directory,
+      }),
+    );
+    expect(error).toBeInstanceOf(FoundryError);
+    const foundryError = error as FoundryError;
+    expect(foundryError.code).toBe("COMMAND_FAILED");
+    expect(foundryError.kind).toBe("environment");
+    expect(foundryError.retryable).toBe(false);
+  });
+
+  it("kills the process group on timeout and reports timedOut", async () => {
+    const directory = tempDir();
+    const startedAt = Date.now();
+    const result = await runHostCommand(
+      nodeInput(directory, "setTimeout(() => {}, 30000)", { timeoutMs: 100 }),
+    );
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBeNull();
+    expect(result.signal).toBeNull();
+  });
+
+  it("reports a signal-killed completed result", async () => {
+    const directory = tempDir();
+    const result = await runHostCommand(
+      nodeInput(directory, 'process.kill(process.pid, "SIGTERM")'),
+    );
+    expect(result.timedOut).toBe(false);
+    expect(result.exitCode).toBeNull();
+    expect(result.signal).toBe("SIGTERM");
+  });
+
+  it("caps stdout and stderr, drains the rest, and flags truncation", async () => {
+    const directory = tempDir();
+    const limit = GATE_OUTPUT_LIMIT_BYTES;
+    const result = await runHostCommand(
+      nodeInput(
+        directory,
+        `process.stdout.write("a".repeat(${limit + 8192})); process.stderr.write("b".repeat(${limit + 8192}));`,
+        { timeoutMs: 10_000 },
+      ),
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.timedOut).toBe(false);
+    expect(result.stdout).toHaveLength(limit);
+    expect(result.stderr).toHaveLength(limit);
+    expect(result.stdout).toBe("a".repeat(limit));
+    expect(result.stderr).toBe("b".repeat(limit));
+    expect(result.truncated).toEqual({ stdout: true, stderr: true });
+  });
+
+  it("runs in a relative cwd and reports the relative cwd", async () => {
+    const directory = tempDir();
+    const sub = path.join(directory, "sub");
+    mkdirSync(sub);
+    const result = await runHostCommand(
+      nodeInput(directory, "process.stdout.write(process.cwd())", { cwd: "sub" }),
+    );
+    expect(result.cwd).toBe("sub");
+    expect(result.stdout).toBe(realpathSync(sub));
+  });
+
+  it("keeps arguments containing spaces as single arguments", async () => {
+    const directory = tempDir();
+    const result = await runHostCommand({
+      command: process.execPath,
+      args: ["-e", "process.stdout.write(process.argv.slice(1).join('|'))", "hello world", "second arg"],
+      directory,
+    });
+    expect(result.stdout).toBe("hello world|second arg");
+  });
+
+  it("rejects an absolute cwd", async () => {
+    const directory = tempDir();
+    const error = await rejection(
+      runHostCommand(nodeInput(directory, "", { cwd: path.join(directory, "sub") })),
+    );
+    expect(error).toBeInstanceOf(FoundryError);
+    expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+  });
+
+  it("rejects a cwd containing ..", async () => {
+    const directory = tempDir();
+    const error = await rejection(runHostCommand(nodeInput(directory, "", { cwd: ".." })));
+    expect(error).toBeInstanceOf(FoundryError);
+    expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+
+    const nested = await rejection(
+      runHostCommand(nodeInput(directory, "", { cwd: "sub/../sub" })),
+    );
+    expect((nested as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+  });
+
+  it("rejects a symlink escaping the run directory", async () => {
+    const directory = tempDir();
+    const outside = tempDir();
+    symlinkSync(outside, path.join(directory, "link"));
+    const error = await rejection(runHostCommand(nodeInput(directory, "", { cwd: "link" })));
+    expect(error).toBeInstanceOf(FoundryError);
+    expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+  });
+
+  it("rejects a nonexistent cwd or directory", async () => {
+    const directory = tempDir();
+    const missingCwd = await rejection(
+      runHostCommand(nodeInput(directory, "", { cwd: "missing" })),
+    );
+    expect((missingCwd as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+
+    const missingDirectory = await rejection(
+      runHostCommand(nodeInput(path.join(directory, "missing"), "")),
+    );
+    expect((missingDirectory as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+  });
+
+  it("rejects with AbortError and kills the process group when aborted", async () => {
+    const directory = tempDir();
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const pending = runHostCommand(
+      nodeInput(directory, "setTimeout(() => {}, 30000)", {
+        timeoutMs: 20_000,
+        signal: controller.signal,
+      }),
+    );
+    setTimeout(() => controller.abort(), 50);
+    const error = await rejection(pending);
+    expect(Date.now() - startedAt).toBeLessThan(5000);
+    expect(error).toBeInstanceOf(DOMException);
+    expect((error as DOMException).name).toBe("AbortError");
+  });
+
+  it("rejects with AbortError when the signal is already aborted", async () => {
+    const directory = tempDir();
+    const controller = new AbortController();
+    controller.abort();
+    const error = await rejection(
+      runHostCommand(nodeInput(directory, "", { signal: controller.signal })),
+    );
+    expect(error).toBeInstanceOf(DOMException);
+    expect((error as DOMException).name).toBe("AbortError");
+  });
+});
+
+describe("validateCommandInput", () => {
+  const directory = tempDir();
+
+  it("accepts a minimal input and explicit bounds", () => {
+    expect(() => validateCommandInput({ command: "node", directory })).not.toThrow();
+    expect(() =>
+      validateCommandInput({ command: "node", directory, cwd: "sub" }),
+    ).not.toThrow();
+    expect(() =>
+      validateCommandInput({ command: "node", directory, timeoutMs: 1 }),
+    ).not.toThrow();
+    expect(() =>
+      validateCommandInput({ command: "node", directory, timeoutMs: MAX_GATE_TIMEOUT_MS }),
+    ).not.toThrow();
+    expect(() =>
+      validateCommandInput({ command: "node", directory, args: ["a", "b"] }),
+    ).not.toThrow();
+  });
+
+  it("rejects an empty or missing command", () => {
+    for (const command of ["", undefined, null, 42]) {
+      const error = errorOf(() =>
+        validateCommandInput({ command, directory } as unknown as CommandInput),
+      );
+      expect(error).toBeInstanceOf(FoundryError);
+      expect(error.code).toBe("INVALID_DESCRIPTOR");
+    }
+  });
+
+  it("rejects a missing or empty directory", () => {
+    for (const value of ["", undefined, null, 42]) {
+      const error = errorOf(() =>
+        validateCommandInput({ command: "node", directory: value } as unknown as CommandInput),
+      );
+      expect(error.code).toBe("INVALID_DESCRIPTOR");
+    }
+  });
+
+  it("rejects non-string arguments", () => {
+    for (const args of [[1], [null], ["ok", {}], "string"]) {
+      const error = errorOf(() =>
+        validateCommandInput({ command: "node", directory, args } as unknown as CommandInput),
+      );
+      expect(error.code).toBe("INVALID_DESCRIPTOR");
+    }
+  });
+
+  it("rejects out-of-range, non-integer and non-finite timeouts", () => {
+    for (const timeoutMs of [0, -1, 1.5, MAX_GATE_TIMEOUT_MS + 1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const error = errorOf(() =>
+        validateCommandInput({ command: "node", directory, timeoutMs }),
+      );
+      expect(error.code).toBe("INVALID_DESCRIPTOR");
+    }
+  });
+
+  it("rejects absolute cwd values and .. segments", () => {
+    for (const cwd of ["/tmp", path.join(directory, "sub"), "..", "a/../b", "../a"]) {
+      const error = errorOf(() =>
+        validateCommandInput({ command: "node", directory, cwd }),
+      );
+      expect(error.code).toBe("INVALID_DESCRIPTOR");
+    }
+  });
+
+  it("uses the default timeout", () => {
+    expect(DEFAULT_GATE_TIMEOUT_MS).toBe(300_000);
+  });
+});
+
+describe("Foundry.runCommand", () => {
+  it("runs on the host in embedded mode", async () => {
+    const directory = tempDir();
+    const foundry = await createFoundry({ modelPolicy, agents: [] });
+    try {
+      const result = await foundry.runCommand(
+        nodeInput(directory, 'process.stdout.write("embedded")'),
+      );
+      expect(result.stdout).toBe("embedded");
+      expect(result.exitCode).toBe(0);
+    } finally {
+      await foundry.close();
+    }
+  });
+
+  it("rejects after close with RUNTIME_BOOT_FAILED", async () => {
+    const directory = tempDir();
+    const foundry = await createFoundry({ modelPolicy, agents: [] });
+    await foundry.close();
+    const error = await rejection(
+      foundry.runCommand(nodeInput(directory, 'process.stdout.write("no")')),
+    );
+    expect(error).toBeInstanceOf(FoundryError);
+    expect((error as FoundryError).code).toBe("RUNTIME_BOOT_FAILED");
+  });
+
+  it("rejects command execution in client mode with INVALID_DESCRIPTOR", async () => {
+    const directory = tempDir();
+    const foundry = await createFoundry({
+      modelPolicy,
+      agents: [],
+      runtime: { mode: "client", baseURL: "http://127.0.0.1:1" },
+    });
+    try {
+      const error = await rejection(foundry.runCommand(nodeInput(directory, "")));
+      expect(error).toBeInstanceOf(FoundryError);
+      expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+    } finally {
+      await foundry.close();
+    }
+  });
+});
