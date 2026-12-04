@@ -149,8 +149,8 @@ dedicated `spawn`/capture path, **not** `ContainerRunner` (fixed 60 s timeout,
 failing 16 MiB buffer); it supports a per-call timeout up to 30 minutes and
 non-failing 1 MiB truncation.
 
-`Foundry.runCommand` overwrites `result.cwd` with the relative cwd before
-returning, so embedded and isolated produce the same artifact shape.
+`Foundry.runCommand` builds the `CommandResult` and sets `cwd` to the relative
+cwd before returning, so embedded and isolated produce the same artifact shape.
 
 `ensureExecutor` is a single lazy lifecycle: it creates the executor once,
 dedupes concurrent starts, clears it on failure, and `ensureHost` reuses the
@@ -292,7 +292,7 @@ command signal).
   socket and never the host shell.
 - `failOnError` tolerates a completed non-zero/signal result only; timeout,
   abort, launch, descriptor and schema failures are fatal.
-- Isolated timeout tears down the container; embedded kills the process group.
+- Isolated timeout or abort tears down the container; embedded kills the process group.
 - Commands are sequential and not allowed in `parallel` in phase 1.
 - No implicit shell; cwd confines the start; bounded output/time.
 - Command wall-clock counts toward the workflow duration budget; no token/cost

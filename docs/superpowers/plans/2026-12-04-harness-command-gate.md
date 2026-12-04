@@ -17,7 +17,7 @@
 - Command nodes are trusted workflow configuration, not agent input; no implicit shell; `command` + `args` separate.
 - `timeoutMs` default 300_000, integer 1..1_800_000. stdout/stderr capped at 1 MiB each; after the cap the stream is **drained and discarded**; `truncated` flags; truncation is not a failure.
 - `cwd` relative; no `..` at validation; at execution `realpath(directory/cwd)` must be contained in the run directory and exist. Isolated maps the resolved host cwd, not a string join.
-- Embedded: host `spawn`, caller env, detached group, `SIGKILL` on timeout/abort. Isolated: container `docker exec` from the host, never the control socket; a **timeout is always fatal and tears down the executor/container**. Client rejects at workflow entry, before `workflow.started`; `when` cannot mask it.
+- Embedded: host `spawn`, caller env, detached group, `SIGKILL` on timeout/abort. Isolated: container `docker exec` from the host, never the control socket; a **timeout or abort is always fatal and tears down the executor/container**. Client rejects at workflow entry, before `workflow.started`; `when` cannot mask it.
 - `failOnError` tolerates only a **completed non-zero/signal-killed result**. Launch failure, timeout, abort, descriptor/cwd and schema errors are fatal.
 - `produces.schema` is validation-only; the stored artifact is the full `CommandResult`; the parsed value is discarded. A mismatch is fatal `ARTIFACT_VALIDATION_FAILED`.
 - Command wall-clock counts toward workflow `maxDurationMs` (and the aggregate `durationMs`); commands contribute no token/cost/turn usage and are not preflight-rejected.
@@ -69,14 +69,14 @@
 **Interfaces:**
 - `ExecOutput = Omit<CommandResult, "cwd">`; `Executor.exec(input: { command; args; cwd; timeoutMs; signal? }): Promise<ExecOutput>`; cwd is the container path and is not returned.
 - `buildExecArgs(resolved, input): string[]` — pure; `["exec","-w",cwd,resolved.containerName,command,...args]`.
-- `ContainerSetOptions.exec?: ContainerExec` (`(input) => Promise<CommandResult>`); the default uses a dedicated `spawn` of `resolved.command` with `buildExecArgs`, stdin ignored, 1 MiB draining caps, per-call timeout, abort; **not** `ContainerRunner`.
+- `ContainerSetOptions.exec?: ContainerExec` (`(input) => Promise<ExecOutput>`); `IsolatedContainer.exec` is typed the same. The default uses a dedicated `spawn` of `resolved.command` with `buildExecArgs`, stdin ignored, 1 MiB draining caps, per-call timeout, abort; **not** `ContainerRunner`.
 - `IsolatedContainer.exec(input)`; `createExecutor` forwards it.
 - `Foundry.runCommand` isolated: `ensureExecutor` (single lazy executor; dedupe concurrent starts, clear on failure; `ensureHost` reuses it), realpath/confine the host `directory/cwd`, map the resolved host cwd with `mapWorkspacePath`, call `executor.exec`, build the `CommandResult` with the relative cwd. No SDK client/model readiness. Timeout **and abort** close the executor and clear the active executor; timeout/launch failure fails `COMMAND_FAILED`, abort ends the workflow. Docker exit 125/126/127 are launch failures (`COMMAND_FAILED`, fatal, reserved). Closed/failed executor/daemon at start → `RUNTIME_BOOT_FAILED`.
 - Client path stays `INVALID_DESCRIPTOR`.
 
 - [ ] **Step 1: Write failing tests**: `buildExecArgs` exact argv; fake exec sees the mapped container cwd and returns `ExecOutput`; the host never spawns the command; `result.cwd` stays relative; command-then-agent uses one executor (fake start count); timeout and abort close the executor; Docker 125/126/127 fatal; closed executor/daemon at start → `RUNTIME_BOOT_FAILED`; client rejection.
 - [ ] **Step 2: Run** `mise run test -- test/runtime/isolated/container.test.ts test/runtime/foundry.test.ts`; expect failures.
-- [ ] **Step 3: Implement** `ensureExecutor`, the exec seam/helper, cwd mapping and timeout teardown; update fakes.
+- [ ] **Step 3: Implement** `ensureExecutor`, the exec seam/helper, cwd mapping and timeout/abort teardown; update fakes.
 - [ ] **Step 4: Run** `mise run test && mise run typecheck && mise run typecheck-isolated && mise run docs-check`.
 - [ ] **Step 5: Commit** `feat(isolated): execute command gates in the agent container`.
 
