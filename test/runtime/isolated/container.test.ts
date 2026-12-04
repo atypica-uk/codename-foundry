@@ -11,10 +11,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { GATE_OUTPUT_LIMIT_BYTES } from "../../../src/runtime/command";
 import type { ResolvedIsolatedConfig } from "../../../src/runtime/isolated/config";
 import {
   READINESS_INTERVAL_MS,
   READINESS_TIMEOUT_MS,
+  buildExecArgs,
   createExecutor,
   generateProxyEnvironment,
   startContainerSet,
@@ -30,6 +32,8 @@ import type {
 } from "../../../src/runtime/isolated/manifest";
 import { generateOpenCodeConfig } from "../../../src/runtime/isolated/configFile";
 import type {
+  ExecInput,
+  ExecOutput,
   ReadinessClient,
   ReadinessPlugin,
 } from "../../../src/runtime/isolated/executor";
@@ -1398,5 +1402,286 @@ describe("createExecutor", () => {
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
     expect(runner.count((args) => args[0] === "network")).toBe(2);
     await executor.close();
+  });
+});
+
+function execOutput(overrides: Partial<ExecOutput> = {}): ExecOutput {
+  return {
+    command: "node",
+    args: ["-v"],
+    exitCode: 0,
+    signal: null,
+    timedOut: false,
+    stdout: "v24\n",
+    stderr: "",
+    truncated: { stdout: false, stderr: false },
+    durationMs: 3,
+    ...overrides,
+  };
+}
+
+function makeDockerScript(body: string): string {
+  const directory = makeWorkspace();
+  const file = path.join(directory, "fake-docker");
+  writeFileSync(file, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+  return file;
+}
+
+describe("buildExecArgs", () => {
+  it("builds the exact docker exec argv without a shell", () => {
+    const resolved = makeResolved();
+    const input = {
+      command: "node",
+      args: ["-e", 'process.stdout.write("ok")'],
+      cwd: "/workspace/packages/core",
+    };
+
+    expect(buildExecArgs(resolved, input)).toEqual([
+      "exec",
+      "-w",
+      "/workspace/packages/core",
+      resolved.containerName,
+      "node",
+      "-e",
+      'process.stdout.write("ok")',
+    ]);
+  });
+
+  it("keeps an empty argument list free of placeholders", () => {
+    const resolved = makeResolved();
+
+    expect(
+      buildExecArgs(resolved, {
+        command: "true",
+        args: [],
+        cwd: "/workspace",
+      }),
+    ).toEqual(["exec", "-w", "/workspace", resolved.containerName, "true"]);
+  });
+});
+
+describe("isolated exec seam", () => {
+  it("passes the container cwd to the injected exec and returns its output", async () => {
+    const seen: ExecInput[] = [];
+    const output = execOutput();
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run, {
+        exec: async (input) => {
+          seen.push(input);
+          return output;
+        },
+      }),
+    );
+    const input: ExecInput = {
+      command: "node",
+      args: ["-v"],
+      cwd: "/workspace/packages/core",
+      timeoutMs: 1234,
+    };
+
+    await expect(container.exec(input)).resolves.toEqual(output);
+    expect(seen).toEqual([input]);
+    await container.close();
+  });
+
+  it("forwards exec over one lazily started container set", async () => {
+    const seen: ExecInput[] = [];
+    const output = execOutput({ stdout: "mapped" });
+    const runner = new RecordingRunner();
+    const executor = createExecutor(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, {
+        exec: async (input) => {
+          seen.push(input);
+          return output;
+        },
+      }),
+    );
+
+    const result = await executor.exec({
+      command: "node",
+      args: ["-v"],
+      cwd: "/workspace",
+      timeoutMs: 1234,
+    });
+
+    expect(result).toEqual(output);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.cwd).toBe("/workspace");
+    expect(runner.count((args) => args[0] === "image" && args[1] === "inspect")).toBe(1);
+    await executor.close();
+  });
+
+  it("rejects exec after close with RUNTIME_BOOT_FAILED", async () => {
+    const executor = createExecutor(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run),
+    );
+    await executor.close();
+
+    await expect(
+      executor.exec({
+        command: "node",
+        args: [],
+        cwd: "/workspace",
+        timeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+  });
+});
+
+describe("default isolated exec", () => {
+  it("times out with a fatal timed-out output and kills the child", async () => {
+    const command = makeDockerScript("setInterval(() => {}, 1000);");
+    const container = await startContainerSet(
+      makeResolved({ command }),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run),
+    );
+    const started = Date.now();
+
+    const result = await container.exec({
+      command: "sleep",
+      args: [],
+      cwd: "/workspace",
+      timeoutMs: 50,
+    });
+
+    expect(result).toMatchObject({
+      command: "sleep",
+      args: [],
+      exitCode: null,
+      signal: null,
+      timedOut: true,
+    });
+    expect(Date.now() - started).toBeLessThan(1000);
+    await container.close();
+  });
+
+  it("aborts with AbortError and kills the child", async () => {
+    const command = makeDockerScript("setInterval(() => {}, 1000);");
+    const container = await startContainerSet(
+      makeResolved({ command }),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run),
+    );
+    const controller = new AbortController();
+
+    const pending = container.exec({
+      command: "sleep",
+      args: [],
+      cwd: "/workspace",
+      timeoutMs: 10_000,
+      signal: controller.signal,
+    });
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await container.close();
+  });
+
+  it("maps a spawn failure to COMMAND_FAILED", async () => {
+    const command = path.join(makeWorkspace(), "missing-docker");
+    const container = await startContainerSet(
+      makeResolved({ command }),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run),
+    );
+
+    await expect(
+      container.exec({
+        command: "node",
+        args: [],
+        cwd: "/workspace",
+        timeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    await container.close();
+  });
+
+  it.each([125, 126, 127])("maps docker exit %i to COMMAND_FAILED", async (code) => {
+    const command = makeDockerScript(
+      `process.stderr.write("docker launch failed"); process.exit(${code});`,
+    );
+    const container = await startContainerSet(
+      makeResolved({ command }),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run),
+    );
+
+    await expect(
+      container.exec({
+        command: "node",
+        args: [],
+        cwd: "/workspace",
+        timeoutMs: 1000,
+      }),
+    ).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining("docker launch failed"),
+    });
+    await container.close();
+  });
+
+  it("returns a completed non-zero result without treating it as a launch failure", async () => {
+    const command = makeDockerScript(
+      'process.stdout.write("boom"); process.exit(2);',
+    );
+    const container = await startContainerSet(
+      makeResolved({ command }),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run),
+    );
+
+    const result = await container.exec({
+      command: "node",
+      args: [],
+      cwd: "/workspace",
+      timeoutMs: 1000,
+    });
+
+    expect(result).toMatchObject({
+      exitCode: 2,
+      signal: null,
+      timedOut: false,
+      stdout: "boom",
+    });
+    await container.close();
+  });
+
+  it("caps stdout at 1 MiB and drains the rest", async () => {
+    const command = makeDockerScript(
+      `process.stdout.write("x".repeat(${GATE_OUTPUT_LIMIT_BYTES + 4096}));`,
+    );
+    const container = await startContainerSet(
+      makeResolved({ command }),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run),
+    );
+
+    const result = await container.exec({
+      command: "flood",
+      args: [],
+      cwd: "/workspace",
+      timeoutMs: 10_000,
+    });
+
+    expect(Buffer.byteLength(result.stdout)).toBe(GATE_OUTPUT_LIMIT_BYTES);
+    expect(result.truncated.stdout).toBe(true);
+    expect(result.exitCode).toBe(0);
+    await container.close();
   });
 });

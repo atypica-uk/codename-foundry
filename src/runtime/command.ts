@@ -139,7 +139,14 @@ export function validateCommandInput(input: CommandInput): void {
   }
 }
 
-function resolveWorkingDirectory(directory: string, cwd: string): string {
+/**
+ * Resolves and confines a command cwd to its run directory.
+ *
+ * Both paths are resolved through `realpath`, so a symlink escape is rejected.
+ * Throws `FoundryError("INVALID_DESCRIPTOR")` when either path is inaccessible,
+ * is not a directory, or the cwd escapes the directory.
+ */
+export function resolveCommandCwd(directory: string, cwd: string): string {
   let realDirectory: string;
   try {
     realDirectory = realpathSync(directory);
@@ -194,7 +201,7 @@ export async function runHostCommand(input: CommandInput): Promise<CommandResult
   if (input.signal?.aborted) throw abortError();
 
   const cwd = input.cwd === undefined || input.cwd === "" ? "." : input.cwd;
-  const resolvedCwd = resolveWorkingDirectory(input.directory, cwd);
+  const resolvedCwd = resolveCommandCwd(input.directory, cwd);
   const timeoutMs = input.timeoutMs ?? DEFAULT_GATE_TIMEOUT_MS;
   const args = [...(input.args ?? [])];
   const startedAt = Date.now();

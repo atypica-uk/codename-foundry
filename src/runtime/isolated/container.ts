@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -11,11 +11,14 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { GATE_OUTPUT_LIMIT_BYTES } from "../command";
 import { FoundryError, isFoundryError } from "../errors";
 import type { ResolvedIsolatedConfig } from "./config";
 import { GUARD_PLUGIN_ID } from "./configFile";
 import { createControlClient } from "./controlClient";
 import type {
+  ExecInput,
+  ExecOutput,
   Executor,
   ReadinessClient,
   ReadinessList,
@@ -88,6 +91,9 @@ export type ContainerRunner = (
   options?: ContainerRunOptions,
 ) => Promise<ContainerRunResult>;
 
+/** The injected seam over command execution inside the agent container. */
+export type ContainerExec = (input: ExecInput) => Promise<ExecOutput>;
+
 /** A live container set and its Unix-socket server. */
 export interface IsolatedContainer {
   baseURL: string;
@@ -99,6 +105,7 @@ export interface IsolatedContainer {
   controlSocketPath: string;
   networkName: string;
   waitReady(client: ReadinessClient): Promise<void>;
+  exec(input: ExecInput): Promise<ExecOutput>;
   close(): Promise<void>;
 }
 
@@ -121,6 +128,7 @@ export interface SignalSource {
 /** Construction seams for a container set. */
 export interface ContainerSetOptions {
   runner?: ContainerRunner;
+  exec?: ContainerExec;
   ownerPID?: number;
   uid?: number;
   gid?: number;
@@ -217,6 +225,187 @@ export function createContainerRunner(
           reject(error);
         },
       );
+    });
+}
+
+interface ExecCapture {
+  push(chunk: Buffer): void;
+  text(): string;
+  readonly truncated: boolean;
+}
+
+function createExecCapture(): ExecCapture {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  let truncated = false;
+  return {
+    push(chunk) {
+      if (bytes >= GATE_OUTPUT_LIMIT_BYTES) {
+        truncated = true;
+        return;
+      }
+      const remaining = GATE_OUTPUT_LIMIT_BYTES - bytes;
+      if (chunk.length <= remaining) {
+        chunks.push(chunk);
+        bytes += chunk.length;
+        return;
+      }
+      chunks.push(chunk.subarray(0, remaining));
+      bytes = GATE_OUTPUT_LIMIT_BYTES;
+      truncated = true;
+    },
+    text: () => Buffer.concat(chunks).toString("utf8"),
+    get truncated() {
+      return truncated;
+    },
+  };
+}
+
+function execFailed(message: string, cause?: unknown): FoundryError {
+  return new FoundryError({
+    code: "COMMAND_FAILED",
+    kind: "environment",
+    retryable: false,
+    message,
+    ...(cause === undefined ? {} : { cause }),
+  });
+}
+
+/**
+ * Builds the argv for one command executed inside the agent container.
+ *
+ * The argv is passed directly to the container CLI: no shell is involved and
+ * arguments stay separate.
+ */
+export function buildExecArgs(
+  resolved: ResolvedIsolatedConfig,
+  input: Pick<ExecInput, "command" | "args" | "cwd">,
+): string[] {
+  return [
+    "exec",
+    "-w",
+    input.cwd,
+    resolved.containerName,
+    input.command,
+    ...input.args,
+  ];
+}
+
+function createContainerExec(resolved: ResolvedIsolatedConfig): ContainerExec {
+  return (input) =>
+    new Promise<ExecOutput>((resolve, reject) => {
+      if (input.signal?.aborted) {
+        reject(new DOMException("The command was aborted", "AbortError"));
+        return;
+      }
+
+      const startedAt = Date.now();
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(resolved.command, buildExecArgs(resolved, input), {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (error) {
+        reject(
+          execFailed(
+            `Failed to execute command "${input.command}" in the agent container`,
+            error,
+          ),
+        );
+        return;
+      }
+
+      const stdout = createExecCapture();
+      const stderr = createExecCapture();
+      let settled = false;
+
+      const cleanup = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        input.signal?.removeEventListener("abort", onAbort);
+      };
+
+      const finish = (output: ExecOutput) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(output);
+      };
+
+      const fail = (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+
+      const kill = () => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      };
+
+      const onAbort = () => {
+        kill();
+        fail(new DOMException("The command was aborted", "AbortError"));
+      };
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        kill();
+        finish({
+          command: input.command,
+          args: [...input.args],
+          exitCode: null,
+          signal: null,
+          timedOut: true,
+          stdout: stdout.text(),
+          stderr: stderr.text(),
+          truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
+          durationMs: Date.now() - startedAt,
+        });
+      }, input.timeoutMs);
+
+      input.signal?.addEventListener("abort", onAbort, { once: true });
+      if (input.signal?.aborted) {
+        onAbort();
+        return;
+      }
+
+      child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
+      child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+
+      child.on("error", (error) => {
+        fail(
+          execFailed(
+            `Failed to execute command "${input.command}" in the agent container`,
+            error,
+          ),
+        );
+      });
+
+      child.on("close", (code, signal) => {
+        if (code === 125 || code === 126 || code === 127) {
+          const text = stderr.text().trim() || stdout.text().trim();
+          const reason = text === "" ? `exit code ${code}` : text;
+          fail(
+            execFailed(
+              `Failed to execute command "${input.command}" in the agent container: ${reason}`,
+            ),
+          );
+          return;
+        }
+        finish({
+          command: input.command,
+          args: [...input.args],
+          exitCode: code,
+          signal,
+          timedOut: false,
+          stdout: stdout.text(),
+          stderr: stderr.text(),
+          truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
+          durationMs: Date.now() - startedAt,
+        });
+      });
     });
 }
 
@@ -740,6 +929,7 @@ export async function startContainerSet(
     options.runner ?? createContainerRunner(resolved.command, commandTimeoutMs),
     commandTimeoutMs,
   );
+  const exec = options.exec ?? createContainerExec(resolved);
   const ownerPID = options.ownerPID ?? process.pid;
   const identity = hostIdentity();
   const uid = options.uid ?? identity.uid;
@@ -877,6 +1067,7 @@ export async function startContainerSet(
       controlSocketPath,
       networkName: resolved.networkName,
       waitReady,
+      exec,
       close,
     };
   } catch (error) {
@@ -945,6 +1136,13 @@ export function createExecutor(
           }
         },
       };
+    },
+    async exec(input) {
+      if (closing !== undefined) {
+        throw bootFailed("Isolated executor is closed");
+      }
+      const current = await ensureStarted();
+      return current.exec(input);
     },
     close() {
       if (closing === undefined) {
