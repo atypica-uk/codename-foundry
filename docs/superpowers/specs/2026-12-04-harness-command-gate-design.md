@@ -23,39 +23,43 @@ steps are H8b and are out of scope here.
 - A `type: "command"` workflow node: `command`, `args`, relative `cwd`,
   `timeoutMs`, `produces`, `failOnError`, `when`.
 - The harness executes it: embedded on the host, isolated **inside the agent
-  container** (never the host), client rejected.
+  container** (never the host), client rejected at workflow entry.
 - A structured `CommandResult` artifact (exit code, signal, timed-out flag,
   stdout/stderr with truncation flags, duration).
-- `failOnError` defaults to true (non-zero/timeout fails the workflow with
-  `COMMAND_FAILED`); false stores the result and continues, so a loop can
-  inspect it and run a repair step.
+- `failOnError` defaults to true; **false tolerates a completed non-zero or
+  signal-killed result**, not a timeout, abort or launch failure. A repair loop
+  can inspect the artifact and run a repair step.
 - Command nodes work at the top level and inside loops; they are rejected in a
   `parallel` group in phase 1.
-- Output and time are bounded; no shell; the cwd is confined to the run
-  directory.
+- Output and time are bounded; the cwd is confined; there is no implicit shell.
+- Command wall-clock time counts toward the workflow `maxDurationMs`; commands
+  contribute no token, cost or turn usage.
 
 ## 3. Non-Goals
 
 - Verify/refute step types (H8b).
 - Running commands in `client` mode; the workspace may be remote and there is
   no command API on the server.
-- A shell (`sh -c`); commands use `command` + `args`. Authors can invoke a
-  shell explicitly if they need one.
+- An implicit shell (`sh -c`); commands use `command` + `args`. An author may
+  invoke a shell explicitly.
 - Streaming command output into the workflow event stream; the result is
-  recorded once at completion. (A future event could stream lines.)
+  recorded once at completion.
 - Parallel command gates; a command may mutate the workspace, so phase 1 keeps
   them sequential and outside `parallel`.
-- Counting command time or cost against model budgets; `timeoutMs` is the
-  bound.
+- Counting command time or output against model token/cost/turn budgets; the
+  workflow wall-clock budget still applies.
 - Environment overrides, secret injection, or a custom user; embedded inherits
   the caller's environment, isolated uses the container's.
 - Persisting command logs beyond the artifact (no log files).
+- A hard guarantee that a timed-out isolated command is stopped without
+  tearing down the container; that is the mechanism.
 
 ## 4. Approaches
 
 1. **A harness-run `command` node with a structured result (chosen).** The
    workflow declares it; the runtime executes it in the mode's trust domain;
-   `failOnError` decides whether it gates or feeds a repair loop.
+   `failOnError` decides whether a completed failure gates or feeds a repair
+   loop.
 2. **A special agent step that runs the command through a tool.** Rejected: the
    agent still executes it, which is the problem.
 3. **A post-step verification callback on every step.** Rejected: less
@@ -64,22 +68,31 @@ steps are H8b and are out of scope here.
 ## 5. Shape
 
 ```ts
+interface CommandInput {
+  command: string;
+  args?: readonly string[];
+  directory: string;     // host run directory (required)
+  cwd?: string;          // relative to directory; default "."
+  timeoutMs?: number;    // default 300_000, integer 1..1_800_000
+  signal?: AbortSignal;
+}
+
 interface CommandDescriptor {
   type: "command";
   id: string;
   command: string;
   args?: string[];
-  cwd?: string;          // relative to the run directory; default "."
-  timeoutMs?: number;    // default 300_000, max 1_800_000
+  cwd?: string;
+  timeoutMs?: number;
   produces: ArtifactSpec;
-  failOnError?: boolean; // default true
+  failOnError?: boolean;
   when?: (ctx: WorkflowContext) => boolean;
 }
 
 interface CommandResult {
   command: string;
   args: string[];
-  cwd: string;           // the relative cwd, not a host path
+  cwd: string;           // always the relative cwd, never a host/container path
   exitCode: number | null;
   signal: string | null;
   timedOut: boolean;
@@ -90,104 +103,121 @@ interface CommandResult {
 }
 ```
 
-- `WorkflowNode` gains `CommandDescriptor`; `StepDescriptor` is unchanged.
+- `WorkflowNode` gains `CommandDescriptor`; `LoopDescriptor.steps` is
+  `Array<StepDescriptor | CommandDescriptor>` (nested loops/parallels stay
+  rejected). `ParallelDescriptor.steps` remains agent steps and rejects
+  commands.
 - The artifact is the full `CommandResult`, stored under `produces.name`.
-  `produces.schema` is validation-only: it may not strip or transform fields
-  (a `z.object({...})` that omits `exitCode` is rejected). A mismatch is
+  `produces.schema` is **validation-only**: the parsed value is discarded, so
+  the stored artifact is never stripped or transformed. A schema may validate a
+  subset (for example, only `stdout`); a mismatch is
   `ARTIFACT_VALIDATION_FAILED` and is fatal, independent of `failOnError`.
-- Command nodes can appear at the top level and in `loop.steps`; they are
-  rejected in `parallel.steps` (phase 1).
 - `when` runs with the workflow context; false yields `command.skipped` with no
   artifact.
 - `workflow.output` may reference the command artifact; the default output
-  uses the last node's `produces.name`.
+  handles a trailing command node.
 
 ## 6. Execution
 
 ### Seam
 
-`Foundry.runCommand(input: CommandInput): Promise<CommandResult>` with
-`{ command, args?, directory?, cwd?, timeoutMs?, signal? }`. It validates and
-routes by mode:
+`Foundry.runCommand(input: CommandInput): Promise<CommandResult>` routes by
+mode:
 
-- **Embedded:** `spawn` on the host in `realpath(directory)/cwd`, no shell,
-  caller environment, `detached` process group, kill the group on timeout.
-- **Isolated:** resolve the host run directory and relative cwd, map to the
-  container path, and call `Executor.exec` (new method). The container runtime
-  runs `docker exec -w <container cwd> <agent container> <command> <args>`; the
-  host never executes the command. The agent cannot invoke this path (it has no
-  container runtime access; the control token is not involved). A
-  command-only workflow starts only the container set/executor, not the full
-  host/control client, so model readiness cannot block a pure test gate. The
-  workflow directory must map inside the workspace; otherwise
-  `INVALID_DESCRIPTOR`.
+- **Embedded:** `spawn` on the host in `realpath(directory)/cwd`, no implicit
+  shell, caller environment, `detached` process group. On timeout or abort the
+  group is killed with `SIGKILL`; `timedOut`/`AbortError` are reported.
+- **Isolated:** start only the executor (`ensureExecutor`, not the full
+  host/control client), resolve and confine the host cwd, map it into
+  `/workspace`, and call `Executor.exec`. The container runtime runs
+  `docker exec -w <container cwd> <agent container> <command> <args>`; the host
+  never executes the command and the control socket is never used. **A timeout
+  is always fatal and tears down the executor/container**, so the command
+  cannot keep mutating the workspace into the next step. A closed or failed
+  executor is `RUNTIME_BOOT_FAILED`.
 - **Client:** `streamWorkflow` rejects a command workflow at entry, before
-  `workflow.started`, with `INVALID_DESCRIPTOR` ("command gates require
-  embedded or isolated mode"). `when` cannot mask an unsupported mode.
+  `workflow.started`, with `INVALID_DESCRIPTOR`. `when` cannot mask it.
 
-`Executor.exec(input): Promise<CommandResult>` is added to the executor
-interface and implemented by the container set with the container name/CLI. It
-uses its own `spawn`/capture path, not the existing `ContainerRunner`, because
-that runner has a fixed 60 s timeout and a failing 16 MiB `maxBuffer`; commands
-need a per-call timeout up to 30 minutes and non-failing 1 MiB truncation. The
-container set gains an injectable exec seam for tests.
+`Executor.exec(input: { command; args; cwd; timeoutMs; signal? })` is added to
+the executor interface; `cwd` is the container path. The container set gets an
+injectable `exec` seam plus a pure `buildExecArgs(resolved, input)` helper so
+the argument builder is testable without Docker. The default exec uses a
+dedicated `spawn`/capture path, **not** `ContainerRunner` (fixed 60 s timeout,
+failing 16 MiB buffer); it supports a per-call timeout up to 30 minutes and
+non-failing 1 MiB truncation.
 
-Timeouts kill the host-side `docker exec` process; the in-container process may
-outlive it until the container is torn down. That is documented as a soft
-bound (the container is the hard stop).
+`Foundry.runCommand` overwrites `result.cwd` with the relative cwd before
+returning, so embedded and isolated produce the same artifact shape.
 
-A spawn or container-CLI failure (ENOENT, daemon unavailable, exec failed to
-launch) throws `COMMAND_FAILED`. There is no `CommandResult`, so this is always
-fatal and `failOnError` does not apply. `failOnError` only chooses between
-failing and continuing for a command that ran and returned a result
-(non-zero or timed out).
+`ensureExecutor` is a single lazy lifecycle: it creates the executor once,
+dedupes concurrent starts, clears it on failure, and `ensureHost` reuses the
+same executor. A command-only isolated workflow therefore starts one container
+set, and a command followed by an agent step uses the same one. A command after
+`Foundry.close()` is `RUNTIME_BOOT_FAILED`.
 
 ### Bounds and environment
 
-- `timeoutMs` default 5 minutes, max 30 minutes. On expiry, `timedOut: true`,
-  `exitCode: null`, and the process group is killed (embedded) or the exec is
-  killed (isolated).
-- stdout/stderr are captured up to 1 MiB each, then the stream is truncated and
-  the flag is set. Truncation is not a failure.
-- `cwd` must be relative, must not escape the run directory after realpath, and
-  must exist. Absolute paths, `..`, and symlink escapes are rejected before
-  execution.
-- No shell: `spawn`/exec receives the command and args separately. Embedded
-  inherits the caller's environment; isolated uses the container's. There are no
-  env overrides in phase 1.
-- `signal` aborts the command (if not yet finished) and rejects with an
-  `AbortError`, distinct from `COMMAND_FAILED`.
+- `timeoutMs` default 5 minutes, integer 1..30 minutes (0/negative rejected).
+- stdout/stderr are captured up to 1 MiB each. After the cap the stream is
+  **drained and discarded** (not destroyed) so the child never blocks on a full
+  pipe; `truncated` is set. Truncation is not a failure.
+- `cwd` must be relative and must contain no `..` segment at validation. At
+  execution the host `directory/cwd` is realpath'd and must be contained in the
+  run directory (symlink escapes rejected) and must exist; absolute paths and
+  escapes are `INVALID_DESCRIPTOR`. Isolated maps the resolved host cwd, not a
+  string join.
+- No implicit shell: `spawn`/exec receives the command and args separately. An
+  author may still run `sh` explicitly; the mode's trust domain, not the lack
+  of a shell, is the boundary.
+- `signal` aborts a running command (`AbortError`); abort ends the workflow.
+
+### Failure taxonomy
+
+| Situation | Code | `failOnError` applies? |
+|---|---|---|
+| Executor cannot start / closed | `RUNTIME_BOOT_FAILED` | no |
+| Spawn/CLI launch failure (ENOENT, daemon unavailable, Docker exit 125/126/127) | `COMMAND_FAILED` | no |
+| Timed out (embedded kill or isolated teardown) | `COMMAND_FAILED` | no |
+| Completed non-zero exit | `COMMAND_FAILED` when `failOnError` true; result when false | yes |
+| Completed signal-killed (e.g. SIGSEGV) | same as non-zero | yes |
+| Invalid descriptor/cwd/client mode | `INVALID_DESCRIPTOR` | no |
+| `produces.schema` mismatch | `ARTIFACT_VALIDATION_FAILED` | no |
+| Caller abort | aborted workflow | no |
+
+`failed = timedOut || signal !== null || exitCode !== 0` for a completed result;
+timeouts are fatal regardless of `failOnError`. On timeout `exitCode` is `null`,
+`signal` is `null`, and `timedOut` is true (the mode's kill is not reported as a
+command signal).
 
 ## 7. Workflow Integration
 
 - `defineWorkflow` validates the node: unique `id`, non-empty `command`, string
-  `args`, relative/confined `cwd`, bounded `timeoutMs`, `produces.name`,
+  `args`, relative cwd without `..`, bounded `timeoutMs`, `produces.name`,
   boolean `failOnError`, function `when`; it rejects `agent`/`prompt`/
   `capabilities`/`budget`/`capture` fields and command nodes inside `parallel`.
+  Symlink/realpath confinement is checked at execution, not definition.
 - `streamWorkflow` dispatches command nodes before agent steps. It evaluates
-  `when`, calls `foundry.runCommand`, stores the artifact, and emits events:
+  `when`, calls `foundry.runCommand`, validates the schema without transforming,
+  stores the full result, and emits:
   - `command.started { workflowID, commandID, loopID?, iteration? }`
-  - `command.completed { workflowID, commandID, artifact, failed, loopID?, iteration? }`
-    (`failed` is true for a non-zero/timeout result when `failOnError` is false)
+  - `command.completed { workflowID, commandID, artifact: { name, value: CommandResult }, failed, loopID?, iteration? }`
   - `command.failed { workflowID, commandID, error, loopID?, iteration? }`
   - `command.skipped { workflowID, commandID, loopID?, iteration? }`
-- `failOnError: true`: a non-zero exit or timeout → `command.failed` with
-  `WorkflowError` `COMMAND_FAILED` (kind `environment`, retryable false) and
-  `details: { result }`; the workflow fails.
-- `failOnError: false`: the result is stored, `command.completed` is emitted
-  with `failed: true` when non-zero or timed out, and the workflow continues.
-  This is the repair-loop shape: `until: artifacts.test.exitCode === 0`, repair
-  step `when: artifacts.test.exitCode !== 0`.
-- A spawn/CLI failure is always `COMMAND_FAILED` and fatal; a descriptor or cwd
-  problem is `INVALID_DESCRIPTOR` and fatal; a schema mismatch is
-  `ARTIFACT_VALIDATION_FAILED` and fatal. `failOnError` never covers these.
-- An abort (`AbortError` from `runCommand`) mirrors an aborted agent run: no
-  `command.aborted` event is added, `command.started` may already be emitted,
-  the loop records `converged: false`, and `streamWorkflow` emits
-  `workflow.completed` with status `"aborted"`.
-- Commands do not contribute to `RunUsage` or budgets; their `timeoutMs` is the
-  bound. The workflow's wall-clock duration still includes them in the event
-  timeline.
+- A fatal command error emits `command.failed` with a `WorkflowError` whose
+  `stepID` is the command id, then `workflow.failed`. Client mode has no
+  command events because it rejects at entry.
+- `failOnError: false`: a completed non-zero/signal result is stored,
+  `command.completed` is emitted with `failed: true`, and the workflow
+  continues. The repair shape is `until: artifacts.test.exitCode === 0` and a
+  repair step `when: artifacts.test.exitCode !== 0` (or `failed` via a helper).
+- Command nodes are not subject to the workflow budget preflight (they have
+  their own timeout), but their wall-clock time counts toward
+  `Date.now() - workflowStart` for later agent-step preflights and the workflow
+  aggregate `durationMs`. They contribute no token/cost/turn usage.
+- An abort mirrors an aborted agent run: no `command.aborted` event, the
+  workflow completes with status `"aborted"`; loop state follows existing
+  behaviour (the aborted loop may not be recorded), which this change does not
+  alter.
 - Loops recompute `when` each iteration; the latest command artifact wins.
 
 ## 8. Security
@@ -195,58 +225,68 @@ failing and continuing for a command that ran and returned a result
 - The command is **trusted workflow configuration**, not agent input. In
   embedded mode it runs on the host with the caller's privileges; in isolated
   mode it runs inside the jail and cannot reach host paths outside the
-  container's mounts. `npm test` and similar repo scripts therefore execute in
-  the same trust domain as the mode, which is the point: isolated is the safe
-  mode for untrusted repositories.
+  container's mounts. `npm test` and similar repo scripts execute in the same
+  trust domain as the mode, which is the point: isolated is the safe mode for
+  untrusted repositories.
 - The isolated path uses the container runtime from the host, not the control
-  socket. The agent can read the control token, so a command endpoint on that
-  socket would let it bypass `allowShell` and the tool allowlist; `docker exec`
-  from the host avoids that.
-- The cwd is confined to the run directory; no shell; output/time budgets. A
-  command can still mutate the workspace, print secrets, or run forever up to
-  the timeout; that is inherent in running tests.
-- The command's stdout/stderr can contain secrets; artifacts are sensitive like
-  repo-state artifacts.
+  socket. The agent can read the control token, so a command endpoint there
+  would let it bypass `allowShell` and the tool allowlist; `docker exec` from
+  the host avoids that.
+- The cwd confines where the command starts; it does not stop an explicit shell
+  from changing directory inside the container. The mode's trust domain is the
+  boundary, not "no shell".
+- A command can mutate the workspace, print secrets, or run until its timeout;
+  that is inherent in running tests. stdout/stderr can contain secrets;
+  artifacts are sensitive like repo-state artifacts.
+- A timed-out isolated command is stopped by tearing down the container, so it
+  cannot race the next command.
 
 ## 9. Testing
 
-- Types/validation: every field, invalid/unknown, cwd traversal/symlink/absolute,
-  timeout bounds, command in parallel rejected, command in a loop accepted,
-  `when` false skips, `produces` schema validation is validation-only (the
-  stored artifact is the full result), client mode rejected at workflow entry
-  before `workflow.started`.
-- Execution (embedded, fake/spawn): success, non-zero, spawn error (always
-  fatal), timeout, output truncation, cwd resolution, no shell (a command with
-  spaces stays one argument), abort (workflow aborted, not `COMMAND_FAILED`).
-- Isolated (fake executor/container runner): `Executor.exec` receives the
-  container path and `docker exec` arguments; the host never spawns the command;
-  output/timeout mapping; missing executor/closed.
-- Workflow: success artifact, `failOnError` true/false, event ordering/tags,
-  loop repair pattern, `workflow.output`, skipped, artifact collision,
-  `ARTIFACT_VALIDATION_FAILED`.
+- Types/validation: every field, invalid/unknown, absolute/`..` cwd rejected at
+  definition, timeout bounds, command in parallel rejected, command in a loop
+  accepted, `when` false skips, client mode rejected at workflow entry before
+  `workflow.started`.
+- Execution (embedded, fake/spawn): success; non-zero result; spawn failure
+  fatal; timeout; signal-killed; output truncation (stream drained); cwd
+  realpath/symlink/nonexistent; args with spaces stay one argument; abort;
+  timeout-min validation.
+- Isolated (fake exec/container): `buildExecArgs` includes cwd/container/
+  command/args; `Executor.exec` forwards; `runCommand` maps the resolved host
+  cwd and overwrites `result.cwd` with the relative value; the host never
+  spawns the command; one executor for command-then-agent; closed/failed
+  executor; timeout tears down; Docker 125/126/127 fatal.
+- Workflow: success artifact; non-zero `failOnError` true/false; timeout always
+  fatal; spawn failure with false; schema validation-only (a subset schema
+  passes and the full result is stored; a mismatch fails); abort → aborted
+  workflow; event ordering/tags; `workflow.output`; artifact collision; loop
+  repair.
 - Gated isolated: run `node -e` in the container and assert stdout/exit; a
-  non-zero command fails with `failOnError` true and continues with false; a
-  loop with a repair step; teardown.
+  non-zero command fails/continues; a command-only repair loop converges; a
+  container-only marker proves the host did not run it; teardown.
 - Docs and threat model.
 
 ## 10. Phasing
 
-1. `CommandResult`/`CommandDescriptor` types and validation; embedded
-   `Foundry.runCommand`; execution/caps/abort; tests.
-2. Isolated `Executor.exec` and container routing; tests.
-3. Workflow node/events/artifact/failure integration; tests.
-4. Gated isolated test, guides, threat model, roadmap.
+1. Types/validation and the embedded runner (`runHostCommand`), error codes,
+   `Foundry.runCommand`; fakes updated; tests.
+2. Isolated `ensureExecutor`/`Executor.exec`/`buildExecArgs`; cwd mapping,
+   timeout teardown, client rejection; tests.
+3. Workflow node/events/artifact/failure/loop integration; tests.
+4. Gated isolated test, guides, threat model, roadmap (H8a done, H8b remains).
 
 ## 11. Decisions
 
 - A harness-run command node, not an agent step.
 - Isolated execution via the container runtime from the host, never the control
   socket and never the host shell.
-- `failOnError` defaults to true; false feeds a repair loop.
+- `failOnError` tolerates a completed non-zero/signal result only; timeout,
+  abort, launch, descriptor and schema failures are fatal.
+- Isolated timeout tears down the container; embedded kills the process group.
 - Commands are sequential and not allowed in `parallel` in phase 1.
-- No shell, no env overrides, bounded output/time, cwd confined.
-- Command time is not model usage and does not consume budgets.
-- Client mode rejects command gates at workflow entry; `when` cannot mask it.
-- A spawn failure is always fatal; `failOnError` only covers a returned result.
-- Command schemas are validation-only; the artifact is the full `CommandResult`.
-- A command-only isolated workflow starts the executor, not the full host.
+- No implicit shell; cwd confines the start; bounded output/time.
+- Command wall-clock counts toward the workflow duration budget; no token/cost
+  usage.
+- The artifact is the full `CommandResult`; schemas are assertions, not filters.
+- Client mode rejects command workflows at entry.
+- Verify/refute steps are H8b.
