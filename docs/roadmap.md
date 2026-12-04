@@ -48,6 +48,7 @@ Nothing queued — pick the next item from `Next`.
 | H13 | Strict shared budget tracker for a parallel group (currently branches share the group-start remainder and may overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H15 | A command whose descendant keeps stdout/stderr open delays completion until the timeout | H8a Task 1 review | — | S |
+| H20 | A verifier pool rejection maps to `VERIFY_FAILED` without usage; make `runVerifiers` non-throwing or preserve usage | H8b Task 2 review | — | S |
 
 ## Before going public
 

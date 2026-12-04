@@ -781,6 +781,49 @@ describe("runVerifiers", () => {
     expect(outcome.usage.totalTokens).toBe(4);
   });
 
+  it("emits a finding completed as the caller aborted and keeps its usage", async () => {
+    const controller = new AbortController();
+    const started = deferred();
+    const release = deferred();
+    const events: Array<{ index: number; verdict: string; usage?: RunUsage }> = [];
+    const { foundry, calls } = fakeFoundry(() =>
+      (async function* () {
+        started.resolve();
+        await release.promise;
+        controller.abort();
+        yield completed(verdict("confirmed", "real"), usageWith(4, 0))[0]!;
+      })(),
+    );
+
+    const running = runVerifiers({
+      foundry,
+      agent: "verifier",
+      findings: ["a"],
+      mode: "verify",
+      context: context(),
+      scenario: (ctx) => ctx.finding,
+      signal: controller.signal,
+      concurrency: 1,
+      onFindingCompleted: (event) =>
+        events.push({ index: event.index, verdict: event.verdict, usage: event.usage }),
+    });
+
+    await started.promise;
+    release.resolve();
+    const outcome = await running;
+
+    expect(calls).toHaveLength(1);
+    expect(events).toEqual([
+      expect.objectContaining({ index: 0, verdict: "confirmed", usage: expect.any(Object) }),
+    ]);
+    expect(events[0]!.usage?.totalTokens).toBe(4);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok || !outcome.aborted) return;
+    expect(outcome.aborted).toBe(true);
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.usage.totalTokens).toBe(4);
+  });
+
   it("returns aborted immediately when the caller signal is already aborted", async () => {
     const controller = new AbortController();
     controller.abort();

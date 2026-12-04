@@ -34,6 +34,7 @@ export type StepPromptContext = WorkflowContext;
  * skipped by `when`. The `type` discriminator may be omitted or set to `"step"`.
  */
 export interface StepDescriptor {
+  /** The step discriminator: only `"step"` is accepted; any other `type` is rejected. */
   type?: "step";
   id: string;
   agent: string;

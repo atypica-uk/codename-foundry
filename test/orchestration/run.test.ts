@@ -122,23 +122,28 @@ function deferred<T = void>() {
   return { promise, resolve };
 }
 
+type FakeStreamHandler = (
+  agent: string,
+  input: RunInput,
+  call: number,
+) => FoundryEvent[] | AsyncIterable<FoundryEvent>;
+
+interface FakeFoundryOptions {
+  mode?: Foundry["mode"];
+  commands?: Record<
+    string,
+    | CommandResult
+    | Error
+    | ((input: CommandInput, call: number) => CommandResult | Promise<CommandResult>)
+  >;
+  agents?: string[];
+  stream?: FakeStreamHandler | Record<string, FakeStreamHandler>;
+  run?: (agent: string, input: RunInput, call: number) => Promise<RunResult>;
+}
+
 function fakeFoundry(
   scripts: Record<string, FoundryEvent[] | ((call: number) => FoundryEvent[])>,
-  options: {
-    mode?: Foundry["mode"];
-    commands?: Record<
-      string,
-      | CommandResult
-      | Error
-      | ((input: CommandInput, call: number) => CommandResult | Promise<CommandResult>)
-    >;
-    stream?: (
-      agent: string,
-      input: RunInput,
-      call: number,
-    ) => FoundryEvent[] | AsyncIterable<FoundryEvent>;
-    run?: (agent: string, input: RunInput, call: number) => Promise<RunResult>;
-  } = {},
+  options: FakeFoundryOptions = {},
 ) {
   const prompts: Record<string, string> = {};
   const capabilities: Record<string, CapabilitySet | undefined> = {};
@@ -149,8 +154,17 @@ function fakeFoundry(
   const runs: Array<{ agent: string; input: RunInput }> = [];
   const commandCalls: CommandInput[] = [];
   const commandCounts: Record<string, number> = {};
+  const streamScripts =
+    options.stream !== undefined && typeof options.stream !== "function"
+      ? options.stream
+      : undefined;
+  const agentIDs = new Set([
+    ...Object.keys(scripts),
+    ...Object.keys(streamScripts ?? {}),
+    ...(options.agents ?? []),
+  ]);
   const agents = new Map(
-    Object.keys(scripts).map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
+    [...agentIDs].map((id) => [id, defineAgent({ id, description: "d", system: "s" })]),
   );
   const foundry: Foundry = {
     mode: options.mode ?? "embedded",
@@ -177,9 +191,11 @@ function fakeFoundry(
       capabilities[id] = input.capabilities;
       (captures[id] ??= []).push(input.capture);
       (budgets[id] ??= []).push(input.budget);
+      const handler =
+        typeof options.stream === "function" ? options.stream : streamScripts?.[id];
       return (async function* () {
-        if (options.stream !== undefined) {
-          const scripted = options.stream(id, input, counts[id]!);
+        if (handler !== undefined) {
+          const scripted = handler(id, input, counts[id]!);
           if (Symbol.asyncIterator in scripted) {
             yield* scripted as AsyncIterable<FoundryEvent>;
           } else {
@@ -2766,6 +2782,68 @@ describe("streamWorkflow verify", () => {
     expect(result?.usage).toMatchObject({ totalTokens: 30, turns: 2, reported: true });
   });
 
+  it("stores the full aggregate even when produces.schema is a subset", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        {
+          type: "verify",
+          id: "check",
+          agent: "verifier",
+          findings: "review",
+          produces: {
+            name: "verified",
+            schema: z.object({ confirmed: z.array(z.string()) }),
+          },
+          prompt: (ctx) => ctx.finding,
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {},
+      {
+        stream: {
+          reviewer: () => completed('["a","b"]'),
+          verifier: (_agent, input) => [
+            verdictEvent(
+              input.prompt.startsWith("a") ? "confirmed" : "refuted",
+              "reason",
+              usageWith(1, 0),
+            ),
+          ],
+        },
+      },
+    );
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    const full: VerifyResult = {
+      mode: "verify",
+      results: [
+        { finding: "a", verdict: "confirmed", reason: "reason" },
+        { finding: "b", verdict: "refuted", reason: "reason" },
+      ],
+      confirmed: ["a"],
+      refuted: ["b"],
+    };
+    const completedEvent = events.find((event) => event.type === "verify.completed");
+    if (completedEvent?.type !== "verify.completed") throw new Error("expected verify.completed");
+    expect(completedEvent.artifact).toEqual({ name: "verified", value: full });
+    expect(result?.artifacts.verified).toEqual(full);
+    expect(result?.output).toEqual(full);
+  });
+
   it("emits finding events in completion order while preserving input order", async () => {
     const workflow = defineWorkflow({
       id: "w",
@@ -2917,6 +2995,77 @@ describe("streamWorkflow verify", () => {
     expect(failure.error.stepID).toBe("check");
     expect(calls.filter((call) => call.agent === "verifier")).toHaveLength(0);
     expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
+  it("keeps the pre-abort check ahead of malformed findings", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "review", agent: "reviewer", produces: { name: "review" }, prompt: () => "review" },
+        verifyNode("check", "review", "verified"),
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({ reviewer: completed("not a findings list") });
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, {
+      prompt: "go",
+      signal: controller.signal,
+    })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(events.some((event) => event.type === "verify.started")).toBe(false);
+    expect(events.some((event) => event.type === "verify.failed")).toBe(false);
+    expect(calls.filter((call) => call.agent === "verifier")).toHaveLength(0);
+    expect(result?.status).toBe("aborted");
+  });
+
+  it("keeps findings parsing ahead of capabilities, unknown agent and budget", async () => {
+    const cases: Array<{
+      extra: Partial<Omit<VerifyDescriptor, "type" | "id" | "findings" | "produces">>;
+      budget?: { maxTokens: number };
+    }> = [
+      { extra: { capabilities: { tools: ["nope"] } } },
+      { extra: { agent: "missing" } },
+      { extra: {}, budget: { maxTokens: 1 } },
+    ];
+
+    for (const testCase of cases) {
+      const workflow = defineWorkflow({
+        id: "w",
+        steps: [
+          { id: "review", agent: "reviewer", produces: { name: "review" }, prompt: () => "review" },
+          verifyNode("check", "review", "verified", testCase.extra),
+        ],
+      });
+      const { foundry, calls } = fakeFoundry({
+        reviewer: completedWithUsage("not a findings list", usageWith(1, 0)),
+        verifier: [],
+      });
+
+      const events: WorkflowEvent[] = [];
+      for await (const event of streamWorkflow(foundry, workflow, {
+        prompt: "go",
+        ...(testCase.budget !== undefined ? { budget: testCase.budget } : {}),
+      })) {
+        events.push(event);
+      }
+
+      expect(events.some((event) => event.type === "verify.started")).toBe(false);
+      const failure = events.find((event) => event.type === "verify.failed");
+      if (failure?.type !== "verify.failed") throw new Error("expected verify.failed");
+      expect(failure.error.code).toBe("ARTIFACT_VALIDATION_FAILED");
+      expect(failure.error.stepID).toBe("check");
+      expect(
+        calls.filter((call) => call.agent === "verifier" || call.agent === "missing"),
+      ).toHaveLength(0);
+      expect(events.at(-1)?.type).toBe("workflow.failed");
+    }
   });
 
   it("fails ARTIFACT_VALIDATION_FAILED when a producer was skipped and the findings artifact is missing", async () => {
@@ -3289,6 +3438,72 @@ describe("streamWorkflow verify", () => {
     controller.abort();
     await consuming;
 
+    expect(events.some((event) => event.type === "verify.failed")).toBe(false);
+    expect(events.some((event) => event.type === "verify.completed")).toBe(false);
+    const last = events.at(-1);
+    if (last?.type !== "workflow.completed") throw new Error("expected workflow.completed");
+    expect(last.result.status).toBe("aborted");
+    expect(last.result.usage).toMatchObject({ totalTokens: 4, turns: 1, reported: true });
+    expect(last.result.artifacts.verified).toBeUndefined();
+  });
+
+  it("emits a finding completed as the caller aborts and keeps its usage", async () => {
+    const controller = new AbortController();
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        verifyNode("check", "review", "verified", {
+          prompt: (ctx) => ctx.finding,
+          concurrency: 1,
+        }),
+      ],
+    });
+    const verifierStarted = deferred();
+    const release = deferred();
+    const { foundry } = fakeFoundry(
+      { reviewer: [], verifier: [] },
+      {
+        stream: (agent) => {
+          if (agent === "reviewer") return completed('["a"]');
+          return (async function* () {
+            verifierStarted.resolve();
+            await release.promise;
+            controller.abort();
+            yield verdictEvent("confirmed", "real", usageWith(4, 0));
+          })();
+        },
+      },
+    );
+
+    const events: WorkflowEvent[] = [];
+    const consuming = (async () => {
+      for await (const event of streamWorkflow(foundry, workflow, {
+        prompt: "go",
+        signal: controller.signal,
+      })) {
+        events.push(event);
+      }
+    })();
+
+    await verifierStarted.promise;
+    release.resolve();
+    await consuming;
+
+    const finding = events.find((event) => event.type === "verify.finding.completed");
+    if (finding?.type !== "verify.finding.completed") {
+      throw new Error("expected verify.finding.completed");
+    }
+    expect(finding).toMatchObject({
+      index: 0,
+      verdict: "confirmed",
+      usage: expect.objectContaining({ totalTokens: 4 }),
+    });
     expect(events.some((event) => event.type === "verify.failed")).toBe(false);
     expect(events.some((event) => event.type === "verify.completed")).toBe(false);
     const last = events.at(-1);

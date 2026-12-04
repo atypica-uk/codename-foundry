@@ -372,11 +372,6 @@ export async function runVerifiers(input: RunVerifiersInput): Promise<VerifyOutc
       poolDurationMs += observation.usage.durationMs ?? 0;
     }
 
-    if (input.signal?.aborted) {
-      callerAborted = true;
-      return;
-    }
-
     if (observation.kind === "completed") {
       completed[index] = observation.verdict;
       if (input.onFindingCompleted !== undefined) {
@@ -399,6 +394,12 @@ export async function runVerifiers(input: RunVerifiersInput): Promise<VerifyOutc
           );
         }
       }
+      if (input.signal?.aborted) callerAborted = true;
+      return;
+    }
+
+    if (input.signal?.aborted) {
+      callerAborted = true;
       return;
     }
 

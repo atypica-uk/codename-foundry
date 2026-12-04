@@ -84,6 +84,8 @@ artifact. `"all"` selects every field.
 
 > `optional` **type**: `"step"`
 
+The step discriminator: only `"step"` is accepted; any other `type` is rejected.
+
 ***
 
 ### when()?
