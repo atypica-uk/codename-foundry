@@ -1,0 +1,145 @@
+# Local models with Ollama
+
+Foundry can run entirely against a model served by
+[Ollama](https://ollama.com) on your machine: no cloud provider, no API key,
+and no data leaving the host. This is a good way to try Foundry, develop
+workflows, and run the live end-to-end smoke test.
+
+The model must support **tool calling**. A model that can only produce text can
+write prose but cannot use Foundry's tools (write, read, shell, and so on).
+
+## Requirements
+
+- **Node ≥ 24**, as for any Foundry project.
+- **Ollama** installed and running (`ollama serve`, or the desktop app).
+- A tool-capable model pulled locally, for example:
+
+  ```sh
+  ollama pull qwen3-coder
+  ```
+
+- OpenCode must see the model. Foundry uses the OpenCode SDK, which discovers
+  Ollama models automatically:
+
+  ```sh
+  opencode models | grep ollama
+  # ollama/qwen3-coder:latest
+  ```
+
+The provider ID is `ollama`; the model ID is the name Ollama lists (for example
+`qwen3-coder:latest`).
+
+## Configure the model policy
+
+A `ModelPolicy` maps all three tiers to the same local model. All three tiers
+must be defined; agents can then use a tier or a concrete model.
+
+```ts
+import { createFoundry, defineAgent, defineModelPolicy } from "@foundry/core";
+
+const model = { providerID: "ollama", modelID: "qwen3-coder:latest" };
+
+const modelPolicy = defineModelPolicy({
+  tiers: { fast: model, balanced: model, powerful: model },
+  defaultTier: "fast",
+});
+
+const assistant = defineAgent({
+  id: "assistant",
+  description: "A local assistant",
+  system: "You are a helpful assistant.",
+  tools: ["read", "grep", "glob"],
+});
+
+const foundry = await createFoundry({ modelPolicy, agents: [assistant] });
+const result = await foundry.run("assistant", { prompt: "Say hello." });
+console.log(result.output);
+console.log(result.usage);
+await foundry.close();
+```
+
+`result.usage` reports the local token counts, turns, duration, tool activity
+and the model that answered. Local models have no price, so `cost` is `0` and
+`reported` is `true` when the provider reports token usage.
+
+## Run the live example
+
+The repository ships a runnable example that writes a file with a local model
+and then has the **harness** check it with a command gate:
+
+```sh
+mise run example-ollama
+```
+
+It builds the package and runs `examples/ollama.ts`. The script:
+
+1. creates a temporary directory;
+2. runs a writer agent against your Ollama model to create `hello.txt`;
+3. runs a `type: "command"` step (`node -e …`) that reads the file and exits
+   non-zero if the content is wrong;
+4. prints the workflow status, usage, command result and file content.
+
+A successful run ends with a completed workflow and a command result like:
+
+```json
+{
+  "status": "completed",
+  "usage": {
+    "inputTokens": 16551,
+    "outputTokens": 64,
+    "turns": 3,
+    "attempts": 1,
+    "durationMs": 421512,
+    "cost": 0,
+    "reported": true,
+    "model": { "providerID": "ollama", "modelID": "qwen3-coder:latest" },
+    "tools": { "write": { "started": 1, "completed": 1, "failed": 0 } }
+  },
+  "check": { "exitCode": 0, "stdout": "hello from foundry", "timedOut": false }
+}
+```
+
+Choose a different model without editing the script:
+
+```sh
+FOUNDRY_OLLAMA_MODEL=ornith-1.5:9b mise run example-ollama
+```
+
+A live run can take several minutes on a small local model; that is the model,
+not a hang.
+
+## Notes and limits
+
+- **Tool calling is the hard requirement.** If the model never calls `write`,
+  the writer step completes without a file and the command gate fails closed.
+  Try a code-oriented model if that happens.
+- **Every tier must be set.** `defineModelPolicy` validates all three tiers even
+  when you only use one.
+- **Context and output limits** are the model's, not Foundry's; large prompts
+  may be truncated or rejected by Ollama.
+- **Local-only runs are embedded.** This guide uses the default embedded mode,
+  where Foundry and OpenCode run in your process and the model is on your
+  machine. [Isolated mode](runtime.md#isolated-executor) runs the agent in a
+  container; reaching a model on the host from that container needs extra
+  network setup and is outside this guide.
+- **Cost budgets and cost usage** are not meaningful for a local model (`cost`
+  is `0`); token, turn and duration budgets still apply.
+
+## Troubleshooting
+
+- `opencode models | grep ollama` shows nothing: start Ollama, pull the model,
+  and check that the OpenCode installation can see the Ollama provider.
+- The writer step finishes but no file appears: the model did not call the
+  `write` tool. Use a tool-capable model and a direct prompt ("use the write
+  tool to create …").
+- The command gate fails: inspect `check.stderr`/`check.stdout` in the output;
+  the gate is doing its job.
+- The run is very slow: local models can take minutes for a few turns. The
+  example sets a single retry and a temporary directory; a timeout is reported
+  as `timedOut: true` with `exitCode: null`.
+
+## See also
+
+- [Getting started](getting-started.md) — agents, model policies and workflows.
+- [Runtime](runtime.md) — embedded, client and isolated modes, events and errors.
+- [Workflows](workflows.md) — command gates and verify/refute nodes.
