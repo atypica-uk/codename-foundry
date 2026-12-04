@@ -99,6 +99,7 @@ export {
   type WorkflowNode,
   type StepDescriptor,
   type CommandDescriptor,
+  type VerifyDescriptor,
   type LoopStep,
   type LoopDescriptor,
   type ParallelDescriptor,

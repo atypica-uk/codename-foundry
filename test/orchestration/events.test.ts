@@ -105,4 +105,54 @@ describe("WorkflowEvent", () => {
       "command.skipped",
     ]);
   });
+
+  it("covers the verify lifecycle with loop tags", () => {
+    const aggregate = { mode: "verify" as const, results: [], confirmed: [], refuted: [] };
+    const events: WorkflowEvent[] = [
+      {
+        type: "verify.started",
+        workflowID: "w",
+        verifyID: "check",
+        findings: 2,
+        mode: "verify",
+        loopID: "loop",
+        iteration: 0,
+      },
+      {
+        type: "verify.finding.completed",
+        workflowID: "w",
+        verifyID: "check",
+        index: 1,
+        verdict: "refuted",
+        model: { providerID: "p", modelID: "m" },
+        usage: { inputTokens: 1, outputTokens: 2, cost: 0, reported: true },
+        loopID: "loop",
+        iteration: 0,
+      },
+      {
+        type: "verify.completed",
+        workflowID: "w",
+        verifyID: "check",
+        artifact: { name: "verified", value: aggregate },
+        loopID: "loop",
+        iteration: 0,
+      },
+      {
+        type: "verify.failed",
+        workflowID: "w",
+        verifyID: "check",
+        error: stepError,
+        loopID: "loop",
+        iteration: 1,
+      },
+      { type: "verify.skipped", workflowID: "w", verifyID: "check", loopID: "loop", iteration: 2 },
+    ];
+    expect(events.map((event) => event.type)).toEqual([
+      "verify.started",
+      "verify.finding.completed",
+      "verify.completed",
+      "verify.failed",
+      "verify.skipped",
+    ]);
+  });
 });

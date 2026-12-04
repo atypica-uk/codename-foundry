@@ -6,7 +6,8 @@
 
 # Interface: StepDescriptor
 
-A single agent step: consumes/produces artifacts, builds a prompt, optionally skipped by `when`.
+A single agent step: consumes/produces artifacts, builds a prompt, optionally
+skipped by `when`. The `type` discriminator may be omitted or set to `"step"`.
 
 ## Properties
 
@@ -76,6 +77,14 @@ artifact. `"all"` selects every field.
 #### Returns
 
 `string`
+
+***
+
+### type?
+
+> `optional` **type**: `"step"`
+
+The step discriminator: only `"step"` is accepted; any other `type` is rejected.
 
 ***
 

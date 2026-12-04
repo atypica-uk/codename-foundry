@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defineWorkflow } from "../../src/orchestration/workflow";
+import { defineWorkflow, type VerifyDescriptor } from "../../src/orchestration/workflow";
 import { FoundryError } from "../../src/runtime/errors";
 import { MAX_GATE_TIMEOUT_MS } from "../../src/runtime/command";
 import type { RepoCapture } from "../../src/runtime/repoState";
@@ -24,6 +24,20 @@ const command = (id: string, produces: string, extra: Record<string, unknown> = 
   type: "command" as const,
   id,
   command: "check",
+  produces: { name: produces },
+  ...extra,
+});
+
+const verify = (
+  id: string,
+  findings: string,
+  produces: string,
+  extra: Partial<Omit<VerifyDescriptor, "type" | "id" | "findings" | "produces">> = {},
+) => ({
+  type: "verify" as const,
+  id,
+  agent: "verifier",
+  findings,
   produces: { name: produces },
   ...extra,
 });
@@ -633,6 +647,222 @@ describe("defineWorkflow commands", () => {
           },
         ],
       } as never),
+    );
+  });
+});
+
+describe("defineWorkflow verify nodes", () => {
+  it("accepts a verify node at the top level and inside a loop", () => {
+    const top = { id: "w", steps: [step("review", "r", "review"), verify("check", "review", "verified")] };
+    expect(defineWorkflow(top)).toBe(top);
+
+    const loop = {
+      id: "w",
+      steps: [
+        {
+          id: "loop",
+          type: "loop" as const,
+          until: () => true,
+          maxIterations: 1,
+          steps: [step("review", "r", "review"), verify("check", "review", "verified")],
+        },
+      ],
+    };
+    expect(defineWorkflow(loop)).toBe(loop);
+  });
+
+  it("accepts prompt, mode, concurrency, capabilities, budget and when", () => {
+    const node = verify("check", "review", "verified", {
+      prompt: ({ finding }) => finding,
+      mode: "refute",
+      concurrency: 16,
+      capabilities: { tools: ["read"], allowShell: false },
+      budget: { maxTokens: 20 },
+      when: () => true,
+    });
+    const wf = { id: "w", steps: [step("review", "r", "review"), node] };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects missing or invalid fields", () => {
+    for (const extra of [
+      { id: "" },
+      { agent: "" },
+      { findings: "" },
+      { prompt: "nope" },
+      { mode: "guess" },
+      { concurrency: 0 },
+      { concurrency: 17 },
+      { concurrency: 1.5 },
+      { capabilities: () => ({ tools: ["read"] }) },
+      { capabilities: "read" },
+      { budget: {} },
+      { budget: { maxTokens: 0 } },
+      { when: true },
+    ]) {
+      expectInvalid(() =>
+        defineWorkflow({
+          id: "w",
+          steps: [step("review", "r", "review"), { ...verify("check", "review", "verified"), ...extra } as never],
+        }),
+      );
+    }
+  });
+
+  it("rejects duplicate ids", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [step("review", "r", "review"), verify("dup", "review", "one"), verify("dup", "review", "two")],
+      }),
+    );
+  });
+
+  it("rejects an unavailable findings artifact, including a later producer", () => {
+    expectInvalid(() =>
+      defineWorkflow({ id: "w", steps: [verify("check", "review", "verified")] }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [verify("check", "review", "verified"), step("review", "r", "review")],
+      }),
+    );
+  });
+
+  it("rejects a produces.name equal to the findings name", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [step("review", "r", "review"), verify("check", "review", "review")],
+      }),
+    );
+  });
+
+  it("rejects capture, consumes and other unknown keys", () => {
+    for (const extra of [
+      { capture: "all" },
+      { consumes: ["review"] },
+      { output: "x" },
+      { type: "verify-other" },
+    ]) {
+      expectInvalid(() =>
+        defineWorkflow({
+          id: "w",
+          steps: [step("review", "r", "review"), { ...verify("check", "review", "verified"), ...extra } as never],
+        }),
+      );
+    }
+  });
+
+  it("rejects a raw verify object inside a parallel group", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          step("review", "r", "review"),
+          {
+            id: "panel",
+            type: "parallel" as const,
+            steps: [verify("check", "review", "verified") as never],
+          },
+        ],
+      } as never),
+    );
+  });
+
+  it("rejects nested loops and parallels around a verify node", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          step("review", "r", "review"),
+          {
+            id: "loop",
+            type: "loop" as const,
+            until: () => true,
+            maxIterations: 1,
+            steps: [
+              {
+                id: "inner",
+                type: "loop" as const,
+                until: () => true,
+                maxIterations: 1,
+                steps: [verify("check", "review", "verified")],
+              },
+            ] as never,
+          },
+        ],
+      } as never),
+    );
+  });
+
+  it("rejects artifact collisions with earlier steps and within a loop", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [step("review", "r", "review"), step("a", "x", "dup"), verify("check", "review", "dup")],
+      }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            id: "loop",
+            type: "loop" as const,
+            until: () => true,
+            maxIterations: 1,
+            steps: [
+              step("review", "r", "review"),
+              step("a", "x", "dup"),
+              verify("check", "review", "dup"),
+            ],
+          },
+        ],
+      }),
+    );
+  });
+
+  it("makes the aggregate available to later steps and workflow.output", () => {
+    const wf = {
+      id: "w",
+      output: "verified",
+      steps: [
+        step("review", "r", "review"),
+        verify("check", "review", "verified"),
+        step("after", "x", "out", ["verified"]),
+      ],
+    };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("allows a loop body to shadow an outer findings artifact and verify it", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        step("outer-review", "r", "review"),
+        {
+          id: "loop",
+          type: "loop" as const,
+          until: () => true,
+          maxIterations: 1,
+          steps: [
+            step("review", "r", "review"),
+            verify("check", "review", "verified"),
+          ],
+        },
+      ],
+    };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects a verify node producing a reserved repository artifact", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [repoStep("s", "x", "one", "all"), step("review", "r", "review"), verify("check", "review", "s.repo")],
+      }),
     );
   });
 });
