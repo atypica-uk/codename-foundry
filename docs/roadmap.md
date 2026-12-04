@@ -86,7 +86,7 @@ Nothing queued — pick the next item from `Next`.
   threat model and a
   gated isolated proof with one confirmed and one refuted finding
   ([verify/refute design](superpowers/specs/2026-12-04-verify-refute-steps-design.md);
-  issue #28 lesson 4). The original row's idea of comparing a recorded command
+  issue #28 lesson 4; #77–#79). The original row's idea of comparing a recorded command
   result with an expected outcome is already covered by H8a's `failOnError` and
   the `CommandResult` exit status; H8b verifies review findings instead. The
   per-run budget is recomputed from pool spend, but concurrent in-flight runs can
