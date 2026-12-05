@@ -78,6 +78,14 @@ container runtime: Docker 20.10+ by default (for `host-gateway` support), or
 another CLI named by `containerCommand`. One container set is created per
 `Foundry` and starts lazily on the first run; concurrent runs share it.
 
+> **Platform requirement (Linux).** The host reaches the agent, control server
+> and proxy through Unix sockets that the containers create on a bind mount.
+> Docker Desktop and Podman machines run the containers inside a VM that does
+> not forward those container-created sockets back to the host, so readiness
+> fails with `RUNTIME_BOOT_FAILED`. Use a Linux Docker/Podman host (local or
+> remote) for isolated mode. Host-side repository capture in embedded/client
+> mode uses a one-shot container over stdout and does work with Docker Desktop.
+
 ```ts
 const foundry = await createFoundry({
   modelPolicy,
