@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,8 +13,15 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const fixture = join(root, "scripts/pack-smoke/fixture");
+const fixturePkg = JSON.parse(readFileSync(join(fixture, "package.json"), "utf8"));
+const fixtureLock = JSON.parse(
+  readFileSync(join(fixture, "package-lock.json"), "utf8"),
+);
 const consumer = mkdtempSync(join(tmpdir(), "foundry-pack-smoke-"));
 const packDir = join(consumer, "pack");
+
+const REGENERATE_FIXTURE = "regenerate it with: mise run pack-smoke-fixture";
 
 const REQUIRED_FILES = [
   "package.json",
@@ -68,24 +76,8 @@ function tscPath() {
   }
 }
 
-function writeConsumer(directory, dependencies) {
+function writeConsumerFiles(directory) {
   mkdirSync(directory, { recursive: true });
-  writeFileSync(
-    join(directory, "package.json"),
-    `${JSON.stringify(
-      {
-        name: "foundry-pack-smoke",
-        private: true,
-        type: "module",
-        dependencies,
-        devDependencies: {
-          "@types/node": pkg.devDependencies["@types/node"],
-        },
-      },
-      null,
-      2,
-    )}\n`,
-  );
   writeFileSync(join(directory, "index.ts"), CONSUMER_SOURCE);
   writeFileSync(
     join(directory, "tsconfig.json"),
@@ -106,6 +98,72 @@ function writeConsumer(directory, dependencies) {
       2,
     )}\n`,
   );
+}
+
+function writeSoloConsumer(directory, dependencies) {
+  writeConsumerFiles(directory);
+  writeFileSync(
+    join(directory, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "foundry-pack-smoke-solo",
+        private: true,
+        type: "module",
+        dependencies,
+        devDependencies: {
+          "@types/node": pkg.devDependencies["@types/node"],
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
+function writePinnedConsumer(directory) {
+  writeConsumerFiles(directory);
+  copyFileSync(join(fixture, "package.json"), join(directory, "package.json"));
+  copyFileSync(join(fixture, "package-lock.json"), join(directory, "package-lock.json"));
+}
+
+function assertFixtureMatchesRoot() {
+  const expected = { ...pkg.dependencies, ...pkg.peerDependencies };
+  const actual = fixturePkg.dependencies ?? {};
+  for (const [name, range] of Object.entries(expected)) {
+    if (actual[name] !== range) {
+      throw new Error(
+        `pack-smoke fixture has ${name}@${actual[name] ?? "missing"}, expected ${range}; ${REGENERATE_FIXTURE}`,
+      );
+    }
+  }
+  for (const name of Object.keys(actual)) {
+    if (!(name in expected)) {
+      throw new Error(
+        `pack-smoke fixture has unexpected dependency ${name}; ${REGENERATE_FIXTURE}`,
+      );
+    }
+  }
+  const expectedTypes = pkg.devDependencies?.["@types/node"];
+  const actualTypes = fixturePkg.devDependencies?.["@types/node"];
+  if (actualTypes !== expectedTypes) {
+    throw new Error(
+      `pack-smoke fixture has @types/node@${actualTypes ?? "missing"}, expected ${expectedTypes}; ${REGENERATE_FIXTURE}`,
+    );
+  }
+}
+
+function assertPinnedTree(directory) {
+  for (const name of Object.keys(fixturePkg.dependencies ?? {})) {
+    const expected = fixtureLock.packages[`node_modules/${name}`]?.version;
+    const installed = JSON.parse(
+      readFileSync(join(directory, "node_modules", name, "package.json"), "utf8"),
+    ).version;
+    if (expected !== undefined && installed !== expected) {
+      throw new Error(
+        `pack-smoke installed ${name}@${installed}, expected ${expected} from the fixture lock`,
+      );
+    }
+  }
 }
 
 function typecheck(directory) {
@@ -131,6 +189,7 @@ if (m.VERSION !== p.default.version) {
 }
 
 try {
+  assertFixtureMatchesRoot();
   mkdirSync(packDir);
   run("npm", ["run", "prepack"], root);
   const packed = JSON.parse(
@@ -154,20 +213,28 @@ try {
   }
 
   const tarballPath = join(packDir, tarball);
-  const peers = {};
-  for (const [name, range] of Object.entries(pkg.peerDependencies ?? {})) {
-    peers[name] = range;
-  }
 
   const soloDir = join(consumer, "solo");
-  writeConsumer(soloDir, { "@foundry/core": `file:${tarballPath}` });
+  writeSoloConsumer(soloDir, { "@foundry/core": `file:${tarballPath}` });
   run("npm", ["install", "--omit=peer", "--no-audit", "--no-fund"], soloDir);
   typecheck(soloDir);
   importRuntime(soloDir);
 
   const peerDir = join(consumer, "peers");
-  writeConsumer(peerDir, { "@foundry/core": `file:${tarballPath}`, ...peers });
-  run("npm", ["install", "--no-audit", "--no-fund"], peerDir);
+  writePinnedConsumer(peerDir);
+  run("npm", ["ci", "--no-audit", "--no-fund"], peerDir);
+  run(
+    "npm",
+    [
+      "install",
+      `file:${tarballPath}`,
+      "--no-save",
+      "--no-audit",
+      "--no-fund",
+    ],
+    peerDir,
+  );
+  assertPinnedTree(peerDir);
   typecheck(peerDir);
   importRuntime(peerDir);
 

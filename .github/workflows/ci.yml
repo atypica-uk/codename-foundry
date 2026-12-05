@@ -38,6 +38,6 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
+          key: ${{ runner.os }}-npm-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'scripts/pack-smoke/fixture/package-lock.json') }}
       - run: mise run install-root
       - run: mise run pack-smoke

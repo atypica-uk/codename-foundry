@@ -33,6 +33,10 @@ run = "pnpm exec tsup"
 run = "node scripts/pack-smoke.mjs"
 description = "Pack, then typecheck and import the tarball in a clean project"
 
+[tasks.pack-smoke-fixture]
+run = "node scripts/sync-pack-smoke-fixture.mjs"
+description = "Sync the pinned pack-smoke fixture with package.json"
+
 [tasks.isolated-image]
 depends = ["build-isolated"]
 run = "docker build -f isolated/Dockerfile isolated -t foundry/isolated:dev"
