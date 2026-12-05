@@ -23,6 +23,7 @@ import {
 } from "./budget";
 import {
   addRunUsage,
+  addSessionUsage,
   createAttemptUsageTracker,
   emptyRunUsage,
   usageToJson,
@@ -139,6 +140,48 @@ function zeroSessionUsage(): SessionUsage {
   };
 }
 
+async function descendantSessionUsage(
+  runtime: Host,
+  sessionID: string,
+): Promise<SessionUsage | undefined> {
+  if (!runtime.sessions.list) return undefined;
+  let total: SessionUsage | undefined;
+  const seen = new Set([sessionID]);
+  const queue = [sessionID];
+  while (queue.length > 0) {
+    const parentID = queue.shift()!;
+    let children;
+    try {
+      children = await runtime.sessions.list({ parentID });
+    } catch {
+      continue;
+    }
+    for (const child of children) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      if (child.usage !== undefined) total = addSessionUsage(total, child.usage);
+      queue.push(child.id);
+    }
+  }
+  return total;
+}
+
+async function familySessionUsage(
+  runtime: Host,
+  sessionID: string,
+): Promise<SessionUsage | undefined> {
+  if (runtime.sessions.get === undefined) return undefined;
+  let total: SessionUsage | undefined;
+  try {
+    total = await runtime.sessions.get({ sessionID });
+  } catch {
+    return undefined;
+  }
+  const descendants = await descendantSessionUsage(runtime, sessionID);
+  if (descendants !== undefined) total = addSessionUsage(total, descendants);
+  return total;
+}
+
 async function attemptBaseline(
   runtime: Host,
   sessionID: string,
@@ -159,12 +202,22 @@ async function finalSessionUsage(
   runtime: Host,
   sessionID: string,
 ): Promise<SessionUsage | undefined> {
-  if (!runtime.sessions.get) return undefined;
-  try {
-    return await runtime.sessions.get({ sessionID });
-  } catch {
-    return undefined;
-  }
+  return familySessionUsage(runtime, sessionID);
+}
+
+function subtractSessionUsage(total: SessionUsage, baseline: SessionUsage): SessionUsage {
+  return {
+    cost: Math.max(0, total.cost - baseline.cost),
+    tokens: {
+      input: Math.max(0, total.tokens.input - baseline.tokens.input),
+      output: Math.max(0, total.tokens.output - baseline.tokens.output),
+      reasoning: Math.max(0, total.tokens.reasoning - baseline.tokens.reasoning),
+      cache: {
+        read: Math.max(0, total.tokens.cache.read - baseline.tokens.cache.read),
+        write: Math.max(0, total.tokens.cache.write - baseline.tokens.cache.write),
+      },
+    },
+  };
 }
 
 function budgetError(budget: Budget, used: RunUsage, output: string): FoundryError {
@@ -1325,6 +1378,19 @@ export async function createFoundry(
             return;
           }
           const tracker = createAttemptUsageTracker(baseline);
+          const familyBaselineOutcome = prepared.created
+            ? baseline
+            : await raceRunStop(
+                descendantSessionUsage(runtime, sessionID),
+                input.signal,
+                runDeadline,
+              );
+          const familyBaseline =
+            familyBaselineOutcome === RUN_ABORTED ||
+            familyBaselineOutcome === RUN_DEADLINE ||
+            familyBaselineOutcome === undefined
+              ? baseline
+              : addSessionUsage(baseline, familyBaselineOutcome);
           let budgetState: RunBudgetState | undefined;
           if (budget !== undefined) {
             let interruptCalled = false;
@@ -1411,7 +1477,25 @@ export async function createFoundry(
           } else if (finalUsage === RUN_ABORTED) {
             runUsage = addRunUsage(runUsage, tracker.reconcile(undefined));
           } else {
-            runUsage = addRunUsage(runUsage, tracker.reconcile(finalUsage));
+            const finalForTracker =
+              familyBaseline !== undefined &&
+              baseline !== undefined &&
+              finalUsage !== undefined
+                ? addSessionUsage(
+                    subtractSessionUsage(finalUsage, familyBaseline),
+                    baseline,
+                  )
+                : finalUsage;
+            runUsage = addRunUsage(runUsage, tracker.reconcile(finalForTracker));
+          }
+          if (
+            budgetState !== undefined &&
+            !budgetState.tripped &&
+            budget !== undefined &&
+            isBudgetExhausted(budget, runBudgetUsage())
+          ) {
+            budgetState.tripped = true;
+            budgetState.tripUsage = runBudgetUsage();
           }
 
           if (setupAborted) {

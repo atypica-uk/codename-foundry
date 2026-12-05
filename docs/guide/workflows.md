@@ -442,11 +442,10 @@ const workflow = defineWorkflow({
   `BUDGET_EXCEEDED` before `verify.started`.
 - **Capabilities and budget.** The node's `capabilities` are intersected with
   the workflow baseline, like a step. `budget` limits **each verifier run** and
-  is composed narrow-only with the workflow remainder. The per-run budget is
-  recomputed from the pool's captured spend, so a sequential pool cannot
-  multiply the node-start remainder by the finding count; concurrent in-flight
-  runs can still overshoot by the in-flight set (roadmap H13). Verification
-  costs one verifier run per finding.
+  is composed narrow-only with the workflow remainder. Additive dimensions are
+  divided by the runs that can still start concurrently, so the pool cannot
+  multiply the node-start remainder; a single in-flight provider step can still
+  overshoot. Verification costs one verifier run per finding.
 - **Loops and parallel groups.** A verify node is allowed at the top level,
   inside a `loop`, and as a `parallel` branch. In a parallel group it reads only
   findings available before the group, since sibling outputs do not exist yet,
@@ -548,11 +547,12 @@ console.log(result.usage);
   iteration. A step budget therefore applies **per invocation** and a loop
   multiplies it; declare a workflow budget for a total cap. See
   [Control flow](control-flow.md#budgets-across-control-flow).
-- **Parallel.** A group computes the workflow remainder once at group start and
-  gives every branch the same remaining budget. Branches cannot see each other's
-  spend while running, so the group can overshoot by the runs already in flight;
-  the results are summed after the group. This is best-effort, not a shared
-  tracker (roadmap H13).
+- **Parallel.** A group computes the workflow remainder at group start and
+  divides additive dimensions across branches; duration is shared. A branch
+  cannot spend more than its share, so the group cannot multiply the remaining
+  budget; a single in-flight provider step can still overshoot. Results are
+  summed after the group. Equal shares are not reclaimed, so a branch that would
+  fit the group total can still fail its own share.
 - **Aggregate.** `WorkflowResult.usage` is always populated: zeros with
   `reported: false` when nothing ran. Completed, aborted and failed steps all
   contribute exactly once through one accounting path. An aborted result includes
@@ -565,7 +565,7 @@ console.log(result.usage);
 - **Unreported usage.** If the host reports no usage (`reported: false`),
   positive token and cost limits cannot constrain that step; `maxCost: 0` still
   trips at zero recorded use, and turn and duration budgets still do. Subagent
-  sessions in embedded/client mode are outside the primary session's budget.
+  sessions are included when the host exposes a session list.
   Budgets are operational guardrails, not a security boundary.
 
 ## Running a workflow

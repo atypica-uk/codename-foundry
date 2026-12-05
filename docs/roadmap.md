@@ -42,8 +42,6 @@ Nothing queued — pick the next item from `Next`.
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
 | H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
-| H13 | Strict shared budget tracker for a parallel group or verifier pool (currently branches share the group-start remainder and in-flight verifier runs can overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
-| H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 
 ## Before going public
 
@@ -68,6 +66,22 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H14: Descendant/subagent session usage is included in embedded and client
+  budgets when the host exposes a session list. Family usage is summed
+  recursively for baseline and final reconciliation, and a final over-budget
+  reconciliation trips `BUDGET_EXCEEDED`. Descendants are sampled at
+  reconciliation, not live, and interrupts do not cascade. Isolated mode still
+  denies those tools
+  ([shared-budgets addendum](superpowers/specs/2026-12-05-shared-budgets-addendum.md);
+  #99).
+- H13: Parallel groups and verifier pools split additive budget dimensions
+  (cost, tokens, turns) across their branches or the runs that can still start
+  concurrently; duration remains shared wall-clock. Equal shares are not
+  reclaimed and an exhausted share fails closed. A single in-flight provider
+  step can still overshoot, but the group cannot multiply the remaining budget
+  by its branch count
+  ([shared-budgets addendum](superpowers/specs/2026-12-05-shared-budgets-addendum.md);
+  #99).
 - H15: Command completion now follows the direct child's exit instead of waiting
   for detached descendants to close `stdout`/`stderr`. The process group is
   killed and the streams get a short drain grace, so a descendant that keeps the
@@ -134,7 +148,7 @@ Nothing queued — pick the next item from `Next`.
   result with an expected outcome is already covered by H8a's `failOnError` and
   the `CommandResult` exit status; H8b verifies review findings instead. The
   per-run budget is recomputed from pool spend, but concurrent in-flight runs can
-  overshoot by the in-flight set; strict shared tracking is H13.
+  overshoot by the in-flight set; strict shared tracking was H13 (done).
 - H8a: Harness-run command gates: a `type: "command"` workflow node and
   `Foundry.runCommand` execute in the mode's trust domain (embedded host,
   isolated `docker exec` inside the agent container, client rejected), with a
@@ -157,8 +171,8 @@ Nothing queued — pick the next item from `Next`.
   min composition, hard `BUDGET_EXCEEDED` stops, always-on `RunUsage` on runs and
   `WorkflowResult.usage` aggregates, guides, threat model and a gated isolated
   test against a usage-reporting stub (#63–#67).
-  Strict shared parallel tracking is parked as H13 and descendant accounting as
-  H14; resume remains F5.
+  Strict shared parallel tracking and descendant accounting are done (H13/H14);
+  resume remains F5.
 - H9: Repo-state artifacts: opt-in `<step>.repo` capture of `head`, `tree`,
   `status` and `diff`, harness-run inside the isolated container; direct
   `RunInput.capture`/`RunResult.repo`, `artifact.captured`, reserved names,

@@ -32,6 +32,7 @@
 - [RunResult](interfaces/RunResult.md)
 - [RunUsage](interfaces/RunUsage.md)
 - [SessionUsage](interfaces/SessionUsage.md)
+- [SessionUsageEntry](interfaces/SessionUsageEntry.md)
 - [StepDescriptor](interfaces/StepDescriptor.md)
 - [ToolContext](interfaces/ToolContext.md)
 - [ToolDescriptor](interfaces/ToolDescriptor.md)
@@ -84,6 +85,7 @@
 ## Functions
 
 - [addRunUsage](functions/addRunUsage.md)
+- [addSessionUsage](functions/addSessionUsage.md)
 - [classifyRunError](functions/classifyRunError.md)
 - [composeBudgets](functions/composeBudgets.md)
 - [createAttemptUsageTracker](functions/createAttemptUsageTracker.md)
@@ -93,6 +95,7 @@
 - [defineModelPolicy](functions/defineModelPolicy.md)
 - [defineTool](functions/defineTool.md)
 - [defineWorkflow](functions/defineWorkflow.md)
+- [divideBudget](functions/divideBudget.md)
 - [emptyRunUsage](functions/emptyRunUsage.md)
 - [exceededDimension](functions/exceededDimension.md)
 - [intersectCapabilities](functions/intersectCapabilities.md)

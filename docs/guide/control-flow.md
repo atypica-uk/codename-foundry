@@ -266,16 +266,19 @@ Budgets follow the node structure; the full shape is in
   the step budget and the workflow remainder. An exhausted remainder fails the
   step with `BUDGET_EXCEEDED` before `step.started`; a skipped `when` step does
   not fail and produces no usage.
-- A parallel group computes the workflow remainder **once** at group start and
-  passes it to every branch. Branches cannot coordinate live spend, so the group
-  can overshoot by the runs already in flight. Results are summed after the
-  group. This is best-effort, not a strict shared tracker (roadmap H13).
+- A parallel group computes the workflow remainder at group start and divides
+  its additive dimensions (cost, tokens, turns) across the branches; duration is
+  wall-clock and stays shared. Each branch's per-run budget is enforced by the
+  runtime, so the branch set cannot multiply the group-start remainder. A single
+  in-flight provider step can still overshoot before the next event. Results are
+  summed after the group.
 - A verify node composes its `budget` per verifier run with the workflow
-  remainder recomputed from the pool's captured spend. Sequential batches cannot
-  multiply the node-start remainder; concurrent in-flight runs can overshoot by
-  the in-flight set (roadmap H13). Inside a parallel group the node starts from
-  the group-start remainder. Its wall-clock contributes to the workflow
-  duration.
+  remainder, then divides additive dimensions by the active verifier
+  concurrency; duration stays shared. Sequential batches cannot multiply the
+  node-start remainder, and the pool cannot multiply it by its concurrency; a
+  single in-flight provider step can still overshoot before the next event.
+  Inside a parallel group the node starts from its branch budget. Its wall-clock
+  contributes to the workflow duration.
 - `WorkflowResult.usage` aggregates every completed, failed and aborted step
   once; an abort includes the aborting step. Turn, token, cost, attempts and
   tool counts are summed, `reported` is the OR of the steps, and the aggregate

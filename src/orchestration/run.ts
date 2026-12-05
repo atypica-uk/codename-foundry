@@ -26,6 +26,7 @@ import type { Foundry } from "../runtime/foundry";
 import { commandResultToJson, type CommandResult } from "../runtime/command";
 import {
   composeBudgets,
+  divideBudget,
   exceededDimension,
   isBudgetExhausted,
   remainingBudget,
@@ -50,6 +51,7 @@ interface StepTag {
 interface StepContext extends StepTag {
   used: RunUsage;
   workflowStart: number;
+  budget?: Budget;
 }
 
 type StepResult =
@@ -301,16 +303,17 @@ async function* executeStep(
 
   const workflowUsed = aggregateUsage(context.used, context.workflowStart);
   const remaining = remainingBudget(input.budget, workflowUsed);
+  const available = context.budget ?? remaining;
   if (
     input.budget !== undefined &&
-    remaining !== undefined &&
-    isBudgetExhausted(remaining, emptyRunUsage())
+    available !== undefined &&
+    isBudgetExhausted(available, emptyRunUsage())
   ) {
     const error = budgetFailure(workflow, step, input.budget, workflowUsed);
     yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
     return { outcome: "failed", error };
   }
-  const effectiveBudget = composeBudgets(step.budget, remaining);
+  const effectiveBudget = composeBudgets(step.budget, available);
 
   yield { type: "step.started", workflowID: workflow.id, stepID: step.id, agentID: step.agent, ...tagFields };
 
@@ -695,10 +698,11 @@ async function* executeVerify(
 
   const workflowUsed = aggregateUsage(context.used, context.workflowStart);
   const remaining = remainingBudget(input.budget, workflowUsed);
+  const available = context.budget ?? remaining;
   if (
     input.budget !== undefined &&
-    remaining !== undefined &&
-    isBudgetExhausted(remaining, emptyRunUsage())
+    available !== undefined &&
+    isBudgetExhausted(available, emptyRunUsage())
   ) {
     const error = budgetFailure(workflow, verify, input.budget, workflowUsed);
     yield {
@@ -732,7 +736,7 @@ async function* executeVerify(
     directory: input.directory,
     files: input.files,
     signal: input.signal,
-    workflowRemaining: remaining,
+    workflowRemaining: available,
     budget: verify.budget,
     capabilities,
     concurrency: verify.concurrency ?? 4,
@@ -820,18 +824,12 @@ async function runBranch(
   parallelID: string,
   used: RunUsage,
   workflowStart: number,
+  budget?: Budget,
 ): Promise<StepResult> {
+  const context = { parallelID, used, workflowStart, ...(budget !== undefined ? { budget } : {}) };
   const generator = isVerify(step)
-    ? executeVerify(foundry, workflow, step, input, artifacts, {
-        parallelID,
-        used,
-        workflowStart,
-      })
-    : executeStep(foundry, workflow, step, input, artifacts, {
-        parallelID,
-        used,
-        workflowStart,
-      });
+    ? executeVerify(foundry, workflow, step, input, artifacts, context)
+    : executeStep(foundry, workflow, step, input, artifacts, context);
   try {
     let next = await generator.next();
     while (!next.done) {
@@ -985,8 +983,45 @@ export async function* streamWorkflow(
       yield { type: "parallel.started", workflowID: workflow.id, parallelID: node.id };
       const queue = createEventQueue<WorkflowEvent>();
       const used = workflowUsage;
+      const groupRemaining = remainingBudget(
+        input.budget,
+        aggregateUsage(used, workflowStart),
+      );
+      const branchBudget = divideBudget(groupRemaining, node.steps.length);
+      if (
+        input.budget !== undefined &&
+        branchBudget !== undefined &&
+        isBudgetExhausted(branchBudget, emptyRunUsage())
+      ) {
+        const error = budgetFailure(
+          workflow,
+          node,
+          input.budget,
+          aggregateUsage(used, workflowStart),
+        );
+        yield {
+          type: "workflow.failed",
+          workflowID: workflow.id,
+          error: withWorkflowUsage(
+            error,
+            aggregateUsage(workflowUsage, workflowStart),
+          ),
+        };
+        return;
+      }
       const branches = node.steps.map((step) =>
-        runBranch(foundry, workflow, step, input, artifacts, queue, node.id, used, workflowStart),
+        runBranch(
+          foundry,
+          workflow,
+          step,
+          input,
+          artifacts,
+          queue,
+          node.id,
+          used,
+          workflowStart,
+          branchBudget,
+        ),
       );
       void Promise.allSettled(branches).then(() => queue.close());
 

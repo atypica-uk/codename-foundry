@@ -2,12 +2,18 @@ import { z } from "zod";
 import type { AgentDescriptor } from "../descriptors/agent";
 import type { ModelRef } from "../descriptors/model";
 import type { Budget } from "../runtime/budget";
-import { composeBudgets, remainingBudget } from "../runtime/budget";
+import {
+  composeBudgets,
+  divideBudget,
+  exceededDimension,
+  isBudgetExhausted,
+  remainingBudget,
+} from "../runtime/budget";
 import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment, RunInput, RunResult, RunUsage } from "../runtime/events";
 import { FoundryError, normalizeError } from "../runtime/errors";
 import type { Foundry } from "../runtime/foundry";
-import { addRunUsage, emptyRunUsage } from "../runtime/usage";
+import { addRunUsage, emptyRunUsage, usageToJson } from "../runtime/usage";
 import type { Json } from "../types";
 import { parseArtifact } from "./artifacts";
 import type { WorkflowContext } from "./workflow";
@@ -201,6 +207,24 @@ function emptyVerifyResult(mode: VerifyMode): VerifyResult {
   return { mode, results: [], confirmed: [], refuted: [] };
 }
 
+function poolBudgetFailure(budget: Budget, used: RunUsage): FoundryError {
+  const dimension = exceededDimension(budget, used);
+  return new FoundryError({
+    code: "BUDGET_EXCEEDED",
+    kind: "environment",
+    retryable: false,
+    message:
+      dimension === undefined
+        ? "Verifier pool budget exceeded"
+        : `Verifier pool exceeded its ${dimension} budget`,
+    details: {
+      dimension: dimension ?? "unknown",
+      limit: dimension === undefined ? 0 : (budget[dimension] ?? 0),
+      usage: usageToJson(used),
+    },
+  });
+}
+
 type RunObservation =
   | { kind: "completed"; verdict: FindingVerdict; usage?: RunUsage }
   | { kind: "failed"; error: FoundryError; usage?: RunUsage }
@@ -306,6 +330,7 @@ async function runPool(
   onUsage: (usage: RunUsage) => void,
 ): Promise<VerifyOutcome> {
   let usage = emptyRunUsage();
+  let active = 0;
 
   if (
     !Number.isInteger(input.concurrency) ||
@@ -380,10 +405,25 @@ async function runPool(
     }
 
     try {
-      const perRunBudget = composeBudgets(
-        input.budget,
-        remainingBudget(input.workflowRemaining, { ...usage, durationMs: poolDurationMs }),
+      const denominator = Math.min(
+        input.concurrency,
+        Math.max(active + 1, input.findings.length - index),
       );
+      active += 1;
+      const remaining = remainingBudget(input.workflowRemaining, {
+        ...usage,
+        durationMs: poolDurationMs,
+      });
+      if (remaining !== undefined && isBudgetExhausted(remaining, emptyRunUsage())) {
+        fail(poolBudgetFailure(remaining, emptyRunUsage()));
+        return;
+      }
+      const share = divideBudget(remaining, denominator);
+      if (share !== undefined && isBudgetExhausted(share, emptyRunUsage())) {
+        fail(poolBudgetFailure(share, emptyRunUsage()));
+        return;
+      }
+      const perRunBudget = composeBudgets(input.budget, share);
       const runInput: RunInput = {
         prompt: verifierPrompt(scenario, input.mode),
         signal,
@@ -457,6 +497,8 @@ async function runPool(
           error,
         ),
       );
+    } finally {
+      active -= 1;
     }
   };
 

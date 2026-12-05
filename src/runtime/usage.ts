@@ -3,6 +3,7 @@ import type { Json } from "../types";
 import type { RawEvent, RunUsage } from "./events";
 
 /** The cumulative cost and token usage for one session. */
+/** A session's cumulative usage, as returned by the host. */
 export interface SessionUsage {
   cost: number;
   tokens: {
@@ -11,6 +12,13 @@ export interface SessionUsage {
     reasoning: number;
     cache: { read: number; write: number };
   };
+}
+
+/** One session entry returned when listing descendants for usage accounting. */
+export interface SessionUsageEntry {
+  id: string;
+  parentID?: string;
+  usage?: SessionUsage;
 }
 
 type TokenUsage = SessionUsage["tokens"];
@@ -151,6 +159,36 @@ export function sessionUsageFromInfo(value: unknown): SessionUsage | undefined {
   const tokens = tokensFromValue(value.tokens);
   if (cost === undefined || tokens === undefined) return undefined;
   return { cost, tokens };
+}
+
+/** Adds two session usage records, preserving every token bucket. */
+export function addSessionUsage(
+  total: SessionUsage | undefined,
+  delta: SessionUsage,
+): SessionUsage {
+  if (total === undefined) {
+    return {
+      cost: delta.cost,
+      tokens: {
+        input: delta.tokens.input,
+        output: delta.tokens.output,
+        reasoning: delta.tokens.reasoning,
+        cache: { read: delta.tokens.cache.read, write: delta.tokens.cache.write },
+      },
+    };
+  }
+  return {
+    cost: total.cost + delta.cost,
+    tokens: {
+      input: total.tokens.input + delta.tokens.input,
+      output: total.tokens.output + delta.tokens.output,
+      reasoning: total.tokens.reasoning + delta.tokens.reasoning,
+      cache: {
+        read: total.tokens.cache.read + delta.tokens.cache.read,
+        write: total.tokens.cache.write + delta.tokens.cache.write,
+      },
+    },
+  };
 }
 
 /** Returns zero usage with `reported: false`. */

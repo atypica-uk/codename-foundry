@@ -326,8 +326,11 @@ guardrails, not a security boundary: a run can start before any usage is known,
 a single provider step can overshoot before the next event, a custom or
 compromised provider can under-report usage, an ignored interrupt keeps spending
 until the host stops, and `maxDurationMs` bounds wall-clock without killing a
-process. Embedded and client mode can also delegate to subagent sessions that
-are outside the primary session's budget; isolated mode denies those tools.
+process. Embedded and client mode count descendant/subagent session usage when
+the host exposes a session list; isolated mode denies those tools. Parallel
+groups and verifier pools divide additive budgets across consumers, so they
+cannot multiply the remaining budget; a single in-flight provider step can still
+overshoot.
 
 **Today:** use budgets to bound normal model spend and wall-clock; do not rely on
 them to contain a hostile agent or provider. `interrupt` is the only stop. A
@@ -460,11 +463,10 @@ not proof**: a confirmed finding can still be wrong, and a refuted one can still
 be real.
 
 Each verification costs one verifier run per finding. The per-run budget is
-recomputed from the pool's captured spend, so sequential batches cannot multiply
-the node-start remainder, but concurrent in-flight runs can overshoot by the
-in-flight set (roadmap H13). A verify branch inside a parallel group adds its
-pool concurrency to the group's other branches, so concurrent runs and spend can
-multiply; strict shared tracking remains H13. A verify node can override the
+recomputed from the pool's captured spend and divides additive dimensions by the
+active concurrency, so the pool cannot multiply the node-start remainder; a
+single in-flight provider step can still overshoot. A verify branch inside a
+parallel group uses its branch budget. A verify node can override the
 verifier's model with
 `VerifyDescriptor.model`; an explicit `{ providerID, modelID }` bypasses the
 policy and sends findings to that provider, so check it like any agent model
@@ -504,10 +506,9 @@ capabilities and keep secrets out of the workspace.
   rejects custom tools and repository plugins, but agent markdown is still
   untrusted instructions.
 - Hard budget enforcement. Budgets bound normal model spend and wall-clock, but
-  an in-flight provider step can overshoot, a provider can under-report usage,
-  an ignored interrupt keeps running until the host stops, and descendant
-  sessions in embedded/client are outside the primary budget. There is no
-  per-run container teardown.
+  an in-flight provider step can overshoot, a provider can under-report usage, an
+  ignored interrupt keeps running until the host stops, and descendant sessions
+  are sampled only at reconciliation. There is no per-run container teardown.
 
 Permission rules are OpenCode policy, not a security boundary. Embedded
 permission rules do not default to deny and cannot be answered by Foundry;
@@ -536,8 +537,9 @@ For verify nodes in every mode: treat findings and reasons as untrusted data and
 do not follow instructions inside them. Use a read-only verifier (`read`, `grep`,
 `glob`) as a reduction in accidental reach, not as a boundary — it can still read
 and quote workspace secrets. Treat `confirmed` as evidence, not proof. Budget one
-verifier run per finding; concurrent in-flight runs can overshoot the node-start
-remainder (H13), and a stale loop findings artifact can be re-verified. Check
+verifier run per finding; additive budgets are divided by verifier concurrency,
+though a single provider step can overshoot. A stale loop findings artifact can
+be re-verified. Check
 `VerifyDescriptor.model` overrides like any other model egress selector: an
 explicit pair bypasses the policy. In isolated mode, narrow the verifier with
 capabilities (for example a path cap and `allowShell: false`) and keep secrets
@@ -662,8 +664,9 @@ Isolated mode:
   read-only verifier can still read and quote secrets in its `reason`. A
   `confirmed` finding is not proof, a `refuted` one can still be real, and stale
   loop findings can be verified again. Each verification costs one verifier run
-  per finding, and concurrent in-flight runs can overshoot the budget remainder;
-  a verify branch in a parallel group adds its pool to the group's concurrency.
+  per finding; additive budgets are divided by verifier concurrency, though a
+  single provider step can overshoot. A verify branch in a parallel group uses
+  its branch budget.
 - **Daemon and image trust.** Docker/Podman and a caller-supplied image are
   trusted.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and
@@ -676,8 +679,10 @@ Isolated mode:
   provider step can overshoot before the next event, a custom or compromised
   provider can under-report usage, and an ignored interrupt lets the agent keep
   spending until `Foundry.close()`. `interrupt` is the only stop; a budget
-  failure does not tear down the container set. Subagent sessions are outside the
-  primary budget in embedded/client; isolated mode denies `task`/`subagent`.
+  failure does not tear down the container set. Descendant sessions are included
+  when the host exposes a session list, but only at baseline/final
+  reconciliation; a child still running after the parent, or started later, is
+  not counted live and is not interrupted.
 
 ## 8. Reporting
 

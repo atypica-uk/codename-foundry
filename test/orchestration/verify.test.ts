@@ -444,6 +444,75 @@ describe("runVerifiers", () => {
     ]);
   });
 
+  it("divides additive budget dimensions across concurrent verifier runs", async () => {
+    const { foundry, calls } = fakeFoundry(() =>
+      completed(verdict("confirmed", "real"), usageWith(10, 0)),
+    );
+
+    const outcome = await runVerifiers({
+      foundry,
+      agent: "verifier",
+      findings: ["a", "b"],
+      mode: "verify",
+      context: context(),
+      scenario: (ctx) => ctx.finding,
+      workflowRemaining: { maxTokens: 100, maxDurationMs: 500 },
+      concurrency: 2,
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(calls.map((call) => call.input.budget)).toEqual([
+      { maxTokens: 50, maxDurationMs: 500 },
+      { maxTokens: 50, maxDurationMs: 500 },
+    ]);
+  });
+
+  it("divides only across runs that can still start concurrently", async () => {
+    const { foundry, calls } = fakeFoundry(() =>
+      completed(verdict("confirmed", "real"), usageWith(10, 0)),
+    );
+
+    const outcome = await runVerifiers({
+      foundry,
+      agent: "verifier",
+      findings: ["a", "b", "c"],
+      mode: "verify",
+      context: context(),
+      scenario: (ctx) => ctx.finding,
+      workflowRemaining: { maxTokens: 30 },
+      concurrency: 2,
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(calls.map((call) => call.input.budget)).toEqual([
+      { maxTokens: 15 },
+      { maxTokens: 15 },
+      { maxTokens: 10 },
+    ]);
+  });
+
+  it("fails closed when the remaining budget cannot fund a run", async () => {
+    const { foundry, calls } = fakeFoundry(() =>
+      completed(verdict("confirmed", "real"), usageWith(10, 0)),
+    );
+
+    const outcome = await runVerifiers({
+      foundry,
+      agent: "verifier",
+      findings: ["a"],
+      mode: "verify",
+      context: context(),
+      scenario: (ctx) => ctx.finding,
+      workflowRemaining: { maxTokens: 0 },
+      concurrency: 1,
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok || outcome.aborted) return;
+    expect(outcome.error.code).toBe("BUDGET_EXCEEDED");
+  });
+
   it("recomputes the duration budget from pool spend", async () => {
     const findings = ["a", "b", "c", "d"];
     const { foundry, calls } = fakeFoundry(() =>

@@ -38,6 +38,22 @@ function fakeClient() {
           tokens: { input: 10, output: 20, reasoning: 1, cache: { read: 2, write: 3 } },
         };
       },
+      list: async (input: { cursor?: string; parentID?: string }) => {
+        seen.push({ method: "list", input });
+        return input.cursor === undefined
+          ? {
+              data: [
+                {
+                  id: "ses_child",
+                  parentID: "ses_x",
+                  cost: 1,
+                  tokens: { input: 1, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+                },
+              ],
+              cursor: { next: "page-2" },
+            }
+          : { data: [], cursor: {} };
+      },
       interrupt: async (input: unknown) => {
         seen.push({ method: "interrupt", input });
         return { ok: true };
@@ -177,6 +193,26 @@ describe("adaptClientToHost", () => {
     expect(seen).toEqual([
       { method: "get", input: { sessionID: "ses_x" } },
       { method: "interrupt", input: { sessionID: "ses_x" } },
+    ]);
+  });
+
+  it("lists child sessions across pages", async () => {
+    const { client, seen } = fakeClient();
+    const host = adaptClientToHost(client as never);
+
+    expect(await host.sessions.list?.({ parentID: "ses_x" })).toEqual([
+      {
+        id: "ses_child",
+        parentID: "ses_x",
+        usage: {
+          cost: 1,
+          tokens: { input: 1, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      },
+    ]);
+    expect(seen.filter((entry) => entry.method === "list")).toEqual([
+      { method: "list", input: { parentID: "ses_x", limit: 100 } },
+      { method: "list", input: { parentID: "ses_x", limit: 100, cursor: "page-2" } },
     ]);
   });
 
