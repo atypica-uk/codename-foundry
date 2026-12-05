@@ -54,3 +54,16 @@ symbols (the API reference is generated from it).
 - Keep PRs small and focused on a single change.
 - PRs are **squash-merged** into `main`.
 - Use the PR template checklist and fill in the summary.
+
+## Release
+
+Releases are published from `main` after the default checks pass:
+
+1. Confirm npm access with `npm whoami` and `npm owner ls @foundry`, or rename
+   the package.
+2. Update `package.json` and `src/index.ts` versions, add a `CHANGELOG.md` entry,
+   run `mise run docs`, and commit the regenerated `docs/api` tree.
+3. Run `npm pack --dry-run` and confirm the tarball contains only `dist`,
+   `README.md`, `LICENSE`, `CHANGELOG.md` and `package.json`.
+4. Publish with `npm publish` (the scoped package is configured for public
+   access). The `prepublishOnly` script re-runs the checks first.

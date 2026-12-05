@@ -13,7 +13,7 @@ model policy and tools into it, and exposes a small streaming API.
 ## Install
 
 ```sh
-pnpm add @foundry/core @opencode/sdk
+npm install @foundry/core @opencode/sdk
 ```
 
 ## A minimal agent

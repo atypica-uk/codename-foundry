@@ -55,12 +55,16 @@ Nothing queued — pick the next item from `Next`.
 - [x] Per-turn capabilities shipped (H7b)
 - [x] Safe defaults shipped (H4)
 - [x] `SECURITY.md` and threat model in place (H5)
-- [ ] Personal environment details removed from examples and guides (#28)
-- [ ] All `Now` and `Next` hardening items closed
+- [x] Personal environment details removed from live examples and guides (#28);
+  historical design records keep their original example paths
+- [x] All `Now` and `Next` *hardening* items closed (`F1` is a feature, not
+  hardening)
 
 ## Open decisions
 
-- Package name and scope (blocks publish only).
+- Package name and scope. `@foundry/core` has no public package (npm 404) and the
+  `@foundry` scope resolves to owner `foundry`; confirm npm ownership and auth
+  before publishing.
 - Deterministic test model for runtime integration tests ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions)).
 - Whether nested loops justify their complexity (S4).
 

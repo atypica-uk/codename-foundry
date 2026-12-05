@@ -29,7 +29,7 @@ const agents = [
 const resolved: ResolvedIsolatedConfig = {
   image: "foundry/isolated:dev",
   command: "docker",
-  workspace: "/home/luke/project",
+  workspace: "/tmp/foundry-project",
   serverPassword: "server-password-secret",
   proxyToken: "proxy-token-secret",
   controlToken: "control-token-secret",
