@@ -25,6 +25,7 @@ fixed.
 | FUP-18 | Repository capture keeps host and image copies of the capture/validation modules (the image module cannot import host code), so they must stay structurally compatible. The host client and control server `captureTimeoutMs` must be configured to the same value; the image server silently uses its 15 s default when unconfigured. The server also does not abort an in-flight capture when the client disconnects; it continues inside the jail until the capture deadline. | H9 Task 2 review | S |
 | FUP-19 | Repository capture is best-effort, not tamper-evident. The agent owns the workspace and can rewrite history, hide changes with `.gitignore`/`.git/info/exclude`, set index flags, or alter Git's output inside the jail; it can also read the control token and call the endpoint itself. Captured `status`/`diff` can contain secrets. Keep this limitation documented and never treat `RepoState` as attestation. | H9 spec §8; H9 Task 5 | — |
 | FUP-20 | A command timeout/abort tears down the shared isolated executor, so any concurrent run on the same Foundry is also aborted. Runs are effectively sequential. | H8a Task 2 review | S |
+| FUP-21 | `effect` 4.2 cannot be adopted while `@opencode/server` 2.4.3 still depends on `effect` 4.1.0: mixed Effect versions make `ServerProcess.start`'s type incompatible with `Effect.gen`. Revisit when the server dependency moves to 4.2. | Dependabot #90 | S |
 
 ## Closed
 
