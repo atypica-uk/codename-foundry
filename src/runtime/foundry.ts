@@ -203,10 +203,6 @@ function combineAbortSignals(
   return AbortSignal.any(active);
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 function commandAbortError(): DOMException {
   return new DOMException("The command was aborted", "AbortError");
 }
@@ -1660,22 +1656,13 @@ export async function createFoundry(
     const args = [...(input.args ?? [])];
 
     const booted = await ensureExecutor();
-    let output: Awaited<ReturnType<Executor["exec"]>>;
-    try {
-      output = await booted.executor.exec({
-        command: input.command,
-        args,
-        cwd: containerCwd,
-        timeoutMs,
-        signal: input.signal,
-      });
-    } catch (error) {
-      if (input.signal?.aborted === true || isAbortError(error)) {
-        await resetExecutor();
-      }
-      throw error;
-    }
-    if (output.timedOut) await resetExecutor();
+    const output = await booted.executor.exec({
+      command: input.command,
+      args,
+      cwd: containerCwd,
+      timeoutMs,
+      signal: input.signal,
+    });
     return { ...output, cwd };
   }
 

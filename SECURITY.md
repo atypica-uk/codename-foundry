@@ -48,8 +48,9 @@ otherwise.
   host response validation), the model proxy, the host↔agent handshake, the
   transport relays, generated configuration, and the image build.
 - Harness-run command execution (`Foundry.runCommand` and workflow command
-  gates), including the embedded host path, the isolated `docker exec` path,
-  output bounds, cwd confinement and timeout/abort teardown.
+  gates), including the embedded host process-group kill, the isolated
+  `docker exec` path and its best-effort in-container process-group cleanup,
+  output bounds, cwd confinement and timeout/abort handling.
 - Verify and refute workflow nodes (`type: "verify"`): findings parsing, verdict
   and aggregate validation, verifier-pool cancellation and usage accounting, and
   per-run budget composition.
@@ -146,10 +147,11 @@ secrets; embedded and client mode reject it. Harness-run command gates execute
 inside the agent container through `docker exec` from the host, never on the
 host and never through the control socket; the agent cannot invoke that path,
 and client mode rejects command workflows. A command inherits the container's
-trust domain and may be repository code; a timeout or abort tears down the
-executor/container set so it cannot outlive the step, which also affects
-concurrent work on the same `Foundry`. Startup inspects the locally built
-image (it never pulls) and
+trust domain and may be repository code; a timeout or abort kills its process
+group inside the container best-effort without tearing down the shared executor.
+A command that escapes its process group is not guaranteed to be stopped; a
+successful command also leaves no process-group state behind. Startup inspects
+the locally built image (it never pulls) and
 fails closed with `RUNTIME_BOOT_FAILED` unless the guard, agents, models and
 control health are ready.
 
