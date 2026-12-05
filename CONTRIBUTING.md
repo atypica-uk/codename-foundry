@@ -17,12 +17,14 @@ Run tasks with `mise run <task>`:
 | Task               | What it does                                              |
 | ------------------ | --------------------------------------------------------- |
 | `install`          | Install dependencies (`pnpm install`).                    |
+| `install-root`     | Install only the root package dependencies.               |
 | `test`             | Unit tests (offline, no secrets).                         |
 | `typecheck`        | `tsc --noEmit`.                                           |
 | `build`            | Bundle with tsup.                                         |
 | `test-examples`    | Build, then typecheck `examples/` against the public API. |
 | `docs`             | Regenerate the TypeDoc API reference (`docs/api`).        |
 | `docs-check`       | Regenerate and fail on any diff in `docs/api`.            |
+| `pack-smoke`       | Pack, then typecheck and import the tarball in a clean project. |
 | `test-integration` | Opt-in integration tests that call a real model.          |
 | `factory`          | Manual smoke test: build, then run the reference factory. |
 | `example`          | Manual smoke test: build, then run `examples/run.ts`.     |
@@ -38,6 +40,7 @@ A change is ready to merge when:
 - [ ] `mise run typecheck` passes.
 - [ ] `mise run build` passes.
 - [ ] `mise run test-examples` passes (if `examples/` changed).
+- [ ] `mise run pack-smoke` passes (if packaging or the public API changed).
 - [ ] `mise run docs-check` passes (if the public API changed).
 - [ ] New or changed public API has JSDoc.
 - [ ] Affected `docs/guide/` pages are updated.
@@ -63,7 +66,9 @@ Releases are published from `main` after the default checks pass:
    the package.
 2. Update `package.json` and `src/index.ts` versions, add a `CHANGELOG.md` entry,
    run `mise run docs`, and commit the regenerated `docs/api` tree.
-3. Run `npm pack --dry-run` and confirm the tarball contains only `dist`,
+3. Run `mise run pack-smoke` to install the packed tarball in a clean temp
+   project, typecheck a consumer and import the package.
+4. Run `npm pack --dry-run` and confirm the tarball contains only `dist`,
    `README.md`, `LICENSE`, `CHANGELOG.md` and `package.json`.
-4. Publish with `npm publish` (the scoped package is configured for public
+5. Publish with `npm publish` (the scoped package is configured for public
    access). The `prepublishOnly` script re-runs the checks first.

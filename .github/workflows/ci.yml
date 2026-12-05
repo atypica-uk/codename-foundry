@@ -28,3 +28,16 @@ jobs:
       - run: mise run test-examples
       - run: mise run docs-check
       - run: npm pack --dry-run
+
+  pack-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
+      - run: mise run install-root
+      - run: mise run pack-smoke

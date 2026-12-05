@@ -56,6 +56,7 @@ mise run test
 mise run typecheck
 mise run build
 mise run test-examples   # if examples/ changed
+mise run pack-smoke      # if packaging or the public API changed
 mise run docs-check      # if the public API or docs changed
 ```
 
