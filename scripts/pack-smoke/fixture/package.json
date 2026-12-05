@@ -1,0 +1,14 @@
+{
+  "name": "foundry-pack-smoke-peer",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@opencode/client": ">=2.4.2 <3",
+    "@opencode/sdk": ">=2.4.2 <3",
+    "yaml": "^2.5.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11"
+  }
+}

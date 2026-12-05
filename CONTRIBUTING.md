@@ -25,12 +25,20 @@ Run tasks with `mise run <task>`:
 | `docs`             | Regenerate the TypeDoc API reference (`docs/api`).        |
 | `docs-check`       | Regenerate and fail on any diff in `docs/api`.            |
 | `pack-smoke`       | Pack, then typecheck and import the tarball in a clean project. |
+| `pack-smoke-fixture` | Sync the pinned pack-smoke fixture with `package.json`.        |
 | `test-integration` | Opt-in integration tests that call a real model.          |
 | `factory`          | Manual smoke test: build, then run the reference factory. |
 | `example`          | Manual smoke test: build, then run `examples/run.ts`.     |
 
 `test-integration` and `factory` are opt-in (they call a real model) and are not
 part of the default checks. See the README for API-key setup.
+
+If `package.json` dependencies or peer ranges change, regenerate the
+`pack-smoke` fixture so its pinned tree and ranges stay in sync:
+
+```sh
+mise run pack-smoke-fixture
+```
 
 ## Definition of done
 

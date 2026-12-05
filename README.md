@@ -22,8 +22,11 @@ Architect/Engineer/Reviewer library as a working example.
 npm install @foundry/core @opencode/sdk
 ```
 
-Requires Node ≥ 24 and a provider supported by OpenCode. Isolated mode also
-requires Docker. The package is ESM-only.
+Requires Node ≥ 24 and a provider supported by OpenCode. The package is ESM-only.
+Client mode also needs `@opencode/client`. Isolated mode needs a Linux host with
+Docker 20.10+ (the tested path); `containerCommand` can point at Podman.
+Docker Desktop and Podman VMs on macOS cannot bridge the container-created Unix
+sockets (see the [runtime guide](docs/guide/runtime.md#isolated-executor)).
 
 ## Define and run an agent
 
