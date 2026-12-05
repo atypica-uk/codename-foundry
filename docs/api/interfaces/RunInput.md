@@ -47,6 +47,18 @@ isolated mode. `"all"` selects every field.
 
 ***
 
+### model?
+
+> `optional` **model**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
+
+Overrides the agent's model for this run, resolved through the model
+policy. Shape-validated at run time; availability is checked when the
+session switches model, and the override is not part of the startup model
+check. In isolated mode the model must already be configured through the
+policy or an agent descriptor.
+
+***
+
 ### prompt
 
 > **prompt**: `string`

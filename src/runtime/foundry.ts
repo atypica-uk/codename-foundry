@@ -1,12 +1,12 @@
 import type { FoundryConfig } from "../config/config";
 import type { AgentDescriptor } from "../descriptors/agent";
 import type { Json } from "../types";
-import { resolveModels, type ConcreteModel } from "../descriptors/model";
+import { modelRefSchema, resolveModels, type ConcreteModel } from "../descriptors/model";
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
 import { loadAgents } from "../loader/loadAgents";
 import { validateCapabilities, type CapabilitySet } from "./capabilities";
-import { FoundryError, normalizeError } from "./errors";
+import { FoundryError, fromZodError, normalizeError } from "./errors";
 import {
   createEventTranslator,
   type FoundryEvent,
@@ -964,7 +964,20 @@ export async function createFoundry(
         return;
       }
     }
-    const models = resolveModels(descriptor.model, plan.policy);
+    let modelRef = descriptor.model;
+    if (input.model !== undefined) {
+      const parsed = modelRefSchema.safeParse(input.model);
+      if (!parsed.success) {
+        yield {
+          type: "run.failed",
+          error: fromZodError(parsed.error, "INVALID_DESCRIPTOR", "Invalid model override"),
+          usage: terminalUsage(),
+        };
+        return;
+      }
+      modelRef = parsed.data;
+    }
+    const models = resolveModels(modelRef, plan.policy);
     if (models.length === 0) {
       yield {
         type: "run.failed",

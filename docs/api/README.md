@@ -49,6 +49,8 @@
 - [AgentDescriptor](type-aliases/AgentDescriptor.md)
 - [AgentsConfig](type-aliases/AgentsConfig.md)
 - [ConcreteModel](type-aliases/ConcreteModel.md)
+- [FindingsInput](type-aliases/FindingsInput.md)
+- [FindingsResolver](type-aliases/FindingsResolver.md)
 - [FindingVerdict](type-aliases/FindingVerdict.md)
 - [FoundryErrorCode](type-aliases/FoundryErrorCode.md)
 - [FoundryErrorKind](type-aliases/FoundryErrorKind.md)

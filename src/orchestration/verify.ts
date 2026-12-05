@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AgentDescriptor } from "../descriptors/agent";
+import type { ModelRef } from "../descriptors/model";
 import type { Budget } from "../runtime/budget";
 import { composeBudgets, remainingBudget } from "../runtime/budget";
 import type { CapabilitySet } from "../runtime/capabilities";
@@ -16,6 +17,9 @@ export type VerifyMode = "verify" | "refute";
 
 /** The accepted shapes of a findings artifact. */
 export type FindingsInput = string[] | { findings: string[] };
+
+/** Synchronously computes findings from the current workflow context; parsed like an artifact. */
+export type FindingsResolver = (ctx: WorkflowContext) => FindingsInput;
 
 /**
  * The fixed per-finding verdict a verifier must return.
@@ -69,6 +73,8 @@ export interface RunVerifiersInput {
   findings: string[];
   mode: VerifyMode;
   context: WorkflowContext;
+  /** Overrides the verifier agent's model for every run in the pool. */
+  model?: ModelRef;
   /**
    * Builds the scenario for one finding before the framework appends the reply
    * suffix. A throw fails the node with `VERIFY_FAILED`.
@@ -276,9 +282,29 @@ async function observeRun(
  * invalid verdict, unexpected abort or completion-sink error aborts the pool,
  * waits for in-flight runs, and returns the first error without an aggregate.
  * A caller abort returns `aborted`. Usage from every captured run, including a
- * failing run's `run.failed` usage, is returned on every outcome.
+ * failing run's `run.failed` usage, is returned on every outcome. The pool never
+ * throws: an unexpected internal failure is returned as `VERIFY_FAILED` with
+ * the usage captured so far.
  */
 export async function runVerifiers(input: RunVerifiersInput): Promise<VerifyOutcome> {
+  let usage = emptyRunUsage();
+  try {
+    return await runPool(input, (next) => {
+      usage = next;
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      error: verifyFailure("Verifier pool failed unexpectedly", undefined, error),
+      usage,
+    };
+  }
+}
+
+async function runPool(
+  input: RunVerifiersInput,
+  onUsage: (usage: RunUsage) => void,
+): Promise<VerifyOutcome> {
   let usage = emptyRunUsage();
 
   if (
@@ -353,71 +379,84 @@ export async function runVerifiers(input: RunVerifiersInput): Promise<VerifyOutc
       return;
     }
 
-    const perRunBudget = composeBudgets(
-      input.budget,
-      remainingBudget(input.workflowRemaining, { ...usage, durationMs: poolDurationMs }),
-    );
-    const runInput: RunInput = {
-      prompt: verifierPrompt(scenario, input.mode),
-      signal,
-      ...(input.directory !== undefined ? { directory: input.directory } : {}),
-      ...(input.files !== undefined ? { files: input.files } : {}),
-      ...(perRunBudget !== undefined ? { budget: perRunBudget } : {}),
-      ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}),
-    };
+    try {
+      const perRunBudget = composeBudgets(
+        input.budget,
+        remainingBudget(input.workflowRemaining, { ...usage, durationMs: poolDurationMs }),
+      );
+      const runInput: RunInput = {
+        prompt: verifierPrompt(scenario, input.mode),
+        signal,
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.directory !== undefined ? { directory: input.directory } : {}),
+        ...(input.files !== undefined ? { files: input.files } : {}),
+        ...(perRunBudget !== undefined ? { budget: perRunBudget } : {}),
+        ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}),
+      };
 
-    const observation = await observeRun(input.foundry, input.agent, runInput);
-    if (observation.usage !== undefined) {
-      usage = addRunUsage(usage, observation.usage);
-      poolDurationMs += observation.usage.durationMs ?? 0;
-    }
-
-    if (observation.kind === "completed") {
-      completed[index] = observation.verdict;
-      if (input.onFindingCompleted !== undefined) {
-        try {
-          input.onFindingCompleted({
-            index,
-            verdict: observation.verdict.verdict,
-            ...(observation.usage?.model !== undefined
-              ? { model: observation.usage.model }
-              : {}),
-            ...(observation.usage !== undefined ? { usage: observation.usage } : {}),
-          });
-        } catch (error) {
-          fail(
-            verifyFailure(
-              `Verifier completion sink failed for finding ${index}`,
-              index,
-              error,
-            ),
-          );
-        }
+      const observation = await observeRun(input.foundry, input.agent, runInput);
+      if (observation.usage !== undefined) {
+        usage = addRunUsage(usage, observation.usage);
+        onUsage(usage);
+        poolDurationMs += observation.usage.durationMs ?? 0;
       }
-      if (input.signal?.aborted) callerAborted = true;
-      return;
-    }
 
-    if (input.signal?.aborted) {
-      callerAborted = true;
-      return;
-    }
+      if (observation.kind === "completed") {
+        completed[index] = observation.verdict;
+        if (input.onFindingCompleted !== undefined) {
+          try {
+            input.onFindingCompleted({
+              index,
+              verdict: observation.verdict.verdict,
+              ...(observation.usage?.model !== undefined
+                ? { model: observation.usage.model }
+                : {}),
+              ...(observation.usage !== undefined ? { usage: observation.usage } : {}),
+            });
+          } catch (error) {
+            fail(
+              verifyFailure(
+                `Verifier completion sink failed for finding ${index}`,
+                index,
+                error,
+              ),
+            );
+          }
+        }
+        if (input.signal?.aborted) callerAborted = true;
+        return;
+      }
 
-    if (failure !== undefined) return;
+      if (input.signal?.aborted) {
+        callerAborted = true;
+        return;
+      }
 
-    switch (observation.kind) {
-      case "aborted":
-        fail(verifyFailure(`Verifier run for finding ${index} was aborted`, index));
-        return;
-      case "invalid":
-        fail(verifyFailure(`Verifier returned an invalid verdict for finding ${index}`, index));
-        return;
-      case "unexpected":
-        fail(mergeIndexDetails(observation.error, index));
-        return;
-      case "failed":
-        fail(mergeIndexDetails(observation.error, index));
-        return;
+      if (failure !== undefined) return;
+
+      switch (observation.kind) {
+        case "aborted":
+          fail(verifyFailure(`Verifier run for finding ${index} was aborted`, index));
+          return;
+        case "invalid":
+          fail(verifyFailure(`Verifier returned an invalid verdict for finding ${index}`, index));
+          return;
+        case "unexpected":
+          fail(mergeIndexDetails(observation.error, index));
+          return;
+        case "failed":
+          fail(mergeIndexDetails(observation.error, index));
+          return;
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      fail(
+        verifyFailure(
+          `Verifier run failed for finding ${index}: ${detail}`,
+          index,
+          error,
+        ),
+      );
     }
   };
 
@@ -436,7 +475,16 @@ export async function runVerifiers(input: RunVerifiersInput): Promise<VerifyOutc
     { length: Math.min(input.concurrency, input.findings.length) },
     () => worker(),
   );
-  await Promise.all(workers);
+  const settled = await Promise.allSettled(workers);
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected?.status === "rejected" && failure === undefined) {
+    failure = verifyFailure(
+      "Verifier pool worker failed unexpectedly",
+      undefined,
+      rejected.reason,
+    );
+    controller.abort();
+  }
 
   if (callerAborted || input.signal?.aborted) {
     return { ok: false, aborted: true, usage };

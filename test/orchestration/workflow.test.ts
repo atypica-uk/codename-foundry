@@ -30,7 +30,7 @@ const command = (id: string, produces: string, extra: Record<string, unknown> = 
 
 const verify = (
   id: string,
-  findings: string,
+  findings: VerifyDescriptor["findings"],
   produces: string,
   extra: Partial<Omit<VerifyDescriptor, "type" | "id" | "findings" | "produces">> = {},
 ) => ({
@@ -671,15 +671,27 @@ describe("defineWorkflow verify nodes", () => {
     expect(defineWorkflow(loop)).toBe(loop);
   });
 
-  it("accepts prompt, mode, concurrency, capabilities, budget and when", () => {
+  it("accepts prompt, mode, concurrency, capabilities, budget, model and when", () => {
     const node = verify("check", "review", "verified", {
       prompt: ({ finding }) => finding,
       mode: "refute",
       concurrency: 16,
       capabilities: { tools: ["read"], allowShell: false },
       budget: { maxTokens: 20 },
+      model: { tier: "powerful" },
       when: () => true,
     });
+    const wf = { id: "w", steps: [step("review", "r", "review"), node] };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("accepts a findings resolver without a static artifact name", () => {
+    const node = verify(
+      "check",
+      ({ artifacts }) => ({ findings: artifacts.review as string[] }),
+      "verified",
+      { model: { providerID: "openai", modelID: "gpt-5" } },
+    );
     const wf = { id: "w", steps: [step("review", "r", "review"), node] };
     expect(defineWorkflow(wf)).toBe(wf);
   });
@@ -689,6 +701,7 @@ describe("defineWorkflow verify nodes", () => {
       { id: "" },
       { agent: "" },
       { findings: "" },
+      { findings: 42 },
       { prompt: "nope" },
       { mode: "guess" },
       { concurrency: 0 },
@@ -698,6 +711,8 @@ describe("defineWorkflow verify nodes", () => {
       { capabilities: "read" },
       { budget: {} },
       { budget: { maxTokens: 0 } },
+      { model: { tier: "guess" } },
+      { model: { providerID: "", modelID: "m" } },
       { when: true },
     ]) {
       expectInvalid(() =>

@@ -307,15 +307,18 @@ interface VerifyDescriptor {
   type: "verify";
   id: string;
   agent: string;
-  findings: string;              // the findings artifact name
+  findings: string | FindingsResolver; // artifact name, or computes findings
   produces: ArtifactSpec;        // the aggregate; schema is validation-only
   prompt?: (ctx: VerifyPromptContext) => string;
   mode?: "verify" | "refute";    // default "verify"
+  model?: ModelRef;              // overrides the verifier agent's model
   concurrency?: number;          // default 4; integer 1..16
   capabilities?: CapabilitySet;  // intersected with the workflow baseline
   budget?: Budget;               // per verifier run, narrow-only
   when?: (ctx: WorkflowContext) => boolean;
 }
+
+type FindingsResolver = (ctx: WorkflowContext) => string[] | { findings: string[] };
 
 interface VerifyPromptContext extends WorkflowContext {
   finding: string;
@@ -383,15 +386,29 @@ const workflow = defineWorkflow({
   `reason`. Extra keys are tolerated and stripped. A missing/unknown verdict or a
   blank reason fails the node with `VERIFY_FAILED`; it is never treated as
   confirmed.
-- **Findings shapes.** `findings` is a static artifact **name**. The artifact
-  must be a `string[]` or an object with a `findings: string[]` property. The
-  name is required and must be visible at that point; the array may be empty.
-  Every finding must be a non-blank string. A structured review artifact is
-  required: a step that produces a raw JSON **string** (even one containing a
-  `findings` array) is rejected, because the runner sees a string, not a parsed
-  array. Give the review step a `produces.schema` such as `reviewSchema` above.
-  A malformed or missing artifact fails `ARTIFACT_VALIDATION_FAILED` before any
-  verifier runs.
+- **Findings source.** `findings` is either a static artifact **name** or a
+  synchronous resolver function that receives the `WorkflowContext` and computes
+  the list. The source must produce a `string[]` or an object with a
+  `findings: string[]` property; every finding must be a non-blank string. A
+  static name is required to be visible at that point, and the array may be
+  empty. With a static name, a structured review artifact is required: a step
+  that produces a raw JSON **string** (even one containing a `findings` array) is
+  rejected, because the runner sees a string, not a parsed array. Give the review
+  step a `produces.schema` such as `reviewSchema` above, or use a resolver that
+  parses the string itself. A malformed or missing artifact, or a resolver that
+  throws, fails `ARTIFACT_VALIDATION_FAILED` before any verifier runs. Use a
+  resolver when the findings live inside another shape, for example
+  `findings: ({ artifacts }) => (artifacts.review as { issues: string[] }).issues`.
+  The framework cannot check a resolver against `produces.name`; do not produce
+  an artifact that the resolver reads.
+- **Model override.** `model` resolves through the same `ModelPolicy` as
+  `RunInput.model` and replaces the verifier agent's model for every run in the
+  node. It is shape-validated at run time and is not part of the startup model
+  check; availability is checked when the session switches model. Tier refs keep
+  their fallback list; an explicit `{ providerID, modelID }` bypasses the policy
+  like an agent override. In isolated mode the model must already be configured
+  through the policy or an agent descriptor, because the container manifest is
+  built at startup.
 - **Preflight and empty findings.** The order is `when` → caller abort →
   findings parse/empty → capabilities → unknown agent → budget →
   `verify.started`. An empty findings array is a **no-op**: it emits
@@ -402,7 +419,7 @@ const workflow = defineWorkflow({
 - **Aggregate and schema.** The node stores `produces.name` as a `VerifyResult`.
   `produces.schema`, when present, validates the full aggregate and the parsed
   value is discarded; a mismatch is `ARTIFACT_VALIDATION_FAILED`.
-  `produces.name` must differ from the `findings` name.
+  When `findings` is a name, `produces.name` must differ from it.
 - **Fail closed.** The first verifier failure, invalid verdict or unexpected
   abort fails the node and stores **no aggregate**; usage from every captured
   verifier run (completed, failed or aborted in-flight) is still added to the

@@ -70,6 +70,10 @@ function fakeHost(override: FakeHostOptions = {}) {
   const created: string[] = [];
   const removed: string[] = [];
   const modelInputs: Array<{ location: { directory: string }; signal?: AbortSignal }> = [];
+  const switchModelInputs: Array<{
+    sessionID: string;
+    model: { providerID: string; id: string };
+  }> = [];
   let currentSession = sessionID;
   let streamEnded: Promise<void> = Promise.resolve();
 
@@ -99,8 +103,12 @@ function fakeHost(override: FakeHostOptions = {}) {
         const behavior = behaviorOf(currentSession);
         if (behavior.switchAgentError !== undefined) throw behavior.switchAgentError;
       },
-      switchModel: async (input: { sessionID: string }) => {
+      switchModel: async (input: {
+        sessionID: string;
+        model: { providerID: string; id: string };
+      }) => {
         calls.push("switchModel");
+        switchModelInputs.push(input);
         currentSession = input.sessionID;
         const behavior = behaviorOf(currentSession);
         if (behavior.switchModelError !== undefined) throw behavior.switchModelError;
@@ -173,7 +181,7 @@ function fakeHost(override: FakeHostOptions = {}) {
     async close() {},
   };
 
-  return { host, calls, created, removed, modelInputs };
+  return { host, calls, created, removed, modelInputs, switchModelInputs };
 }
 
 async function makeFoundry(host: unknown, config: Partial<FoundryConfig> = {}) {
@@ -276,6 +284,49 @@ describe("createFoundry (embedded via injected host)", () => {
     expect(result.status).toBe("completed");
     expect(result.output).toBe("hi there");
     expect(result.sessionID).toBe("ses_1");
+  });
+
+  it("uses a per-run model override", async () => {
+    const { host, switchModelInputs } = fakeHost();
+    const foundry = await makeFoundry(host);
+
+    await foundry.run("architect", {
+      prompt: "design",
+      model: { providerID: "openrouter", modelID: "big" },
+    });
+
+    expect(switchModelInputs.at(-1)?.model).toEqual({
+      providerID: "openrouter",
+      id: "big",
+    });
+  });
+
+  it("resolves a tier model override through the policy", async () => {
+    const { host, switchModelInputs } = fakeHost();
+    const foundry = await makeFoundry(host);
+
+    await foundry.run("architect", { prompt: "design", model: { tier: "powerful" } });
+
+    expect(switchModelInputs.at(-1)?.model).toEqual({
+      providerID: "openrouter",
+      id: "big",
+    });
+  });
+
+  it("fails INVALID_DESCRIPTOR for an invalid per-run model override", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "design", model: { tier: "nope" } as never }),
+    );
+
+    expect(events.map((event) => event.type)).toEqual(["run.failed"]);
+    const terminal = events[0];
+    if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+    expect(terminal.error.code).toBe("INVALID_DESCRIPTOR");
+    expect(terminal.error.message).toContain("Invalid model override");
+    expect(calls).not.toContain("create");
   });
 
   it("throws UNKNOWN_AGENT for an unknown id", async () => {
