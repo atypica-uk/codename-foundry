@@ -668,6 +668,388 @@ describe("streamWorkflow parallel", () => {
     expect(started).toEqual(["panel"]);
   });
 
+  it("runs a verify branch alongside a step branch", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            { id: "other", agent: "worker", produces: { name: "other" }, prompt: () => "work" },
+            {
+              id: "check",
+              type: "verify",
+              agent: "verifier",
+              findings: "review",
+              produces: { name: "verified" },
+              prompt: (ctx) => ctx.finding,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      { reviewer: completed('["real","noise"]'), worker: completed("OTHER") },
+      {
+        stream: {
+          verifier: (_agent, input) => [
+            verdictEvent(
+              input.prompt.startsWith("real") ? "confirmed" : "refuted",
+              "reason",
+              usageWith(10, 5),
+            ),
+          ],
+        },
+      },
+    );
+
+    const types: string[] = [];
+    const verifyTags: unknown[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      types.push(event.type);
+      if (event.type === "verify.started" || event.type === "verify.completed") {
+        verifyTags.push(event.parallelID);
+      }
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    expect(result?.status).toBe("completed");
+    expect(result?.artifacts.other).toBe("OTHER");
+    expect(result?.artifacts.verified).toMatchObject({
+      confirmed: ["real"],
+      refuted: ["noise"],
+    });
+    expect(verifyTags).toEqual(["panel", "panel"]);
+    expect(types).toContain("parallel.completed");
+    expect(result?.usage).toMatchObject({ totalTokens: 30, turns: 2, reported: true });
+  });
+
+  it("fails the workflow when a parallel verify branch fails", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            {
+              id: "check",
+              type: "verify",
+              agent: "verifier",
+              findings: "review",
+              produces: { name: "verified" },
+              prompt: (ctx) => ctx.finding,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      {},
+      {
+        stream: {
+          reviewer: () => completed('["a"]'),
+          verifier: () => completedWithUsage("not a verdict", usageWith(2, 3)),
+        },
+      },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "verify.failed");
+    if (failure?.type !== "verify.failed") throw new Error("expected verify.failed");
+    expect(failure.parallelID).toBe("panel");
+    expect(failure.error.code).toBe("VERIFY_FAILED");
+    expect(failure.error.details).toMatchObject({
+      usage: expect.objectContaining({ totalTokens: 5, reported: true }),
+    });
+    const workflowFailure = events.at(-1);
+    if (workflowFailure?.type !== "workflow.failed") throw new Error("expected workflow.failed");
+    expect(workflowFailure.error.details).toMatchObject({
+      usage: expect.objectContaining({ totalTokens: 5, reported: true }),
+    });
+  });
+
+  it("waits for sibling branches after a parallel verify failure", async () => {
+    const gate = deferred();
+    let siblingFinished = false;
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            {
+              id: "check",
+              type: "verify",
+              agent: "verifier",
+              findings: "review",
+              produces: { name: "verified" },
+              prompt: (ctx) => ctx.finding,
+            },
+            { id: "slow", agent: "slow", produces: { name: "slow" }, prompt: () => "slow" },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      { reviewer: [], verifier: [], slow: [] },
+      {
+        stream: (agent) => {
+          if (agent === "reviewer") return completed('["a"]');
+          if (agent === "verifier") return completed("not a verdict");
+          return (async function* () {
+            await gate.promise;
+            siblingFinished = true;
+            for (const event of completed("SLOW")) yield event;
+          })();
+        },
+      },
+    );
+
+    const events: WorkflowEvent[] = [];
+    let released = false;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "verify.failed" && !released) {
+        released = true;
+        gate.resolve();
+      }
+    }
+
+    expect(siblingFinished).toBe(true);
+    expect(events.some((event) => event.type === "step.completed" && event.stepID === "slow")).toBe(
+      true,
+    );
+    const completedEvent = events.find((event) => event.type === "parallel.completed");
+    if (completedEvent?.type !== "parallel.completed") {
+      throw new Error("expected parallel.completed");
+    }
+    expect(completedEvent.failed).toBe(1);
+  });
+
+  it("skips a conditional verify branch without producing an artifact", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            {
+              id: "check",
+              type: "verify",
+              agent: "verifier",
+              findings: "review",
+              produces: { name: "verified" },
+              prompt: (ctx) => ctx.finding,
+              when: () => false,
+            },
+            { id: "other", agent: "worker", produces: { name: "other" }, prompt: () => "work" },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({ reviewer: completed('["a"]'), worker: completed("OTHER") });
+
+    const events: WorkflowEvent[] = [];
+    let result;
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+      if (event.type === "workflow.completed") result = event.result;
+    }
+
+    const skipped = events.find((event) => event.type === "verify.skipped");
+    if (skipped?.type !== "verify.skipped") throw new Error("expected verify.skipped");
+    expect(skipped.parallelID).toBe("panel");
+    expect(result?.artifacts.other).toBe("OTHER");
+    expect(result?.artifacts.verified).toBeUndefined();
+  });
+
+  it("emits verify.failed when a parallel verify branch throws", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            {
+              id: "check",
+              type: "verify",
+              agent: "verifier",
+              findings: "review",
+              produces: { name: "verified" },
+              when: () => {
+                throw new Error("bad when");
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry({ reviewer: completed('["a"]') });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "verify.failed");
+    if (failure?.type !== "verify.failed") throw new Error("expected verify.failed");
+    expect(failure.parallelID).toBe("panel");
+    expect(failure.error.code).toBe("RUN_FAILED");
+    expect(failure.error.stepID).toBe("check");
+    expect(events.at(-1)?.type).toBe("workflow.failed");
+  });
+
+  it("does not expose a sibling branch artifact to a findings resolver", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            { id: "sibling", agent: "worker", produces: { name: "sibling" }, prompt: () => "work" },
+            {
+              id: "check",
+              type: "verify",
+              agent: "verifier",
+              findings: ({ artifacts }) =>
+                artifacts.sibling === undefined
+                  ? []
+                  : ["sibling artifact was visible"],
+              produces: { name: "verified" },
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry, calls } = fakeFoundry(
+      { worker: completed("SIBLING") },
+      { stream: { verifier: () => [verdictEvent("confirmed", "leak")] } },
+    );
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.artifacts.sibling).toBe("SIBLING");
+    expect(calls.filter((call) => call.agent === "verifier")).toHaveLength(0);
+    expect(result.artifacts.verified).toMatchObject({ confirmed: [], refuted: [] });
+  });
+
+  it("completes aborted when a caller aborts a parallel verify branch", async () => {
+    const controller = new AbortController();
+    const verifierStarted = deferred();
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            {
+              id: "check",
+              type: "verify",
+              agent: "verifier",
+              findings: "review",
+              produces: { name: "verified" },
+              prompt: (ctx) => ctx.finding,
+            },
+            { id: "other", agent: "worker", produces: { name: "other" }, prompt: () => "work" },
+          ],
+        },
+      ],
+    });
+    const { foundry } = fakeFoundry(
+      { reviewer: [], verifier: [], worker: [] },
+      {
+        stream: (agent, input) => {
+          if (agent === "reviewer") return completed('["a"]');
+          if (agent === "worker") return completed("OTHER");
+          return (async function* () {
+            verifierStarted.resolve();
+            await new Promise<void>((resolve) => {
+              if (input.signal?.aborted) return resolve();
+              input.signal?.addEventListener("abort", () => resolve(), { once: true });
+            });
+            yield {
+              type: "run.completed",
+              result: {
+                runID: "r",
+                sessionID: "ses",
+                output: "",
+                status: "aborted",
+                usage: usageWith(4, 0),
+              },
+            } as FoundryEvent;
+          })();
+        },
+      },
+    );
+
+    const events: WorkflowEvent[] = [];
+    const consuming = (async () => {
+      for await (const event of streamWorkflow(foundry, workflow, {
+        prompt: "go",
+        signal: controller.signal,
+      })) {
+        events.push(event);
+      }
+    })();
+    await verifierStarted.promise;
+    controller.abort();
+    await consuming;
+
+    const terminal = events.at(-1);
+    if (terminal?.type !== "workflow.completed") throw new Error("expected workflow.completed");
+    expect(terminal.result.status).toBe("aborted");
+    expect(terminal.result.usage).toMatchObject({ totalTokens: 4, reported: true });
+    expect(events.some((event) => event.type === "verify.failed")).toBe(false);
+  });
+
   it("runs every branch (wait-all) and fails the workflow if any fails", async () => {
     const failure = { type: "run.failed", error: new FoundryError({ code: "RUN_FAILED", message: "boom" }) } as const;
     const workflow = defineWorkflow({
@@ -3838,40 +4220,5 @@ describe("streamWorkflow verify", () => {
     expect(result?.output).toEqual(aggregate);
     expect(result?.artifacts.verified).toEqual(aggregate);
     expect(result?.usage).toMatchObject({ totalTokens: 2, turns: 2, reported: true });
-  });
-
-  it("rejects a raw verify object in a parallel group at validation time", async () => {
-    const raw = {
-      id: "w",
-      steps: [
-        {
-          id: "review",
-          agent: "reviewer",
-          produces: { name: "review" },
-          prompt: () => "review",
-        },
-        {
-          id: "panel",
-          type: "parallel",
-          steps: [
-            {
-              type: "verify",
-              id: "check",
-              agent: "verifier",
-              findings: "review",
-              produces: { name: "verified" },
-            },
-          ],
-        },
-      ],
-    } as never;
-    const { foundry } = fakeFoundry({});
-
-    await expect(
-      (async () => {
-        for await (const _event of streamWorkflow(foundry, raw, { prompt: "go" })) {
-        }
-      })(),
-    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
   });
 });

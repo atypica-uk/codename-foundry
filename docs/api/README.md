@@ -61,6 +61,7 @@
 - [ModelPolicy](type-aliases/ModelPolicy.md)
 - [ModelRef](type-aliases/ModelRef.md)
 - [ModelTier](type-aliases/ModelTier.md)
+- [ParallelStep](type-aliases/ParallelStep.md)
 - [PermissionRule](type-aliases/PermissionRule.md)
 - [RepoCapture](type-aliases/RepoCapture.md)
 - [RunStatus](type-aliases/RunStatus.md)

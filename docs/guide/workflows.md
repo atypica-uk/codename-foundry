@@ -440,9 +440,11 @@ const workflow = defineWorkflow({
   multiply the node-start remainder by the finding count; concurrent in-flight
   runs can still overshoot by the in-flight set (roadmap H13). Verification
   costs one verifier run per finding.
-- **Loops, not parallel.** A verify node is allowed at the top level and inside
-  a `loop`; it is rejected inside a `parallel` group with `INVALID_DESCRIPTOR`
-  (even a raw descriptor), because findings fan-out is already internal.
+- **Loops and parallel groups.** A verify node is allowed at the top level,
+  inside a `loop`, and as a `parallel` branch. In a parallel group it reads only
+  findings available before the group, since sibling outputs do not exist yet,
+  and its internal pool adds to the branch concurrency. A verify failure fails
+  the group and then the workflow after the other branches settle.
 - **Stale loop findings.** In a loop, the aggregate reflects the findings
   artifact it read. If the review step is skipped on the final iteration, the
   previous iteration's findings remain and can be verified again. Keep the

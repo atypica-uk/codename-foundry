@@ -8,6 +8,7 @@ import {
   type CommandDescriptor,
   type LoopDescriptor,
   type ParallelDescriptor,
+  type ParallelStep,
   type StepDescriptor,
   type VerifyDescriptor,
   type WorkflowContext,
@@ -808,7 +809,7 @@ async function* executeVerify(
 async function runBranch(
   foundry: Foundry,
   workflow: WorkflowDescriptor,
-  step: StepDescriptor,
+  step: ParallelStep,
   input: WorkflowInput,
   artifacts: Record<string, unknown>,
   queue: EventQueue<WorkflowEvent>,
@@ -816,11 +817,17 @@ async function runBranch(
   used: RunUsage,
   workflowStart: number,
 ): Promise<StepResult> {
-  const generator = executeStep(foundry, workflow, step, input, artifacts, {
-    parallelID,
-    used,
-    workflowStart,
-  });
+  const generator = isVerify(step)
+    ? executeVerify(foundry, workflow, step, input, artifacts, {
+        parallelID,
+        used,
+        workflowStart,
+      })
+    : executeStep(foundry, workflow, step, input, artifacts, {
+        parallelID,
+        used,
+        workflowStart,
+      });
   try {
     let next = await generator.next();
     while (!next.done) {
@@ -829,14 +836,33 @@ async function runBranch(
     }
     return next.value;
   } catch (error) {
-    const failure = normalizeError(error, "RUN_FAILED");
-    queue.push({
-      type: "step.failed",
-      workflowID: workflow.id,
+    const normalized = normalizeError(error, "RUN_FAILED");
+    const failure = new WorkflowError({
+      code: normalized.code,
+      message: normalized.message,
+      details: normalized.details,
+      kind: normalized.kind,
+      retryable: normalized.retryable,
+      cause: error,
       stepID: step.id,
-      error: failure,
-      parallelID,
     });
+    if (isVerify(step)) {
+      queue.push({
+        type: "verify.failed",
+        workflowID: workflow.id,
+        verifyID: step.id,
+        error: failure,
+        parallelID,
+      });
+    } else {
+      queue.push({
+        type: "step.failed",
+        workflowID: workflow.id,
+        stepID: step.id,
+        error: failure,
+        parallelID,
+      });
+    }
     return { outcome: "failed", error: failure };
   }
 }

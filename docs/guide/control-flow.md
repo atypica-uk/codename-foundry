@@ -198,31 +198,37 @@ them.
   **completion order**, then a terminal `verify.completed` or `verify.failed`.
   The aggregate's `results`/`confirmed`/`refuted` are in **finding input
   order**, so do not infer aggregate order from event order. Finding events
-  carry the loop id and iteration.
+  carry the loop id and iteration, or the `parallelID` inside a parallel group.
 - **Abort.** A caller abort stops new verifier runs, passes the signal to
   in-flight runs, adds their usage, and completes the workflow as aborted. It
   emits no `verify.failed`; a verifier failure caused by the caller's abort is
   not reported as a second failure. A genuine verifier failure, invalid verdict
   or unexpected abort fails the node (`verify.failed`) and then the workflow,
   after in-flight runs settle.
+- **Parallel groups.** A verify node may be a parallel branch. It reads findings
+  that are available before the group and writes its aggregate to the shared
+  artifact map for use after the group; it cannot read a sibling branch's output
+  because branches run concurrently. Its internal verifier pool runs inside the
+  branch, so the branch adds that concurrency on top of the other branches. The
+  branch is tagged with `parallelID`, and a verifier failure fails the group and
+  then the workflow after the other branches settle.
 - **Stale findings.** The aggregate reflects the `findings` artifact available
   when the verify node runs. If the review step is skipped on a later iteration,
   the previous findings remain and can be verified again. Put a matching `when`
   on the verify node (or accept that stale findings can be re-checked) before
   gating a repair on the aggregate.
-- **No parallel.** Verify nodes are rejected inside a parallel group with
-  `INVALID_DESCRIPTOR`, even as raw descriptors: findings fan-out is internal to
-  the node and its bounded pool.
 
 ## Parallel groups
 
 A parallel node runs its branches concurrently and waits for all of them:
 
 ```ts
+type ParallelStep = StepDescriptor | VerifyDescriptor;
+
 interface ParallelDescriptor {
   type: "parallel";
   id: string;
-  steps: StepDescriptor[];
+  steps: ParallelStep[]; // agent steps or verify nodes
 }
 ```
 
@@ -234,18 +240,18 @@ interface ParallelDescriptor {
   writes to one name would be ambiguous.
 - Branches may consume artifacts produced **before** the group, but not each
   other's outputs (they run simultaneously; there is no ordering between them).
-- Command and verify nodes are **not** allowed in a parallel group: a command may
-  mutate the workspace, and a verify node already fans out internally; both stay
-  sequential. See
+- Command nodes are **not** allowed in a parallel group: a command may mutate the
+  workspace, so command gates stay sequential. Verify nodes **are** allowed and
+  fan out internally within their branch. See
   [Harness-run command gates](workflows.md#harness-run-command-gates) and
   [Verify and refute steps](workflows.md#verify-and-refute-steps).
 
-The runner emits `parallel.started`, then the branches' step events tagged with
+The runner emits `parallel.started`, then each branch's events tagged with
 `parallelID` (interleaved in completion order), then
 `parallel.completed { branches, failed }`. The runner waits for **all** branches
-to settle before continuing; if any branch failed, the workflow then fails — each
-failing branch has already emitted `step.failed`, and successful branches have
-emitted `step.completed`.
+to settle before continuing; if any branch failed, the workflow then fails — a
+failing step branch has already emitted `step.failed`, a verify branch emits
+`verify.failed`, and successful branches have emitted their terminal event.
 
 ## Budgets across control flow
 
@@ -267,7 +273,8 @@ Budgets follow the node structure; the full shape is in
 - A verify node composes its `budget` per verifier run with the workflow
   remainder recomputed from the pool's captured spend. Sequential batches cannot
   multiply the node-start remainder; concurrent in-flight runs can overshoot by
-  the in-flight set (roadmap H13). Its wall-clock contributes to the workflow
+  the in-flight set (roadmap H13). Inside a parallel group the node starts from
+  the group-start remainder. Its wall-clock contributes to the workflow
   duration.
 - `WorkflowResult.usage` aggregates every completed, failed and aborted step
   once; an abort includes the aborting step. Turn, token, cost, attempts and

@@ -770,7 +770,25 @@ describe("defineWorkflow verify nodes", () => {
     }
   });
 
-  it("rejects a raw verify object inside a parallel group", () => {
+  it("accepts a verify node inside a parallel group", () => {
+    const wf = {
+      id: "w",
+      steps: [
+        step("review", "r", "review"),
+        {
+          id: "panel",
+          type: "parallel" as const,
+          steps: [
+            verify("check", "review", "verified"),
+            step("other", "x", "other", ["review"]),
+          ],
+        },
+      ],
+    };
+    expect(defineWorkflow(wf)).toBe(wf);
+  });
+
+  it("rejects a parallel verify branch that reads a sibling branch artifact", () => {
     expectInvalid(() =>
       defineWorkflow({
         id: "w",
@@ -779,10 +797,65 @@ describe("defineWorkflow verify nodes", () => {
           {
             id: "panel",
             type: "parallel" as const,
-            steps: [verify("check", "review", "verified") as never],
+            steps: [
+              step("a", "x", "one", ["review"]),
+              verify("check", "one", "verified"),
+            ],
           },
         ],
-      } as never),
+      }),
+    );
+  });
+
+  it("rejects a parallel step branch that consumes a verify sibling artifact", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          step("review", "r", "review"),
+          {
+            id: "panel",
+            type: "parallel" as const,
+            steps: [
+              verify("check", "review", "verified"),
+              step("after", "x", "out", ["verified"]),
+            ],
+          },
+        ],
+      }),
+    );
+  });
+
+  it("rejects artifact collisions involving a parallel verify branch", () => {
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          step("review", "r", "review"),
+          {
+            id: "panel",
+            type: "parallel" as const,
+            steps: [
+              verify("check", "review", "dup"),
+              step("a", "x", "dup", ["review"]),
+            ],
+          },
+        ],
+      }),
+    );
+    expectInvalid(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          step("review", "r", "review"),
+          step("seed", "x", "seed"),
+          {
+            id: "panel",
+            type: "parallel" as const,
+            steps: [verify("check", "review", "seed")],
+          },
+        ],
+      }),
     );
   });
 
