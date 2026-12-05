@@ -28,7 +28,7 @@ Status paths plus non-ignored untracked files, relative to the run directory.
 
 ### diff?
 
-> `optional` **diff**: `string`
+> `optional` **diff?**: `string`
 
 Changes versus HEAD (or the empty tree when unborn), possibly truncated.
 
@@ -44,7 +44,7 @@ Whether status entries or non-ignored untracked files exist.
 
 ### head?
 
-> `optional` **head**: `string`
+> `optional` **head?**: `string`
 
 The commit ID of HEAD; omitted in an unborn repository.
 
@@ -60,7 +60,7 @@ Rendered porcelain v1 status lines, empty when clean.
 
 ### tree?
 
-> `optional` **tree**: `string`
+> `optional` **tree?**: `string`
 
 The tree ID of HEAD; omitted in an unborn repository.
 
@@ -68,6 +68,6 @@ The tree ID of HEAD; omitted in an unborn repository.
 
 ### truncated?
 
-> `optional` **truncated**: `boolean`
+> `optional` **truncated?**: `boolean`
 
 Whether the diff exceeded the capture cap.

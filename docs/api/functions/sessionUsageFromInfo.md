@@ -6,7 +6,7 @@
 
 # Function: sessionUsageFromInfo()
 
-> **sessionUsageFromInfo**(`value`): `undefined` \| [`SessionUsage`](../interfaces/SessionUsage.md)
+> **sessionUsageFromInfo**(`value`): [`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`
 
 Validates an OpenCode `SessionInfo` value and returns its cumulative cost and
 tokens, or `undefined` when the cost or token shape is missing or non-finite.
@@ -19,4 +19,4 @@ tokens, or `undefined` when the cost or token shape is missing or non-finite.
 
 ## Returns
 
-`undefined` \| [`SessionUsage`](../interfaces/SessionUsage.md)
+[`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`

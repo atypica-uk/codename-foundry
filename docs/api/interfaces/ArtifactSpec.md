@@ -18,4 +18,4 @@ An artifact a step produces: a name and an optional Zod schema for structured ou
 
 ### schema?
 
-> `optional` **schema**: `ZodType`\<`unknown`, `unknown`, `$ZodTypeInternals`\<`unknown`, `unknown`\>\>
+> `optional` **schema?**: `ZodType`\<`unknown`, `unknown`, `$ZodTypeInternals`\<`unknown`, `unknown`\>\>

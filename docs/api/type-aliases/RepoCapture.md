@@ -6,7 +6,7 @@
 
 # Type Alias: RepoCapture
 
-> **RepoCapture**: `"head"` \| `"tree"` \| `"status"` \| `"diff"`
+> **RepoCapture** = `"head"` \| `"tree"` \| `"status"` \| `"diff"`
 
 A repository state field a step may capture.
 

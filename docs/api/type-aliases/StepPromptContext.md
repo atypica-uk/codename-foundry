@@ -6,6 +6,6 @@
 
 # Type Alias: StepPromptContext
 
-> **StepPromptContext**: [`WorkflowContext`](../interfaces/WorkflowContext.md)
+> **StepPromptContext** = [`WorkflowContext`](../interfaces/WorkflowContext.md)
 
 Alias of `WorkflowContext`.

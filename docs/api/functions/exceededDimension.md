@@ -6,7 +6,7 @@
 
 # Function: exceededDimension()
 
-> **exceededDimension**(`budget`, `used`): `undefined` \| keyof Budget
+> **exceededDimension**(`budget`, `used`): keyof Budget \| `undefined`
 
 Returns the first dimension at or over its limit, in cost, token, turn then
 duration order, or `undefined` when the budget is not exhausted.
@@ -26,4 +26,4 @@ present and otherwise the sum of every token field.
 
 ## Returns
 
-`undefined` \| keyof Budget
+keyof Budget \| `undefined`

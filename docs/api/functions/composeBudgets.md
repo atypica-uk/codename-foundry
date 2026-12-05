@@ -6,7 +6,7 @@
 
 # Function: composeBudgets()
 
-> **composeBudgets**(...`budgets`): `undefined` \| [`Budget`](../interfaces/Budget.md)
+> **composeBudgets**(...`budgets`): [`Budget`](../interfaces/Budget.md) \| `undefined`
 
 Composes budgets into the narrowest budget each dimension permits.
 
@@ -17,8 +17,8 @@ Every defined dimension takes the minimum across the inputs. Returns
 
 ### budgets
 
-...(`undefined` \| [`Budget`](../interfaces/Budget.md))[]
+...([`Budget`](../interfaces/Budget.md) \| `undefined`)[]
 
 ## Returns
 
-`undefined` \| [`Budget`](../interfaces/Budget.md)
+[`Budget`](../interfaces/Budget.md) \| `undefined`

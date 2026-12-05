@@ -12,7 +12,7 @@ A raw event from the OpenCode session stream, before translation to `FoundryEven
 
 ### data?
 
-> `optional` **data**: `Record`\<`string`, `unknown`\>
+> `optional` **data?**: `Record`\<`string`, `unknown`\>
 
 The raw event payload.
 

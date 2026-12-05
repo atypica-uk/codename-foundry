@@ -6,6 +6,6 @@
 
 # Type Alias: TierModels
 
-> **TierModels**: `z.infer`\<*typeof* `tierModelsSchema`\>
+> **TierModels** = `z.infer`\<*typeof* `tierModelsSchema`\>
 
 One concrete model or an ordered, non-empty fallback list.

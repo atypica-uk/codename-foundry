@@ -12,7 +12,7 @@ The result of a single agent run.
 
 ### error?
 
-> `optional` **error**: [`FoundryError`](../classes/FoundryError.md)
+> `optional` **error?**: [`FoundryError`](../classes/FoundryError.md)
 
 ***
 
@@ -24,7 +24,7 @@ The result of a single agent run.
 
 ### repo?
 
-> `optional` **repo**: [`RepoState`](RepoState.md)
+> `optional` **repo?**: [`RepoState`](RepoState.md)
 
 The repository state captured for the successful run, when requested.
 
@@ -50,4 +50,4 @@ The repository state captured for the successful run, when requested.
 
 ### usage?
 
-> `optional` **usage**: [`RunUsage`](RunUsage.md)
+> `optional` **usage?**: [`RunUsage`](RunUsage.md)

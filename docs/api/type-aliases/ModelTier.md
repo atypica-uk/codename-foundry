@@ -6,6 +6,6 @@
 
 # Type Alias: ModelTier
 
-> **ModelTier**: `z.infer`\<*typeof* `modelTierSchema`\>
+> **ModelTier** = `z.infer`\<*typeof* `modelTierSchema`\>
 
 Provider-agnostic capability tiers.

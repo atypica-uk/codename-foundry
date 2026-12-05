@@ -18,4 +18,4 @@ The model-visible result of a tool call.
 
 ### isError?
 
-> `optional` **isError**: `boolean`
+> `optional` **isError?**: `boolean`

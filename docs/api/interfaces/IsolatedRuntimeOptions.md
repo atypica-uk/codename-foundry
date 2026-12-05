@@ -12,13 +12,13 @@ Options for the credential-free container runtime; the agent has no network and 
 
 ### containerCommand?
 
-> `optional` **containerCommand**: `string`
+> `optional` **containerCommand?**: `string`
 
 ***
 
 ### image?
 
-> `optional` **image**: `string`
+> `optional` **image?**: `string`
 
 ***
 
@@ -30,18 +30,18 @@ Options for the credential-free container runtime; the agent has no network and 
 
 ### proxy?
 
-> `optional` **proxy**: `object`
+> `optional` **proxy?**: `object`
 
 #### credentials?
 
-> `optional` **credentials**: `Record`\<`string`, `string`\>
+> `optional` **credentials?**: `Record`\<`string`, `string`\>
 
 #### providerBaseURLs?
 
-> `optional` **providerBaseURLs**: `Record`\<`string`, `string`\>
+> `optional` **providerBaseURLs?**: `Record`\<`string`, `string`\>
 
 ***
 
 ### workspace?
 
-> `optional` **workspace**: `string`
+> `optional` **workspace?**: `string`

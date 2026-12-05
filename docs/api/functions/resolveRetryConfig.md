@@ -6,13 +6,13 @@
 
 # Function: resolveRetryConfig()
 
-> **resolveRetryConfig**(`input`): [`RetryConfig`](../interfaces/RetryConfig.md)
+> **resolveRetryConfig**(`input?`): [`RetryConfig`](../interfaces/RetryConfig.md)
 
 Resolves a partial retry policy against the defaults, validating every value.
 
 ## Parameters
 
-### input
+### input?
 
 `Partial`\<[`RetryConfig`](../interfaces/RetryConfig.md)\> = `{}`
 

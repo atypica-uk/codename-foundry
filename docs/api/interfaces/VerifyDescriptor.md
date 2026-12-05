@@ -18,7 +18,7 @@ A verify node: runs one read-only verifier per finding and stores the aggregate.
 
 ### budget?
 
-> `optional` **budget**: [`Budget`](Budget.md)
+> `optional` **budget?**: [`Budget`](Budget.md)
 
 Limits for each verifier run, composed narrow-only with the workflow budget.
 
@@ -26,7 +26,7 @@ Limits for each verifier run, composed narrow-only with the workflow budget.
 
 ### capabilities?
 
-> `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md)
+> `optional` **capabilities?**: [`CapabilitySet`](CapabilitySet.md)
 
 Narrows the verifier capability set, intersected with the workflow baseline.
 
@@ -34,7 +34,7 @@ Narrows the verifier capability set, intersected with the workflow baseline.
 
 ### concurrency?
 
-> `optional` **concurrency**: `number`
+> `optional` **concurrency?**: `number`
 
 The verifier pool bound; an integer from 1 to 16, default 4.
 
@@ -58,7 +58,7 @@ current context. The resolver result must be a `string[]` or
 
 ### mode?
 
-> `optional` **mode**: `"verify"` \| `"refute"`
+> `optional` **mode?**: `"verify"` \| `"refute"`
 
 Confirm findings (default) or actively try to refute them.
 
@@ -66,7 +66,7 @@ Confirm findings (default) or actively try to refute them.
 
 ### model?
 
-> `optional` **model**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
+> `optional` **model?**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
 
 Overrides the verifier agent's model for this node's runs. In isolated mode
 the model must already be configured through the policy or an agent
@@ -82,9 +82,9 @@ The aggregate artifact; `schema` is validation-only.
 
 ***
 
-### prompt()?
+### prompt?
 
-> `optional` **prompt**: (`ctx`) => `string`
+> `optional` **prompt?**: (`ctx`) => `string`
 
 Builds the scenario for one finding; the framework appends the reply suffix.
 
@@ -106,9 +106,9 @@ Builds the scenario for one finding; the framework appends the reply suffix.
 
 ***
 
-### when()?
+### when?
 
-> `optional` **when**: (`ctx`) => `boolean`
+> `optional` **when?**: (`ctx`) => `boolean`
 
 #### Parameters
 

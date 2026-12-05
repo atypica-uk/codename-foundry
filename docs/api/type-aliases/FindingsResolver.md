@@ -4,9 +4,9 @@
 
 [@foundry/core](../README.md) / FindingsResolver
 
-# Type Alias: FindingsResolver()
+# Type Alias: FindingsResolver
 
-> **FindingsResolver**: (`ctx`) => [`FindingsInput`](FindingsInput.md)
+> **FindingsResolver** = (`ctx`) => [`FindingsInput`](FindingsInput.md)
 
 Synchronously computes findings from the current workflow context; parsed like an artifact.
 

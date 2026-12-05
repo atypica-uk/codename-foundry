@@ -12,7 +12,7 @@ A harness-run command node: runs in the runtime's trust domain and stores its fu
 
 ### args?
 
-> `optional` **args**: `string`[]
+> `optional` **args?**: `string`[]
 
 ***
 
@@ -24,7 +24,7 @@ A harness-run command node: runs in the runtime's trust domain and stores its fu
 
 ### cwd?
 
-> `optional` **cwd**: `string`
+> `optional` **cwd?**: `string`
 
 A path relative to the run directory without `..`; defaults to `"."`.
 
@@ -32,7 +32,7 @@ A path relative to the run directory without `..`; defaults to `"."`.
 
 ### failOnError?
 
-> `optional` **failOnError**: `boolean`
+> `optional` **failOnError?**: `boolean`
 
 When false, a completed non-zero/signal result is stored and the workflow continues.
 
@@ -52,7 +52,7 @@ When false, a completed non-zero/signal result is stored and the workflow contin
 
 ### timeoutMs?
 
-> `optional` **timeoutMs**: `number`
+> `optional` **timeoutMs?**: `number`
 
 The command deadline; defaults to the runtime default and must be an integer within bounds.
 
@@ -64,9 +64,9 @@ The command deadline; defaults to the runtime default and must be an integer wit
 
 ***
 
-### when()?
+### when?
 
-> `optional` **when**: (`ctx`) => `boolean`
+> `optional` **when?**: (`ctx`) => `boolean`
 
 #### Parameters
 

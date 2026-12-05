@@ -15,7 +15,7 @@ forbid spending; the other dimensions must be positive integers.
 
 ### maxCost?
 
-> `optional` **maxCost**: `number`
+> `optional` **maxCost?**: `number`
 
 Maximum cost in USD; finite and greater than or equal to zero.
 
@@ -23,7 +23,7 @@ Maximum cost in USD; finite and greater than or equal to zero.
 
 ### maxDurationMs?
 
-> `optional` **maxDurationMs**: `number`
+> `optional` **maxDurationMs?**: `number`
 
 Maximum wall-clock duration in milliseconds; a positive integer.
 
@@ -31,7 +31,7 @@ Maximum wall-clock duration in milliseconds; a positive integer.
 
 ### maxTokens?
 
-> `optional` **maxTokens**: `number`
+> `optional` **maxTokens?**: `number`
 
 Maximum total tokens; a positive integer.
 
@@ -39,6 +39,6 @@ Maximum total tokens; a positive integer.
 
 ### maxTurns?
 
-> `optional` **maxTurns**: `number`
+> `optional` **maxTurns?**: `number`
 
 Maximum model steps; a positive integer.

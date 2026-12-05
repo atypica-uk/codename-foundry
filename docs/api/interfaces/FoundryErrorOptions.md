@@ -12,7 +12,7 @@ Options for constructing a `FoundryError`.
 
 ### cause?
 
-> `optional` **cause**: `unknown`
+> `optional` **cause?**: `unknown`
 
 ***
 
@@ -24,13 +24,13 @@ Options for constructing a `FoundryError`.
 
 ### details?
 
-> `optional` **details**: [`Json`](../type-aliases/Json.md)
+> `optional` **details?**: [`Json`](../type-aliases/Json.md)
 
 ***
 
 ### kind?
 
-> `optional` **kind**: [`FoundryErrorKind`](../type-aliases/FoundryErrorKind.md)
+> `optional` **kind?**: [`FoundryErrorKind`](../type-aliases/FoundryErrorKind.md)
 
 ***
 
@@ -42,4 +42,4 @@ Options for constructing a `FoundryError`.
 
 ### retryable?
 
-> `optional` **retryable**: `boolean`
+> `optional` **retryable?**: `boolean`

@@ -34,7 +34,7 @@ A loop node: repeats its steps until `until` returns true (bounded by `maxIterat
 
 ***
 
-### until()
+### until
 
 > **until**: (`ctx`) => `boolean`
 

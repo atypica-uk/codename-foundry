@@ -12,7 +12,7 @@ Input to a workflow run.
 
 ### budget?
 
-> `optional` **budget**: [`Budget`](Budget.md)
+> `optional` **budget?**: [`Budget`](Budget.md)
 
 Limits for the whole workflow; step budgets compose narrow-only with the remaining workflow budget.
 
@@ -20,7 +20,7 @@ Limits for the whole workflow; step budgets compose narrow-only with the remaini
 
 ### capabilities?
 
-> `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md)
+> `optional` **capabilities?**: [`CapabilitySet`](CapabilitySet.md)
 
 Narrow every step's capabilities; step capabilities are intersected with this baseline.
 
@@ -28,13 +28,13 @@ Narrow every step's capabilities; step capabilities are intersected with this ba
 
 ### directory?
 
-> `optional` **directory**: `string`
+> `optional` **directory?**: `string`
 
 ***
 
 ### files?
 
-> `optional` **files**: [`Attachment`](Attachment.md)[]
+> `optional` **files?**: [`Attachment`](Attachment.md)[]
 
 ***
 
@@ -46,4 +46,4 @@ Narrow every step's capabilities; step capabilities are intersected with this ba
 
 ### signal?
 
-> `optional` **signal**: `AbortSignal`
+> `optional` **signal?**: `AbortSignal`
