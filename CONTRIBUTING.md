@@ -31,7 +31,9 @@ Run tasks with `mise run <task>`:
 | `example`          | Manual smoke test: build, then run `examples/run.ts`.     |
 
 `test-integration` and `factory` are opt-in (they call a real model) and are not
-part of the default checks. See the README for API-key setup.
+part of the default checks. See the README for API-key setup. CI runs the gated
+isolated suite (`test-isolated-integration`) on Linux, where container-created
+Unix sockets can be reached from the host.
 
 If `package.json` dependencies or peer ranges change, regenerate the
 `pack-smoke` fixture so its pinned tree and ranges stay in sync:

@@ -46,6 +46,7 @@ Nothing queued — pick the next item from `Next`.
 
 - [ ] npm scope and package name confirmed or renamed ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
 - [x] Isolated-mode platform support decided for 0.1.0: Linux-only. Docker Desktop/Podman VMs do not forward container-created Unix sockets to the host (FUP-22, closed); documented in the README and runtime guide.
+- [x] Gated isolated security suite runs on Linux CI on every push and pull request (#106)
 - [ ] GitHub private vulnerability reporting enabled
 - [x] Threat model updated for every implemented executor mode and host/container execution surface (H7a, H8a)
 - [x] Per-turn capabilities shipped (H7b)
@@ -66,6 +67,9 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- CI: the gated isolated security suite (container boundary, capabilities,
+  capture, command gates and the host capture sandbox) runs on Linux on every
+  push and pull request (#106).
 - R1: `pack-smoke`'s peer consumer installs from a committed fixture lockfile
   (`scripts/pack-smoke/fixture`) with `npm ci`, then installs the tarball with
   `--no-save`. The peer tree is pinned instead of floating on live registry
