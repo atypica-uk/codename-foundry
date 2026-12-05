@@ -92,11 +92,13 @@ const foundry = await createFoundry({
   `input.directory` explicitly when the process working directory is outside the
   workspace, because the default is `process.cwd()`.
 - **Lifetime.** Containers, the network and the IPC directory are removed by
-  `foundry.close()`, and on `SIGINT`/`SIGTERM`. A hard kill (`SIGKILL`, crash or
-  host reboot) can leave labelled containers, the network and the IPC directory
-  behind; the runtime does not automatically reap them. Clean up leftovers by
-  their `foundry.instance` label with the container CLI, and delete any
-  `foundry-ipc-*` directory left by a SIGKILL (it contains `proxy.env`).
+  `foundry.close()`, and on `SIGINT`/`SIGTERM`. An isolated `Foundry` also reaps
+  leftovers at startup: labelled containers and networks whose `foundry.owner`
+  PID is dead, and `foundry-ipc-*` directories whose recorded owner is dead or,
+  when no owner file exists, older than 24 hours. Reaping is best-effort. A hard
+  kill (`SIGKILL`, crash or host reboot) can still leave labelled resources or an
+  IPC directory behind until the next startup or manual cleanup; the IPC
+  directory contains `proxy.env`, so do not leave it indefinitely.
 - **Image.** Build the default image with `mise run isolated-image`, which builds
   `foundry/isolated:dev` from `isolated/`. The executor only inspects the local
   image; it never pulls. A missing image fails with `RUNTIME_BOOT_FAILED` and an
@@ -542,8 +544,9 @@ repository OpenCode configuration and instructions, and general egress. It does
   starting point, not what an explicit shell does.
 - **The container runtime is trusted.** Docker/Podman and its daemon are
   privileged, and a caller-supplied image is trusted. A hard kill can leave
-  labelled containers, the network and the IPC directory behind; the runtime
-  does not reap them automatically.
+  labelled containers, the network and the IPC directory behind; the next
+  isolated startup reaps dead-owner resources and old IPC directories
+  best-effort, with a short command timeout. Manual cleanup is still available.
 
 Smaller known gaps are tracked in
 [isolated-executor-followups.md](../isolated-executor-followups.md).

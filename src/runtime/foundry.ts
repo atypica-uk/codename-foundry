@@ -34,7 +34,7 @@ import { adaptClientToHost, createClient, createHost, type Host } from "./runtim
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
 import { generateOpenCodeConfig } from "./isolated/configFile";
 import { mapCapabilitySet } from "./isolated/capabilities";
-import { createExecutor } from "./isolated/container";
+import { createContainerRunner, createExecutor } from "./isolated/container";
 import {
   createControlClient,
   type ControlClient,
@@ -43,6 +43,7 @@ import {
 import type { Executor } from "./isolated/executor";
 import { createUnixFetch } from "./isolated/fetch";
 import { buildManifest, type AgentManifest } from "./isolated/manifest";
+import { reapOrphans } from "./isolated/reaper";
 import { mapWorkspacePath } from "./isolated/workspace";
 import { newID } from "./ids";
 import { validateRepoCapture, type RepoCapture, type RepoState } from "./repoState";
@@ -87,6 +88,7 @@ interface FoundryInternals {
     manifest: AgentManifest,
     configContent: string,
   ) => Executor;
+  __reapOrphans?: (resolved: ResolvedIsolatedConfig) => void | Promise<void>;
   __unixFetch?: typeof createUnixFetch;
   __createControlClient?: (options: ControlClientOptions) => ControlClient;
   __onIsolatedStart?: (info: {
@@ -95,6 +97,9 @@ interface FoundryInternals {
     controlToken: string;
   }) => void | Promise<void>;
 }
+
+const ORPHAN_AGE_MS = 24 * 60 * 60 * 1000;
+const REAP_COMMAND_TIMEOUT_MS = 3_000;
 
 interface BootedExecutor {
   executor: Executor;
@@ -396,6 +401,7 @@ export async function createFoundry(
   let executorGeneration = 0;
   let controlClient: ControlClient | undefined;
   let closed = false;
+  let reapedOrphans = false;
 
   function isolatedClosed(): FoundryError {
     return new FoundryError({
@@ -438,6 +444,28 @@ export async function createFoundry(
         let created: Executor | undefined;
         try {
           if (closed) throw isolatedClosed();
+          if (!reapedOrphans) {
+            reapedOrphans = true;
+            const resolved = isolatedDeps?.resolved;
+            if (resolved !== undefined) {
+              try {
+                const reap =
+                  internals.__reapOrphans ??
+                  ((config: ResolvedIsolatedConfig) =>
+                    reapOrphans(
+                      createContainerRunner(config.command, REAP_COMMAND_TIMEOUT_MS),
+                      process.pid,
+                      ORPHAN_AGE_MS,
+                      {
+                        commandTimeoutMs: REAP_COMMAND_TIMEOUT_MS,
+                        workspace: config.workspace,
+                      },
+                    ));
+                await reap(resolved);
+              } catch {}
+            }
+          }
+          if (closed || generation !== executorGeneration) throw isolatedClosed();
           created = createIsolatedExecutor();
           const started = await created.start();
           if (closed || generation !== executorGeneration) throw isolatedClosed();

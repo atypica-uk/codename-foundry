@@ -43,10 +43,10 @@ otherwise.
 - Foundry's own code: descriptors, the bridge plugin, runtime and orchestration,
   loaders and default configurations.
 - The isolated executor: configuration validation, container lifecycle and the
-  orphan reaper helper, the guard plugin, the per-turn capability control
-  channel and state, repository-state capture (the container module, control
-  endpoint and host response validation), the model proxy, the host↔agent
-  handshake, the transport relays, generated configuration, and the image build.
+  orphan reaper, the guard plugin, the per-turn capability control channel and
+  state, repository-state capture (the container module, control endpoint and
+  host response validation), the model proxy, the host↔agent handshake, the
+  transport relays, generated configuration, and the image build.
 - Harness-run command execution (`Foundry.runCommand` and workflow command
   gates), including the embedded host path, the isolated `docker exec` path,
   output bounds, cwd confinement and timeout/abort teardown.
@@ -158,8 +158,10 @@ Even in isolated mode, the workspace is writable (including any `.env` or
 server API and its tokens (including the control token) are reachable by the
 agent, the proxy key can be used for any allowed model path while the run lives,
 and the container daemon and a caller-supplied image are trusted. A hard kill can
-orphan containers, the network and IPC directories, and the runtime does not reap
-them automatically. Per-turn capabilities are defense-in-depth, not a boundary:
+orphan containers, the network and IPC directories; the next isolated startup
+reaps dead-owner resources and old IPC directories best-effort, but a hard kill
+can still leave them until then. Per-turn capabilities are defense-in-depth, not
+a boundary:
 the agent can read its control token and rewrite or delete its own capability
 state, falling back to the manifest, and path caps do not constrain `shell`.
 Harness commands run as arbitrary code inside the same jail; their cwd confines
