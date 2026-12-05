@@ -89,6 +89,26 @@ export function composeBudgets(...budgets: Array<Budget | undefined>): Budget | 
   return defined ? composed : undefined;
 }
 
+/**
+ * Divides additive budget dimensions across concurrent consumers.
+ *
+ * Cost, token and turn limits are split; duration is wall-clock and stays
+ * shared. Token and turn shares are at least one so a run can still start.
+ */
+export function divideBudget(budget: Budget | undefined, parts: number): Budget | undefined {
+  if (budget === undefined || parts <= 1) return budget;
+  const divided: Budget = {};
+  if (budget.maxCost !== undefined) divided.maxCost = budget.maxCost / parts;
+  if (budget.maxTokens !== undefined) {
+    divided.maxTokens = Math.floor(budget.maxTokens / parts);
+  }
+  if (budget.maxTurns !== undefined) {
+    divided.maxTurns = Math.floor(budget.maxTurns / parts);
+  }
+  if (budget.maxDurationMs !== undefined) divided.maxDurationMs = budget.maxDurationMs;
+  return divided;
+}
+
 function usedTokens(used: RunUsage): number {
   if (used.totalTokens !== undefined) return used.totalTokens;
   return (

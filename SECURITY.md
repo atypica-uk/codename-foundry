@@ -87,8 +87,8 @@ otherwise.
   commands run inside the jail. Their `stdout`/`stderr` are sensitive.
 - Relying on `Budget` as a security boundary. Budgets are operational guardrails:
   an in-flight provider step can overshoot, a provider can under-report usage, an
-  ignored interrupt keeps running until the host stops, and subagent sessions in
-  embedded/client are outside the primary budget.
+  ignored interrupt keeps running until the host stops, and descendant sessions
+  are sampled only at reconciliation.
 - Treating a verify result as proof or attestation, treating finding or `reason`
   text as instructions, or treating a read-only verifier as a security boundary.
   A verifier can read and quote workspace secrets, and a confirmed finding can
@@ -114,10 +114,11 @@ their output is sensitive.
 `permissions` are inert; the remote server's configuration runs, and its
 isolation and credentials are the operator's responsibility.
 
-In embedded and client modes, opt-in budgets and the usage record cover the
-primary session only. A run that delegates to subagent sessions through
-`task`/`subagent` can exceed the primary budget; that accounting gap is tracked
-on the roadmap.
+In embedded and client modes, opt-in budgets and the usage record include
+descendant/subagent sessions when the host exposes a session list. Descendants
+are sampled at baseline and final reconciliation; a child that keeps running
+after the parent finishes, or starts later, is not counted live, and `interrupt`
+does not cascade to children.
 
 **Isolated.** `runtime: { mode: "isolated" }` runs the agent in a container with
 no network (`--network none`), a read-only root filesystem, dropped capabilities

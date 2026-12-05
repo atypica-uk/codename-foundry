@@ -6,7 +6,7 @@
 
 # Interface: SessionUsage
 
-The cumulative cost and token usage for one session.
+A session's cumulative usage, as returned by the host.
 
 ## Properties
 

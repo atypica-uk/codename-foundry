@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   composeBudgets,
+  divideBudget,
   exceededDimension,
   isBudgetExhausted,
   remainingBudget,
@@ -152,6 +153,30 @@ describe("composeBudgets", () => {
       maxCost: 0,
       maxTokens: 5,
     });
+  });
+});
+
+describe("divideBudget", () => {
+  it("splits additive dimensions and leaves duration shared", () => {
+    expect(
+      divideBudget(
+        { maxCost: 10, maxTokens: 100, maxTurns: 8, maxDurationMs: 5_000 },
+        4,
+      ),
+    ).toEqual({ maxCost: 2.5, maxTokens: 25, maxTurns: 2, maxDurationMs: 5_000 });
+  });
+
+  it("keeps zero token and turn shares", () => {
+    expect(divideBudget({ maxTokens: 2, maxTurns: 1 }, 4)).toEqual({
+      maxTokens: 0,
+      maxTurns: 0,
+    });
+  });
+
+  it("returns the original budget for one consumer or undefined", () => {
+    const budget = { maxTokens: 10 };
+    expect(divideBudget(budget, 1)).toBe(budget);
+    expect(divideBudget(undefined, 4)).toBeUndefined();
   });
 });
 

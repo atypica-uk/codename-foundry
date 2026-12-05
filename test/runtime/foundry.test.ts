@@ -4,7 +4,7 @@ import { defineAgent } from "../../src/descriptors/agent";
 import type { FoundryConfig } from "../../src/config/config";
 import type { FoundryEvent } from "../../src/runtime/events";
 import { FoundryError } from "../../src/runtime/errors";
-import type { SessionUsage } from "../../src/runtime/usage";
+import type { SessionUsage, SessionUsageEntry } from "../../src/runtime/usage";
 
 const policy = {
   tiers: {
@@ -52,6 +52,7 @@ interface FakeHostOptions {
   createIDs?: string[];
   behaviors?: Record<string, FakeBehavior>;
   usage?: (input: { sessionID: string }) => SessionUsage | undefined;
+  children?: (input: { parentID: string }) => SessionUsageEntry[] | Promise<SessionUsageEntry[]>;
   onCreate?: () => void | Promise<void>;
   interrupt?: (input: { sessionID: string }) => void | Promise<void>;
 }
@@ -136,6 +137,14 @@ function fakeHost(override: FakeHostOptions = {}) {
             get: async (input: { sessionID: string }) => {
               calls.push("get");
               return override.usage!(input);
+            },
+          }
+        : {}),
+      ...(override.children
+        ? {
+            list: async (input: { parentID: string }) => {
+              calls.push("list");
+              return await override.children!(input);
             },
           }
         : {}),
@@ -1680,6 +1689,34 @@ describe("budgets and usage", () => {
     const details = budgetDetails(error);
     expect(details.dimension).toBe("maxDurationMs");
     expect(details.usage.durationMs).toBeGreaterThanOrEqual(20);
+  });
+
+  it("counts descendant session usage in the run budget", async () => {
+    let gets = 0;
+    let lists = 0;
+    const { host } = fakeHost({
+      usage: () => {
+        gets += 1;
+        return gets === 1 ? undefined : sessionUsage(10);
+      },
+      children: ({ parentID }) => {
+        lists += 1;
+        return lists === 0
+          ? []
+          : [{ id: "ses_child", parentID, usage: sessionUsage(5) }];
+      },
+    });
+    const foundry = await makeFoundry(host);
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxTokens: 12 } }),
+    );
+
+    const error = failedTerminal(events);
+    expect(error.code).toBe("BUDGET_EXCEEDED");
+    const details = budgetDetails(error);
+    expect(details.dimension).toBe("maxTokens");
+    expect(details.usage.totalTokens).toBe(15);
   });
 
   it("wakes a duration trip when session preparation hangs", async () => {

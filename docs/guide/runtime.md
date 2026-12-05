@@ -834,11 +834,11 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
   cannot constrain the provider; `maxCost: 0` still trips at zero recorded
   usage, and turn and duration budgets still work. This is recorded honestly
   rather than treated as enforcement.
-- **Accounting boundary.** Usage covers the primary session. Embedded and client
-  mode can delegate to subagent sessions through `task`/`subagent`; those are
-  assumed outside the primary session's budget. Isolated mode denies those
-  tools, so the production path has no descendants. Descendant accounting is a
-  tracked follow-up.
+- **Accounting boundary.** Usage includes the primary session and, when the host
+  exposes a session list, all descendant/subagent sessions recursively. Embedded
+  and client mode therefore count `task`/`subagent` spend against the run and
+  workflow budgets. Isolated mode denies those tools, so the production
+  container has no descendants.
 - **It is a guardrail, not a security boundary.** A provider step already in
   flight can overshoot before the next event, a custom or compromised provider
   can under-report usage, and `interrupt` is the only stop. A budget failure

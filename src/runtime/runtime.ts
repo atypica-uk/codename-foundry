@@ -1,6 +1,6 @@
 import { normalizeError } from "./errors";
 import type { Attachment, RawEvent } from "./events";
-import { sessionUsageFromInfo, type SessionUsage } from "./usage";
+import { sessionUsageFromInfo, type SessionUsage, type SessionUsageEntry } from "./usage";
 import type { BridgePlugin } from "../bridge/plugin";
 import type { RuntimeOptions } from "../config/config";
 import type { OpenCodeClient, SessionInfo } from "@opencode/client";
@@ -23,6 +23,8 @@ export interface Host {
     remove?(input: { sessionID: string }): Promise<unknown>;
     /** Reads a session's cumulative usage for budget baselines and reconciliation. */
     get?(input: { sessionID: string }): Promise<SessionUsage | undefined>;
+    /** Lists direct child sessions and their cumulative usage for descendant accounting. */
+    list?(input: { parentID: string }): Promise<SessionUsageEntry[]>;
     /** Interrupts a session when a run budget is exhausted. */
     interrupt?(input: { sessionID: string }): Promise<void>;
   };
@@ -50,6 +52,7 @@ interface ClientLike {
     wait(input: { sessionID: string }): Promise<unknown>;
     remove(input: { sessionID: string }): Promise<unknown>;
     get(input: { sessionID: string }): Promise<SessionInfo>;
+    list?(input: { parentID?: string; limit?: number; cursor?: string }): Promise<unknown>;
     interrupt(input: { sessionID: string }): Promise<unknown>;
   };
   agent: {
@@ -84,6 +87,7 @@ export interface EmbeddedLike {
     wait(input: { sessionID: string }): Promise<unknown>;
     remove?(input: { sessionID: string }): Promise<unknown>;
     get?(input: { sessionID: string }): Promise<unknown>;
+    list?(input: { parentID?: string; limit?: number; cursor?: string }): Promise<unknown>;
     interrupt?(input: { sessionID: string }): Promise<unknown>;
   };
   events: {
@@ -104,6 +108,46 @@ void _clientLikeCompatibility;
 const _embeddedLikeCompatibility: OpenCode.Interface extends EmbeddedLike ? true : never = true;
 void _embeddedLikeCompatibility;
 
+function sessionEntries(value: unknown): SessionUsageEntry[] {
+  if (typeof value !== "object" || value === null) return [];
+  const data = (value as { data?: unknown }).data;
+  if (!Array.isArray(data)) return [];
+  const entries: SessionUsageEntry[] = [];
+  for (const item of data) {
+    if (typeof item !== "object" || item === null) continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || record.id === "") continue;
+    const usage = sessionUsageFromInfo(item);
+    const parentID = typeof record.parentID === "string" ? record.parentID : undefined;
+    entries.push({
+      id: record.id,
+      ...(parentID !== undefined ? { parentID } : {}),
+      ...(usage !== undefined ? { usage } : {}),
+    });
+  }
+  return entries;
+}
+
+async function listChildren(
+  list: (input: { parentID?: string; limit?: number; cursor?: string }) => Promise<unknown>,
+  parentID: string,
+): Promise<SessionUsageEntry[]> {
+  const entries: SessionUsageEntry[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await list({
+      parentID,
+      limit: 100,
+      ...(cursor !== undefined ? { cursor } : {}),
+    });
+    entries.push(...sessionEntries(page));
+    const next = (page as { cursor?: { next?: unknown } } | undefined)?.cursor?.next;
+    if (typeof next !== "string" || next === "") break;
+    cursor = next;
+  }
+  return entries;
+}
+
 export function adaptClientToHost(client: ClientLike): Host {
   return {
     sessions: {
@@ -114,6 +158,12 @@ export function adaptClientToHost(client: ClientLike): Host {
       wait: (input) => client.session.wait(input),
       remove: (input) => client.session.remove(input),
       get: async (input) => sessionUsageFromInfo(await client.session.get(input)),
+      ...(client.session.list !== undefined
+        ? {
+            list: (input: { parentID: string }) =>
+              listChildren((options) => client.session.list!(options), input.parentID),
+          }
+        : {}),
       interrupt: async (input) => {
         await client.session.interrupt(input);
       },
@@ -152,6 +202,12 @@ export function adaptEmbeddedToHost(embedded: EmbeddedLike): Host {
         ? {
             get: async (input: { sessionID: string }) =>
               sessionUsageFromInfo(await embedded.sessions.get!(input)),
+          }
+        : {}),
+      ...(embedded.sessions.list !== undefined
+        ? {
+            list: (input: { parentID: string }) =>
+              listChildren((options) => embedded.sessions.list!(options), input.parentID),
           }
         : {}),
       ...(embedded.sessions.interrupt

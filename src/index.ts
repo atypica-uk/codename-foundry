@@ -71,6 +71,7 @@ export {
 } from "./runtime/capabilities";
 export {
   composeBudgets,
+  divideBudget,
   exceededDimension,
   isBudgetExhausted,
   remainingBudget,
@@ -83,8 +84,10 @@ export {
   createAttemptUsageTracker,
   emptyRunUsage,
   sessionUsageFromInfo,
+  addSessionUsage,
   usageToJson,
   type SessionUsage,
+  type SessionUsageEntry,
 } from "./runtime/usage";
 export {
   validateRepoCapture,

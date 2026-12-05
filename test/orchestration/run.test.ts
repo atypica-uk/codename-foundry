@@ -829,6 +829,53 @@ describe("streamWorkflow parallel", () => {
     });
   });
 
+  it("divides the group budget across step and verify branches", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "seed", agent: "seeder", produces: { name: "code" }, prompt: () => "seed" },
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        {
+          id: "panel",
+          type: "parallel",
+          steps: [
+            { id: "worker", agent: "worker", produces: { name: "work" }, prompt: () => "work" },
+            {
+              id: "check",
+              type: "verify",
+              agent: "verifier",
+              findings: "review",
+              produces: { name: "verified" },
+              prompt: (ctx) => ctx.finding,
+            },
+          ],
+        },
+      ],
+    });
+    const { foundry, budgets } = fakeFoundry(
+      {
+        seeder: completedWithUsage("CODE", usageWith(100, 0)),
+        reviewer: completed('["a"]'),
+      },
+      {
+        stream: {
+          worker: () => completed("WORK"),
+          verifier: () => [verdictEvent("confirmed", "real")],
+        },
+      },
+    );
+
+    await runWorkflow(foundry, workflow, { prompt: "go", budget: { maxTokens: 200 } });
+
+    expect(budgets["worker"]).toEqual([{ maxTokens: 50 }]);
+    expect(budgets["verifier"]).toEqual([{ maxTokens: 50 }]);
+  });
+
   it("waits for sibling branches after a parallel verify failure", async () => {
     const gate = deferred();
     let siblingFinished = false;
@@ -2291,8 +2338,8 @@ describe("streamWorkflow budgets and usage", () => {
       budget: { maxTokens: 100 },
     });
 
-    expect(budgets["ra"]).toEqual([{ maxTokens: 90 }]);
-    expect(budgets["rb"]).toEqual([{ maxTokens: 90 }]);
+    expect(budgets["ra"]).toEqual([{ maxTokens: 45 }]);
+    expect(budgets["rb"]).toEqual([{ maxTokens: 45 }]);
     expect(result.usage).toMatchObject({ totalTokens: 20, turns: 3, reported: true });
   });
 
