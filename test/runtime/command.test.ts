@@ -200,6 +200,42 @@ describe("runHostCommand", () => {
     expect(result.signal).toBe("SIGTERM");
   });
 
+  it("completes when a descendant keeps stdout open", async () => {
+    const directory = tempDir();
+    const startedAt = Date.now();
+    const result = await runHostCommand({
+      command: "sh",
+      args: ["-c", "sleep 0.05; sleep 2 &"],
+      directory,
+      timeoutMs: 10_000,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.timedOut).toBe(false);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it("completes when an escaped descendant keeps stdout open", async () => {
+    const directory = tempDir();
+    const startedAt = Date.now();
+    const result = await runHostCommand(
+      nodeInput(
+        directory,
+        `const { spawn } = require("node:child_process");
+         const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 2000)"], {
+           detached: true,
+           stdio: ["ignore", "inherit", "inherit"],
+         });
+         child.unref();`,
+        { timeoutMs: 10_000 },
+      ),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.timedOut).toBe(false);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
   it("caps stdout and stderr, drains the rest, and flags truncation", async () => {
     const directory = tempDir();
     const limit = GATE_OUTPUT_LIMIT_BYTES;

@@ -228,7 +228,10 @@ const verify = defineWorkflow({
   inside the run directory. Absolute paths and `..` are rejected at definition;
   a symlink escape or missing directory is `INVALID_DESCRIPTOR` at execution.
 - **`timeoutMs` is bounded.** The default is 5 minutes; the value must be an
-  integer from 1 ms to 30 minutes.
+  integer from 1 ms to 30 minutes. Completion follows the direct child's exit:
+  a descendant that keeps `stdout`/`stderr` open no longer delays completion.
+  The process group is killed and the streams get a ~250 ms drain grace; output
+  after that from an escaped descendant may be dropped.
 - **`failOnError` gates completed failures only.** It defaults to `true`. A
   completed non-zero exit or signal-killed process fails the workflow with
   `COMMAND_FAILED`. With `failOnError: false` the result is stored,

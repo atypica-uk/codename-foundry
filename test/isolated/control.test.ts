@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -646,6 +647,56 @@ describe("control server", () => {
     expect(response.status).toBe(500);
     expect(JSON.parse(response.body).error).toMatch(/timed out/i);
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("aborts an in-flight capture when the client disconnects", async () => {
+    const { socketPath, workspaceRoot } = await startServer({
+      requestTimeoutMs: 5_000,
+      captureTimeoutMs: 5_000,
+    });
+    const repo = initRepo(path.join(workspaceRoot, "repo"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const shimDirectory = path.join(path.dirname(socketPath), "disconnect-shim");
+    mkdirSync(shimDirectory);
+    const started = path.join(shimDirectory, "started");
+    const finished = path.join(shimDirectory, "finished");
+    const shim = path.join(shimDirectory, "git");
+    writeFileSync(
+      shim,
+      `#!/bin/sh\ntouch '${started}'\nsleep 0.3\ntouch '${finished}'\nexec ${realGit} "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${shimDirectory}${path.delimiter}${process.env.PATH ?? ""}`);
+
+    const socket = netConnect(socketPath);
+    await new Promise<void>((resolve, reject) => {
+      socket.once("connect", () => resolve());
+      socket.once("error", reject);
+    });
+    expect(await performClientHandshake(socket, TOKEN, "control-test")).toBe(true);
+    const body = JSON.stringify({ directory: repo, capture: ["head"] });
+    socket.write(
+      [
+        "POST /repo-state HTTP/1.1",
+        "host: localhost",
+        "connection: close",
+        `authorization: Bearer ${TOKEN}`,
+        "content-type: application/json",
+        `content-length: ${Buffer.byteLength(body)}`,
+        "",
+        body,
+      ].join("\r\n"),
+    );
+
+    const startDeadline = Date.now() + 1_000;
+    while (!existsSync(started) && Date.now() < startDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(existsSync(started)).toBe(true);
+
+    socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(existsSync(finished)).toBe(false);
   });
 
   it("pins the container paths and resolves the token from a file or env", () => {
