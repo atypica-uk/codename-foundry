@@ -250,7 +250,7 @@ describe("isolated image", () => {
     const dockerfile = readFileSync(join(isolatedRoot, "Dockerfile"), "utf8");
 
     expect(pkg.dependencies["@opencode/server"]).toBe("2.4.2");
-    expect(pkg.dependencies.effect).toBe("4.1.0");
+    expect(pkg.dependencies.effect).toBe("4.2.0");
     expect(pkg.scripts.build).toContain("tsc -p tsconfig.json");
     expect(dockerfile).toContain("FROM node:24-bookworm-slim");
     expect(dockerfile).toMatch(/npm ci|npm install/);
