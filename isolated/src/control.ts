@@ -104,6 +104,7 @@ function authorized(header: string | undefined, token: string): boolean {
 }
 
 function sendJSON(response: ServerResponse, status: number, body: unknown): void {
+  if (response.destroyed || response.writableEnded) return;
   const payload = `${JSON.stringify(body)}\n`;
   response.writeHead(status, {
     "content-type": "application/json",
@@ -113,6 +114,7 @@ function sendJSON(response: ServerResponse, status: number, body: unknown): void
 }
 
 function sendEmpty(response: ServerResponse, status: number): void {
+  if (response.destroyed || response.writableEnded) return;
   response.writeHead(status);
   response.end();
 }
@@ -328,9 +330,22 @@ function createHandler(
           }
           const body = parseRepoStateBody(text);
           const directory = containedDirectory(body.directory, options.workspaceRoot);
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          const onRequestClose = () => {
+            if (!request.complete) abort();
+          };
+          const onResponseClose = () => {
+            if (!response.writableEnded) abort();
+          };
+          request.once("aborted", abort);
+          request.once("close", onRequestClose);
+          response.once("close", onResponseClose);
+          if (response.destroyed || response.writableEnded) abort();
           try {
             const state = await captureRepoState(directory, body.capture, {
               timeoutMs: options.captureTimeoutMs,
+              signal: controller.signal,
             });
             sendJSON(response, 200, state);
           } catch (error) {
@@ -338,6 +353,10 @@ function createHandler(
               throw new ControlRequestError(500, error.message);
             }
             throw error;
+          } finally {
+            request.removeListener("aborted", abort);
+            request.removeListener("close", onRequestClose);
+            response.removeListener("close", onResponseClose);
           }
           return;
         }

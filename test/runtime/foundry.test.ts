@@ -38,6 +38,7 @@ interface FakeBehavior {
   removeError?: unknown;
   onPrompt?: () => void | Promise<void>;
   onSwitchModel?: () => void;
+  onRemove?: () => void | Promise<void>;
 }
 
 interface FakeHostOptions {
@@ -51,6 +52,7 @@ interface FakeHostOptions {
   createIDs?: string[];
   behaviors?: Record<string, FakeBehavior>;
   usage?: (input: { sessionID: string }) => SessionUsage | undefined;
+  onCreate?: () => void | Promise<void>;
   interrupt?: (input: { sessionID: string }) => void | Promise<void>;
 }
 
@@ -87,6 +89,7 @@ function fakeHost(override: FakeHostOptions = {}) {
     sessions: {
       create: async () => {
         calls.push("create");
+        await override.onCreate?.();
         const id = override.createIDs?.[created.length] ?? sessionID;
         created.push(id);
         return { id };
@@ -126,6 +129,7 @@ function fakeHost(override: FakeHostOptions = {}) {
         removed.push(input.sessionID);
         const behavior = behaviorOf(input.sessionID);
         if (behavior.removeError !== undefined) throw behavior.removeError;
+        await behavior.onRemove?.();
       },
       ...(override.usage
         ? {
@@ -1676,6 +1680,87 @@ describe("budgets and usage", () => {
     const details = budgetDetails(error);
     expect(details.dimension).toBe("maxDurationMs");
     expect(details.usage.durationMs).toBeGreaterThanOrEqual(20);
+  });
+
+  it("wakes a duration trip when session preparation hangs", async () => {
+    const { host, calls } = fakeHost({
+      onCreate: () => new Promise<void>(() => {}),
+    });
+    const foundry = await makeFoundry(host);
+
+    const startedAt = Date.now();
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxDurationMs: 20 } }),
+    );
+
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(calls).toContain("create");
+    const error = failedTerminal(events);
+    expect(error.code).toBe("BUDGET_EXCEEDED");
+    expect(budgetDetails(error).dimension).toBe("maxDurationMs");
+  });
+
+  it("wakes a duration trip when the baseline session usage hangs", async () => {
+    const { host, calls, removed } = fakeHost({
+      usage: () => new Promise<never>(() => {}) as never,
+    });
+    const foundry = await makeFoundry(host);
+
+    const startedAt = Date.now();
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxDurationMs: 20 } }),
+    );
+
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(calls).toContain("get");
+    const error = failedTerminal(events);
+    expect(error.code).toBe("BUDGET_EXCEEDED");
+    expect(budgetDetails(error).dimension).toBe("maxDurationMs");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(removed).toContain("ses_1");
+  });
+
+  it("wakes a duration trip when the final session usage hangs", async () => {
+    let gets = 0;
+    const { host } = fakeHost({
+      usage: () => {
+        gets += 1;
+        return gets === 1 ? undefined : (new Promise<never>(() => {}) as never);
+      },
+    });
+    const foundry = await makeFoundry(host);
+
+    const startedAt = Date.now();
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxDurationMs: 20 } }),
+    );
+
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(gets).toBe(2);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("BUDGET_EXCEEDED");
+    expect(budgetDetails(error).dimension).toBe("maxDurationMs");
+  });
+
+  it("does not let a hung session removal delay a failure", async () => {
+    const failure = {
+      type: "run.failed",
+      error: new FoundryError({ code: "RUN_FAILED", message: "boom" }),
+    } as const;
+    const { host } = fakeHost({
+      script: [failure as never],
+      behaviors: { ses_1: { onRemove: () => new Promise<void>(() => {}) } },
+    });
+    const foundry = await makeFoundry(host);
+
+    const startedAt = Date.now();
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", budget: { maxDurationMs: 20 } }),
+    );
+
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("RUN_FAILED");
   });
 
   it("fails before starting when the budget is already exhausted", async () => {

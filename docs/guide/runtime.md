@@ -820,10 +820,12 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
   exceeded `dimension`, the `limit`, the `usage` that tripped it and the last
   64 KiB of output. A later success or interrupted event cannot turn the stop
   into a completed or aborted run.
-- **Duration.** A duration deadline races the event loop and wakes it directly.
-  It still cannot interrupt a host call that never returns (`prepare`,
-  `sessions.get`, session removal or repository capture); that call holds the
-  run until it settles (tracked as roadmap H12).
+- **Duration.** A duration deadline races host boot, model validation, run
+  preparation, session usage and repository capture. If one does not settle by
+  the deadline, the run fails `BUDGET_EXCEEDED`. Session removal is bounded
+  best-effort cleanup: an expired removal no longer holds the run, but it does
+  not replace the run's original outcome. Cleanup of a just-created session may
+  continue in the background.
 - **Caller abort wins.** If `input.signal` is aborted, the run reports
   `status: "aborted"`, not `BUDGET_EXCEEDED`. Budget stops are failures.
 - **Unreported usage.** `reported: true` means a usage source delivered values,

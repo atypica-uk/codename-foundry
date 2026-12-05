@@ -2,6 +2,13 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { CONTROL_CAPTURE_TIMEOUT_MS } from "../../isolated/src/control";
+import type {
+  RepoCapture as ImageRepoCapture,
+  RepoState as ImageRepoState,
+} from "../../isolated/src/repoCapture";
+import { DEFAULT_CAPTURE_TIMEOUT_MS } from "../../src/runtime/isolated/controlClient";
+import type { RepoCapture as HostRepoCapture, RepoState as HostRepoState } from "../../src/runtime/repoState";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const isolated = join(repoRoot, "isolated");
@@ -51,5 +58,14 @@ describe("isolated typecheck configuration", () => {
 
     expect(manifest.exports["."]).toBe("./index.js");
     expect(shim).toContain("../../guard/index.js");
+  });
+
+  it("keeps host and image repo-capture contracts in lockstep", () => {
+    const hostToImage: ImageRepoState = {} as HostRepoState;
+    const imageToHost: HostRepoState = {} as ImageRepoState;
+    const hostCaptureToImage: ImageRepoCapture = "all" as HostRepoCapture;
+    const imageCaptureToHost: HostRepoCapture = "all" as ImageRepoCapture;
+    expect([hostToImage, imageToHost, hostCaptureToImage, imageCaptureToHost]).toHaveLength(4);
+    expect(DEFAULT_CAPTURE_TIMEOUT_MS).toBe(CONTROL_CAPTURE_TIMEOUT_MS);
   });
 });

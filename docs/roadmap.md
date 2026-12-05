@@ -42,10 +42,8 @@ Nothing queued — pick the next item from `Next`.
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
 | H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
-| H12 | Budget duration deadline does not wake a hung host call (`prepare`, `sessions.get`, `remove`, capture) | H10 Task 3 review | — | S |
 | H13 | Strict shared budget tracker for a parallel group or verifier pool (currently branches share the group-start remainder and in-flight verifier runs can overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
-| H15 | A command whose descendant keeps stdout/stderr open delays completion until the timeout | H8a Task 1 review | — | S |
 
 ## Before going public
 
@@ -70,6 +68,15 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H15: Command completion now follows the direct child's exit instead of waiting
+  for detached descendants to close `stdout`/`stderr`. The process group is
+  killed and the streams get a short drain grace, so a descendant that keeps the
+  pipes open no longer delays the gate until its timeout
+  (H8a Task 1 review; #97).
+- H12: A duration budget deadline now races host preparation, session-usage
+  lookups, session removal and repository capture, so a hung host call cannot
+  hold the run past the deadline. A run that trips this way fails
+  `BUDGET_EXCEEDED`; cleanup is best-effort (H10 Task 3 review; #97).
 - H17: Verify nodes are allowed as `parallel` branches. A branch may read
   findings produced before the group, must use a distinct artifact name, runs its
   internal verifier pool inside the branch, and tags its events with
@@ -136,8 +143,8 @@ Nothing queued — pick the next item from `Next`.
   validation-only schemas, `command.*` events, guides, threat model and a gated
   isolated test that proves the host never ran the command (#72–#75). Command-
   outcome checks are already covered by `failOnError` and the `CommandResult`
-  exit status; verify and refute review findings is H8b. The descendant-output
-  stall is H15 and the timeout/abort executor teardown effect is FUP-20.
+  exit status; verify and refute review findings is H8b. The timeout/abort
+  executor teardown effect is FUP-20.
 - H4: Safe isolated defaults: isolated mode grants exactly the tools an agent
   declares and denies the rest; `write` permission rules normalize to `edit` in
   both modes; `permissions: []` is treated as omitted; an omitted `tools` list

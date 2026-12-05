@@ -44,6 +44,7 @@ export const GATE_OUTPUT_LIMIT_BYTES = 1_048_576;
 interface Capture {
   push(chunk: Buffer): void;
   text(): string;
+  markTruncated(): void;
   readonly truncated: boolean;
 }
 
@@ -86,6 +87,9 @@ function createCapture(): Capture {
       truncated = true;
     },
     text: () => Buffer.concat(chunks).toString("utf8"),
+    markTruncated() {
+      truncated = true;
+    },
     get truncated() {
       return truncated;
     },
@@ -224,6 +228,11 @@ export async function runHostCommand(input: CommandInput): Promise<CommandResult
     const stderr = createCapture();
     let settled = false;
     let timedOut = false;
+    let exited = false;
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    let openStreams = 0;
+    let drainTimer: NodeJS.Timeout | undefined;
 
     const killGroup = () => {
       if (child.pid === undefined) return;
@@ -238,14 +247,28 @@ export async function runHostCommand(input: CommandInput): Promise<CommandResult
 
     const cleanup = () => {
       if (timer !== undefined) clearTimeout(timer);
+      if (drainTimer !== undefined) clearTimeout(drainTimer);
       input.signal?.removeEventListener("abort", onAbort);
     };
 
-    const finish = (result: CommandResult) => {
+    const result = (): CommandResult => ({
+      command: input.command,
+      args,
+      cwd,
+      exitCode: timedOut ? null : exitCode,
+      signal: timedOut ? null : exitSignal,
+      timedOut,
+      stdout: stdout.text(),
+      stderr: stderr.text(),
+      truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
+      durationMs: Date.now() - startedAt,
+    });
+
+    const finish = (value: CommandResult) => {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve(result);
+      resolve(value);
     };
 
     const fail = (error: unknown) => {
@@ -255,31 +278,64 @@ export async function runHostCommand(input: CommandInput): Promise<CommandResult
       reject(error);
     };
 
+    const complete = () => {
+      if (settled) return;
+      finish(result());
+    };
+
+    const maybeComplete = () => {
+      if (!exited || settled) return;
+      if (openStreams === 0) {
+        complete();
+        return;
+      }
+      if (drainTimer !== undefined) return;
+      drainTimer = setTimeout(() => {
+        drainTimer = undefined;
+        if (openStreams > 0) {
+          stdout.markTruncated();
+          stderr.markTruncated();
+        }
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        openStreams = 0;
+        complete();
+      }, 250);
+    };
+
+    const trackStream = (stream: NodeJS.ReadableStream | null) => {
+      if (stream === null) return;
+      openStreams += 1;
+      stream.once("close", () => {
+        openStreams = Math.max(0, openStreams - 1);
+        maybeComplete();
+      });
+    };
+
     const onAbort = () => {
+      if (exited) {
+        maybeComplete();
+        return;
+      }
       killGroup();
       fail(abortError());
     };
 
     const timer = setTimeout(() => {
       if (settled) return;
+      if (exited) {
+        complete();
+        return;
+      }
       timedOut = true;
       killGroup();
-      finish({
-        command: input.command,
-        args,
-        cwd,
-        exitCode: null,
-        signal: null,
-        timedOut: true,
-        stdout: stdout.text(),
-        stderr: stderr.text(),
-        truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
-        durationMs: Date.now() - startedAt,
-      });
+      finish(result());
     }, timeoutMs);
 
     input.signal?.addEventListener("abort", onAbort, { once: true });
 
+    trackStream(child.stdout);
+    trackStream(child.stderr);
     child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
 
@@ -287,19 +343,22 @@ export async function runHostCommand(input: CommandInput): Promise<CommandResult
       fail(commandFailed(`Failed to run command "${input.command}"`, error));
     });
 
+    child.on("exit", (code, signal) => {
+      exited = true;
+      exitCode = code;
+      exitSignal = signal;
+      if (!settled && openStreams > 0) killGroup();
+      maybeComplete();
+    });
+
     child.on("close", (code, signal) => {
-      finish({
-        command: input.command,
-        args,
-        cwd,
-        exitCode: timedOut ? null : code,
-        signal: timedOut ? null : signal,
-        timedOut,
-        stdout: stdout.text(),
-        stderr: stderr.text(),
-        truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
-        durationMs: Date.now() - startedAt,
-      });
+      if (!exited) {
+        exited = true;
+        exitCode = code;
+        exitSignal = signal;
+      }
+      openStreams = 0;
+      maybeComplete();
     });
   });
 }
