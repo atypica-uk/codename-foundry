@@ -6,7 +6,7 @@
 
 # Function: intersectCapabilities()
 
-> **intersectCapabilities**(`a`?, `b`?): `undefined` \| [`CapabilitySet`](../interfaces/CapabilitySet.md)
+> **intersectCapabilities**(`a?`, `b?`): [`CapabilitySet`](../interfaces/CapabilitySet.md) \| `undefined`
 
 Intersects two capability sets into the narrowest set both permit.
 
@@ -27,4 +27,4 @@ value. Returns `undefined` only when both sets are omitted.
 
 ## Returns
 
-`undefined` \| [`CapabilitySet`](../interfaces/CapabilitySet.md)
+[`CapabilitySet`](../interfaces/CapabilitySet.md) \| `undefined`

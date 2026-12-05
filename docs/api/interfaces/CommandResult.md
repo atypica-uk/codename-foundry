@@ -38,13 +38,13 @@ Always the relative cwd, never a host or container path.
 
 ### exitCode
 
-> **exitCode**: `null` \| `number`
+> **exitCode**: `number` \| `null`
 
 ***
 
 ### signal
 
-> **signal**: `null` \| `string`
+> **signal**: `string` \| `null`
 
 ***
 

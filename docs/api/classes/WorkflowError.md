@@ -14,9 +14,9 @@ A workflow error: a `FoundryError` carrying the failing `stepID` when known.
 
 ## Constructors
 
-### new WorkflowError()
+### Constructor
 
-> **new WorkflowError**(`options`): [`WorkflowError`](WorkflowError.md)
+> **new WorkflowError**(`options`): `WorkflowError`
 
 #### Parameters
 
@@ -26,17 +26,17 @@ A workflow error: a `FoundryError` carrying the failing `stepID` when known.
 
 #### Returns
 
-[`WorkflowError`](WorkflowError.md)
+`WorkflowError`
 
 #### Overrides
 
-[`FoundryError`](FoundryError.md).[`constructor`](FoundryError.md#constructors)
+[`FoundryError`](FoundryError.md).[`constructor`](FoundryError.md#constructor)
 
 ## Properties
 
 ### ~effect/ErrorReporter/attributes?
 
-> `readonly` `optional` **~effect/ErrorReporter/attributes**: `ReadonlyRecord`\<`string`, `unknown`\>
+> `readonly` `optional` **~effect/ErrorReporter/attributes?**: `ReadonlyRecord`\<`string`, `unknown`\>
 
 Attach extra key/value metadata to this error.
 
@@ -50,13 +50,13 @@ unstable
 
 #### Inherited from
 
-[`FoundryError`](FoundryError.md).[`~effect/ErrorReporter/attributes`](FoundryError.md#~effect/errorreporter/attributes)
+[`FoundryError`](FoundryError.md).[`~effect/ErrorReporter/attributes`](FoundryError.md#effecterrorreporterattributes)
 
 ***
 
 ### ~effect/ErrorReporter/ignore?
 
-> `readonly` `optional` **~effect/ErrorReporter/ignore**: `boolean`
+> `readonly` `optional` **~effect/ErrorReporter/ignore?**: `boolean`
 
 Suppress reports for this error.
 
@@ -70,13 +70,13 @@ unstable
 
 #### Inherited from
 
-[`FoundryError`](FoundryError.md).[`~effect/ErrorReporter/ignore`](FoundryError.md#~effect/errorreporter/ignore)
+[`FoundryError`](FoundryError.md).[`~effect/ErrorReporter/ignore`](FoundryError.md#effecterrorreporterignore)
 
 ***
 
 ### ~effect/ErrorReporter/severity?
 
-> `readonly` `optional` **~effect/ErrorReporter/severity**: `Severity`
+> `readonly` `optional` **~effect/ErrorReporter/severity?**: `Severity`
 
 Override the severity level for this error.
 
@@ -90,33 +90,33 @@ unstable
 
 #### Inherited from
 
-[`FoundryError`](FoundryError.md).[`~effect/ErrorReporter/severity`](FoundryError.md#~effect/errorreporter/severity)
+[`FoundryError`](FoundryError.md).[`~effect/ErrorReporter/severity`](FoundryError.md#effecterrorreporterseverity)
 
 ***
 
 ### ~effect/Runtime/errorExitCode?
 
-> `readonly` `optional` **~effect/Runtime/errorExitCode**: `number`
+> `readonly` `optional` **~effect/Runtime/errorExitCode?**: `number`
 
 #### Inherited from
 
-[`FoundryError`](FoundryError.md).[`~effect/Runtime/errorExitCode`](FoundryError.md#~effect/runtime/errorexitcode)
+[`FoundryError`](FoundryError.md).[`~effect/Runtime/errorExitCode`](FoundryError.md#effectruntimeerrorexitcode)
 
 ***
 
 ### ~effect/Runtime/errorReported?
 
-> `readonly` `optional` **~effect/Runtime/errorReported**: `boolean`
+> `readonly` `optional` **~effect/Runtime/errorReported?**: `boolean`
 
 #### Inherited from
 
-[`FoundryError`](FoundryError.md).[`~effect/Runtime/errorReported`](FoundryError.md#~effect/runtime/errorreported)
+[`FoundryError`](FoundryError.md).[`~effect/Runtime/errorReported`](FoundryError.md#effectruntimeerrorreported)
 
 ***
 
 ### cause?
 
-> `optional` **cause**: `unknown`
+> `optional` **cause?**: `unknown`
 
 #### Inherited from
 
@@ -136,7 +136,7 @@ unstable
 
 ### details?
 
-> `readonly` `optional` **details**: [`Json`](../type-aliases/Json.md)
+> `readonly` `optional` **details?**: [`Json`](../type-aliases/Json.md)
 
 #### Inherited from
 
@@ -186,7 +186,7 @@ unstable
 
 ### stack?
 
-> `optional` **stack**: `string`
+> `optional` **stack?**: `string`
 
 #### Inherited from
 
@@ -196,7 +196,7 @@ unstable
 
 ### stepID?
 
-> `readonly` `optional` **stepID**: `string`
+> `readonly` `optional` **stepID?**: `string`
 
 ***
 
@@ -222,7 +222,7 @@ not capture any frames.
 
 ### captureStackTrace()
 
-> `static` **captureStackTrace**(`targetObject`, `constructorOpt`?): `void`
+> `static` **captureStackTrace**(`targetObject`, `constructorOpt?`): `void`
 
 Creates a `.stack` property on `targetObject`, which when accessed returns
 a string representing the location in the code at which

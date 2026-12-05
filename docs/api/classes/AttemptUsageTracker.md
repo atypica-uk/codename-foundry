@@ -15,19 +15,19 @@ form a fallback sum. Every field is the monotonic maximum of the sources.
 
 ## Constructors
 
-### new AttemptUsageTracker()
+### Constructor
 
-> **new AttemptUsageTracker**(`baseline`): [`AttemptUsageTracker`](AttemptUsageTracker.md)
+> **new AttemptUsageTracker**(`baseline`): `AttemptUsageTracker`
 
 #### Parameters
 
 ##### baseline
 
-`undefined` | [`SessionUsage`](../interfaces/SessionUsage.md)
+[`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`
 
 #### Returns
 
-[`AttemptUsageTracker`](AttemptUsageTracker.md)
+`AttemptUsageTracker`
 
 ## Methods
 
@@ -60,7 +60,7 @@ maximum of the final delta, the live snapshot and the fallback sum.
 
 ##### final
 
-`undefined` | [`SessionUsage`](../interfaces/SessionUsage.md)
+[`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`
 
 #### Returns
 

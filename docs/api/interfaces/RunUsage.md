@@ -12,19 +12,19 @@ Token/cost usage for a run.
 
 ### attempts?
 
-> `optional` **attempts**: `number`
+> `optional` **attempts?**: `number`
 
 ***
 
 ### cacheReadTokens?
 
-> `optional` **cacheReadTokens**: `number`
+> `optional` **cacheReadTokens?**: `number`
 
 ***
 
 ### cacheWriteTokens?
 
-> `optional` **cacheWriteTokens**: `number`
+> `optional` **cacheWriteTokens?**: `number`
 
 ***
 
@@ -36,7 +36,7 @@ Token/cost usage for a run.
 
 ### durationMs?
 
-> `optional` **durationMs**: `number`
+> `optional` **durationMs?**: `number`
 
 ***
 
@@ -48,7 +48,7 @@ Token/cost usage for a run.
 
 ### model?
 
-> `optional` **model**: `object`
+> `optional` **model?**: `object`
 
 #### modelID
 
@@ -68,28 +68,28 @@ Token/cost usage for a run.
 
 ### reasoningTokens?
 
-> `optional` **reasoningTokens**: `number`
+> `optional` **reasoningTokens?**: `number`
 
 ***
 
 ### reported?
 
-> `optional` **reported**: `boolean`
+> `optional` **reported?**: `boolean`
 
 ***
 
 ### tools?
 
-> `optional` **tools**: `Record`\<`string`, \{ `completed`: `number`; `failed`: `number`; `started`: `number`; \}\>
+> `optional` **tools?**: `Record`\<`string`, \{ `completed`: `number`; `failed`: `number`; `started`: `number`; \}\>
 
 ***
 
 ### totalTokens?
 
-> `optional` **totalTokens**: `number`
+> `optional` **totalTokens?**: `number`
 
 ***
 
 ### turns?
 
-> `optional` **turns**: `number`
+> `optional` **turns?**: `number`

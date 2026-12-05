@@ -16,7 +16,7 @@ empty `tools` or `paths` array denies all tools or file paths respectively.
 
 ### allowShell?
 
-> `optional` **allowShell**: `boolean`
+> `optional` **allowShell?**: `boolean`
 
 Set to `false` to remove the `shell` tool for the session.
 
@@ -24,7 +24,7 @@ Set to `false` to remove the `shell` tool for the session.
 
 ### paths?
 
-> `optional` **paths**: readonly `string`[]
+> `optional` **paths?**: readonly `string`[]
 
 Absolute host path roots the session may access with file tools; omitted means the run directory.
 
@@ -32,6 +32,6 @@ Absolute host path roots the session may access with file tools; omitted means t
 
 ### tools?
 
-> `optional` **tools**: readonly `string`[]
+> `optional` **tools?**: readonly `string`[]
 
 The tools the session may use, intersected with the agent manifest allowlist.

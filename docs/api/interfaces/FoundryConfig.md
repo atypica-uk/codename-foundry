@@ -12,7 +12,7 @@ The top-level configuration for `createFoundry`.
 
 ### agents?
 
-> `optional` **agents**: [`AgentsConfig`](../type-aliases/AgentsConfig.md)
+> `optional` **agents?**: [`AgentsConfig`](../type-aliases/AgentsConfig.md)
 
 ***
 
@@ -44,7 +44,7 @@ The top-level configuration for `createFoundry`.
 
 ### retry?
 
-> `optional` **retry**: `Partial`\<[`RetryConfig`](RetryConfig.md)\>
+> `optional` **retry?**: `Partial`\<[`RetryConfig`](RetryConfig.md)\>
 
 Retry policy for transient run failures; resolved against the defaults at creation.
 
@@ -52,18 +52,18 @@ Retry policy for transient run failures; resolved against the defaults at creati
 
 ### runtime?
 
-> `optional` **runtime**: [`RuntimeOptions`](../type-aliases/RuntimeOptions.md)
+> `optional` **runtime?**: [`RuntimeOptions`](../type-aliases/RuntimeOptions.md)
 
 ***
 
 ### tools?
 
-> `optional` **tools**: [`ToolDescriptor`](ToolDescriptor.md)[]
+> `optional` **tools?**: [`ToolDescriptor`](ToolDescriptor.md)[]
 
 ***
 
 ### validateModels?
 
-> `optional` **validateModels**: `boolean`
+> `optional` **validateModels?**: `boolean`
 
 Check every configured model against the host before the first run in a directory. Defaults to `true`.

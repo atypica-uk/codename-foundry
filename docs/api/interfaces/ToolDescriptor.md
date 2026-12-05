@@ -30,7 +30,7 @@ A foundation-authored tool: name, description, JSON-Schema input, and executor.
 
 ### namespace?
 
-> `optional` **namespace**: `string`
+> `optional` **namespace?**: `string`
 
 ## Methods
 

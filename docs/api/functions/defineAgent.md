@@ -30,27 +30,27 @@ Validates and returns an `AgentDescriptor`; throws `FoundryError("INVALID_DESCRI
 
 ### maxTokens?
 
-> `optional` **maxTokens**: `number`
+> `optional` **maxTokens?**: `number`
 
 ### metadata?
 
-> `optional` **metadata**: `Record`\<`string`, `unknown`\>
+> `optional` **metadata?**: `Record`\<`string`, `unknown`\>
 
 ### mode?
 
-> `optional` **mode**: `"primary"` \| `"subagent"`
+> `optional` **mode?**: `"primary"` \| `"subagent"`
 
 ### model?
 
-> `optional` **model**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
+> `optional` **model?**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
 
 ### name?
 
-> `optional` **name**: `string`
+> `optional` **name?**: `string`
 
 ### permissions?
 
-> `optional` **permissions**: `object`[]
+> `optional` **permissions?**: `object`[]
 
 ### system
 
@@ -58,8 +58,8 @@ Validates and returns an `AgentDescriptor`; throws `FoundryError("INVALID_DESCRI
 
 ### temperature?
 
-> `optional` **temperature**: `number`
+> `optional` **temperature?**: `number`
 
 ### tools?
 
-> `optional` **tools**: `string`[]
+> `optional` **tools?**: `string`[]

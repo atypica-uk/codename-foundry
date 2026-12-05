@@ -12,7 +12,7 @@ A declarative workflow definition.
 
 ### description?
 
-> `optional` **description**: `string`
+> `optional` **description?**: `string`
 
 ***
 
@@ -24,7 +24,7 @@ A declarative workflow definition.
 
 ### output?
 
-> `optional` **output**: `string` \| `string`[]
+> `optional` **output?**: `string` \| `string`[]
 
 ***
 

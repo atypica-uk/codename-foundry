@@ -12,7 +12,7 @@ The input to a harness-run command.
 
 ### args?
 
-> `optional` **args**: readonly `string`[]
+> `optional` **args?**: readonly `string`[]
 
 ***
 
@@ -24,7 +24,7 @@ The input to a harness-run command.
 
 ### cwd?
 
-> `optional` **cwd**: `string`
+> `optional` **cwd?**: `string`
 
 A path relative to `directory`; defaults to `"."`. An empty string is treated as `"."`.
 
@@ -40,12 +40,12 @@ The host run directory; `cwd` is resolved relative to it and confined to it.
 
 ### signal?
 
-> `optional` **signal**: `AbortSignal`
+> `optional` **signal?**: `AbortSignal`
 
 ***
 
 ### timeoutMs?
 
-> `optional` **timeoutMs**: `number`
+> `optional` **timeoutMs?**: `number`
 
 The command deadline; defaults to [DEFAULT\_GATE\_TIMEOUT\_MS](../variables/DEFAULT_GATE_TIMEOUT_MS.md).

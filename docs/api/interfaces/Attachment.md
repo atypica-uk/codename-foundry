@@ -12,7 +12,7 @@ A file attached to a run.
 
 ### mimeType?
 
-> `optional` **mimeType**: `string`
+> `optional` **mimeType?**: `string`
 
 ***
 

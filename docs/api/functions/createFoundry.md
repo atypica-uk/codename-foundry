@@ -6,7 +6,7 @@
 
 # Function: createFoundry()
 
-> **createFoundry**(`config`, `internals`): `Promise`\<[`Foundry`](../interfaces/Foundry.md)\>
+> **createFoundry**(`config`, `internals?`): `Promise`\<[`Foundry`](../interfaces/Foundry.md)\>
 
 Boots a `Foundry` from a config (host is started lazily on first run).
 
@@ -16,7 +16,7 @@ Boots a `Foundry` from a config (host is started lazily on first run).
 
 [`FoundryConfig`](../interfaces/FoundryConfig.md)
 
-### internals
+### internals?
 
 `FoundryInternals` = `{}`
 

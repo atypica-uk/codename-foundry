@@ -14,7 +14,7 @@ Creates a tracker for one attempt with the given session baseline.
 
 ### baseline
 
-`undefined` | [`SessionUsage`](../interfaces/SessionUsage.md)
+[`SessionUsage`](../interfaces/SessionUsage.md) \| `undefined`
 
 ## Returns
 

@@ -14,7 +14,7 @@ Resolves a `ModelRef` (or the policy default) to ordered concrete candidates.
 
 ### ref
 
-`undefined` | \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} | \{ `modelID`: `string`; `providerID`: `string`; \}
+\{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \} \| `undefined`
 
 ### policy
 

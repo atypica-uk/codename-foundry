@@ -18,7 +18,7 @@ The result of a workflow run.
 
 ### loops?
 
-> `optional` **loops**: `Record`\<`string`, \{ `converged`: `boolean`; `iterations`: `number`; \}\>
+> `optional` **loops?**: `Record`\<`string`, \{ `converged`: `boolean`; `iterations`: `number`; \}\>
 
 ***
 
@@ -36,7 +36,7 @@ The result of a workflow run.
 
 ### usage?
 
-> `optional` **usage**: [`RunUsage`](RunUsage.md)
+> `optional` **usage?**: [`RunUsage`](RunUsage.md)
 
 Aggregate usage for the workflow; always populated, optional so existing literals keep compiling.
 

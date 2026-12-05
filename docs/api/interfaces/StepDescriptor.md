@@ -19,7 +19,7 @@ skipped by `when`. The `type` discriminator may be omitted or set to `"step"`.
 
 ### budget?
 
-> `optional` **budget**: [`Budget`](Budget.md)
+> `optional` **budget?**: [`Budget`](Budget.md)
 
 Limits for this step's run, composed narrow-only with the remaining workflow budget.
 
@@ -27,7 +27,7 @@ Limits for this step's run, composed narrow-only with the remaining workflow bud
 
 ### capabilities?
 
-> `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md) \| (`ctx`) => [`CapabilitySet`](CapabilitySet.md)
+> `optional` **capabilities?**: [`CapabilitySet`](CapabilitySet.md) \| ((`ctx`) => [`CapabilitySet`](CapabilitySet.md))
 
 Narrow this step's capabilities; resolved after `when` and intersected with the workflow baseline.
 
@@ -35,7 +35,7 @@ Narrow this step's capabilities; resolved after `when` and intersected with the 
 
 ### capture?
 
-> `optional` **capture**: [`RepoCapture`](../type-aliases/RepoCapture.md)[] \| `"all"`
+> `optional` **capture?**: [`RepoCapture`](../type-aliases/RepoCapture.md)[] \| `"all"`
 
 Capture the repository state after this step and store it as the
 `<step.id>.repo` artifact. Isolated mode only: it is rejected at run time,
@@ -48,7 +48,7 @@ artifact. `"all"` selects every field.
 
 ### consumes?
 
-> `optional` **consumes**: `string`[]
+> `optional` **consumes?**: `string`[]
 
 ***
 
@@ -64,7 +64,7 @@ artifact. `"all"` selects every field.
 
 ***
 
-### prompt()
+### prompt
 
 > **prompt**: (`ctx`) => `string`
 
@@ -82,15 +82,15 @@ artifact. `"all"` selects every field.
 
 ### type?
 
-> `optional` **type**: `"step"`
+> `optional` **type?**: `"step"`
 
 The step discriminator: only `"step"` is accepted; any other `type` is rejected.
 
 ***
 
-### when()?
+### when?
 
-> `optional` **when**: (`ctx`) => `boolean`
+> `optional` **when?**: (`ctx`) => `boolean`
 
 #### Parameters
 

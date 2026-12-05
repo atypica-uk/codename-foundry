@@ -12,7 +12,7 @@ Input to a single agent run.
 
 ### budget?
 
-> `optional` **budget**: [`Budget`](Budget.md)
+> `optional` **budget?**: [`Budget`](Budget.md)
 
 Limits applied to the whole run, including retries and model fallback.
 
@@ -20,7 +20,7 @@ Limits applied to the whole run, including retries and model fallback.
 
 ### capabilities?
 
-> `optional` **capabilities**: [`CapabilitySet`](CapabilitySet.md)
+> `optional` **capabilities?**: [`CapabilitySet`](CapabilitySet.md)
 
 Narrow the agent manifest for this run; only supported in isolated mode.
 
@@ -28,7 +28,7 @@ Narrow the agent manifest for this run; only supported in isolated mode.
 
 ### capture?
 
-> `optional` **capture**: [`RepoCapture`](../type-aliases/RepoCapture.md)[] \| `"all"`
+> `optional` **capture?**: [`RepoCapture`](../type-aliases/RepoCapture.md)[] \| `"all"`
 
 Capture repository state after a successful run; only supported in
 isolated mode. `"all"` selects every field.
@@ -37,19 +37,19 @@ isolated mode. `"all"` selects every field.
 
 ### directory?
 
-> `optional` **directory**: `string`
+> `optional` **directory?**: `string`
 
 ***
 
 ### files?
 
-> `optional` **files**: [`Attachment`](Attachment.md)[]
+> `optional` **files?**: [`Attachment`](Attachment.md)[]
 
 ***
 
 ### model?
 
-> `optional` **model**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
+> `optional` **model?**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
 
 Overrides the agent's model for this run, resolved through the model
 policy. Shape-validated at run time; availability is checked when the
@@ -67,10 +67,10 @@ policy or an agent descriptor.
 
 ### sessionID?
 
-> `optional` **sessionID**: `string`
+> `optional` **sessionID?**: `string`
 
 ***
 
 ### signal?
 
-> `optional` **signal**: `AbortSignal`
+> `optional` **signal?**: `AbortSignal`

@@ -18,9 +18,9 @@ The single normalized error type thrown across the foundation.
 
 ## Constructors
 
-### new FoundryError()
+### Constructor
 
-> **new FoundryError**(`options`): [`FoundryError`](FoundryError.md)
+> **new FoundryError**(`options`): `FoundryError`
 
 #### Parameters
 
@@ -30,7 +30,7 @@ The single normalized error type thrown across the foundation.
 
 #### Returns
 
-[`FoundryError`](FoundryError.md)
+`FoundryError`
 
 #### Overrides
 
@@ -40,7 +40,7 @@ The single normalized error type thrown across the foundation.
 
 ### ~effect/ErrorReporter/attributes?
 
-> `readonly` `optional` **~effect/ErrorReporter/attributes**: `ReadonlyRecord`\<`string`, `unknown`\>
+> `readonly` `optional` **~effect/ErrorReporter/attributes?**: `ReadonlyRecord`\<`string`, `unknown`\>
 
 Attach extra key/value metadata to this error.
 
@@ -60,7 +60,7 @@ unstable
 
 ### ~effect/ErrorReporter/ignore?
 
-> `readonly` `optional` **~effect/ErrorReporter/ignore**: `boolean`
+> `readonly` `optional` **~effect/ErrorReporter/ignore?**: `boolean`
 
 Suppress reports for this error.
 
@@ -80,7 +80,7 @@ unstable
 
 ### ~effect/ErrorReporter/severity?
 
-> `readonly` `optional` **~effect/ErrorReporter/severity**: `Severity`
+> `readonly` `optional` **~effect/ErrorReporter/severity?**: `Severity`
 
 Override the severity level for this error.
 
@@ -100,7 +100,7 @@ unstable
 
 ### ~effect/Runtime/errorExitCode?
 
-> `readonly` `optional` **~effect/Runtime/errorExitCode**: `number`
+> `readonly` `optional` **~effect/Runtime/errorExitCode?**: `number`
 
 #### Inherited from
 
@@ -110,7 +110,7 @@ unstable
 
 ### ~effect/Runtime/errorReported?
 
-> `readonly` `optional` **~effect/Runtime/errorReported**: `boolean`
+> `readonly` `optional` **~effect/Runtime/errorReported?**: `boolean`
 
 #### Inherited from
 
@@ -120,7 +120,7 @@ unstable
 
 ### cause?
 
-> `optional` **cause**: `unknown`
+> `optional` **cause?**: `unknown`
 
 #### Inherited from
 
@@ -136,7 +136,7 @@ unstable
 
 ### details?
 
-> `readonly` `optional` **details**: [`Json`](../type-aliases/Json.md)
+> `readonly` `optional` **details?**: [`Json`](../type-aliases/Json.md)
 
 ***
 
@@ -174,7 +174,7 @@ unstable
 
 ### stack?
 
-> `optional` **stack**: `string`
+> `optional` **stack?**: `string`
 
 #### Inherited from
 
@@ -204,7 +204,7 @@ not capture any frames.
 
 ### captureStackTrace()
 
-> `static` **captureStackTrace**(`targetObject`, `constructorOpt`?): `void`
+> `static` **captureStackTrace**(`targetObject`, `constructorOpt?`): `void`
 
 Creates a `.stack` property on `targetObject`, which when accessed returns
 a string representing the location in the code at which

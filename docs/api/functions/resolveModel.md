@@ -14,7 +14,7 @@ Resolves a `ModelRef` (or the policy default) to its first concrete `{ providerI
 
 ### ref
 
-`undefined` | \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} | \{ `modelID`: `string`; `providerID`: `string`; \}
+\{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \} \| `undefined`
 
 ### policy
 

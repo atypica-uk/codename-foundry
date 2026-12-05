@@ -6,6 +6,6 @@
 
 # Type Alias: RunStatus
 
-> **RunStatus**: `"completed"` \| `"aborted"` \| `"failed"`
+> **RunStatus** = `"completed"` \| `"aborted"` \| `"failed"`
 
 Terminal status of a run.
