@@ -5,8 +5,9 @@ import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment } from "../runtime/events";
 import { validateRepoCapture, type RepoCapture } from "../runtime/repoState";
 import { MAX_GATE_TIMEOUT_MS } from "../runtime/command";
+import { modelRefSchema, type ModelRef } from "../descriptors/model";
 import type { ArtifactSpec } from "./artifacts";
-import type { VerifyPromptContext } from "./verify";
+import type { FindingsResolver, VerifyPromptContext } from "./verify";
 
 /** Input to a workflow run. */
 export interface WorkflowInput {
@@ -78,12 +79,22 @@ export interface VerifyDescriptor {
   type: "verify";
   id: string;
   agent: string;
-  /** The findings artifact name: a `string[]` or `{ findings: string[] }`. */
-  findings: string;
+  /**
+   * The findings artifact name, or a resolver that computes findings from the
+   * current context. The resolver result must be a `string[]` or
+   * `{ findings: string[] }`.
+   */
+  findings: string | FindingsResolver;
   /** The aggregate artifact; `schema` is validation-only. */
   produces: ArtifactSpec;
   /** Builds the scenario for one finding; the framework appends the reply suffix. */
   prompt?: (ctx: VerifyPromptContext) => string;
+  /**
+   * Overrides the verifier agent's model for this node's runs. In isolated mode
+   * the model must already be configured through the policy or an agent
+   * descriptor.
+   */
+  model?: ModelRef;
   /** Confirm findings (default) or actively try to refute them. */
   mode?: "verify" | "refute";
   /** The verifier pool bound; an integer from 1 to 16, default 4. */
@@ -317,13 +328,17 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     if (typeof verify.agent !== "string" || verify.agent.length === 0) {
       invalid(`Verify "${verify.id}" requires an agent`);
     }
-    if (typeof verify.findings !== "string" || verify.findings.length === 0) {
-      invalid(`Verify "${verify.id}" requires a findings artifact name`);
-    }
-    if (!available.has(verify.findings)) {
-      invalid(
-        `Verify "${verify.id}" reads findings artifact "${verify.findings}" which is not available`,
-      );
+    if (typeof verify.findings === "string") {
+      if (verify.findings.length === 0) {
+        invalid(`Verify "${verify.id}" requires a findings artifact name or resolver`);
+      }
+      if (!available.has(verify.findings)) {
+        invalid(
+          `Verify "${verify.id}" reads findings artifact "${verify.findings}" which is not available`,
+        );
+      }
+    } else if (typeof verify.findings !== "function") {
+      invalid(`Verify "${verify.id}" findings must be an artifact name or a resolver function`);
     }
     if (
       !verify.produces ||
@@ -332,13 +347,16 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     ) {
       invalid(`Verify "${verify.id}" requires produces.name`);
     }
-    if (verify.produces.name === verify.findings) {
+    if (typeof verify.findings === "string" && verify.produces.name === verify.findings) {
       invalid(
         `Verify "${verify.id}" cannot overwrite its findings artifact "${verify.findings}"`,
       );
     }
     if (verify.prompt !== undefined && typeof verify.prompt !== "function") {
       invalid(`Verify "${verify.id}" prompt must be a function`);
+    }
+    if (verify.model !== undefined && !modelRefSchema.safeParse(verify.model).success) {
+      invalid(`Verify "${verify.id}" model must be a tier or an explicit provider/model pair`);
     }
     if (
       verify.mode !== undefined &&
@@ -385,6 +403,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       "produces",
       "prompt",
       "mode",
+      "model",
       "concurrency",
       "capabilities",
       "budget",

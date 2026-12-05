@@ -744,6 +744,54 @@ describe("runVerifiers", () => {
     expect(outcome.error.details).toMatchObject({ index: 0 });
   });
 
+  it("returns VERIFY_FAILED with captured usage when a run throws unexpectedly", async () => {
+    const { foundry, calls } = fakeFoundry(() =>
+      completed(verdict("confirmed", "real"), usageWith(2, 3)),
+    );
+
+    const outcome = await runVerifiers({
+      foundry,
+      agent: "verifier",
+      findings: ["a", "b"],
+      mode: "verify",
+      context: context(),
+      scenario: (ctx) =>
+        ctx.index === 0 ? ctx.finding : (undefined as unknown as string),
+      concurrency: 1,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok || outcome.aborted) return;
+    expect(outcome.error.code).toBe("VERIFY_FAILED");
+    expect(outcome.error.details).toMatchObject({ index: 1 });
+    expect(outcome.usage.totalTokens).toBe(5);
+  });
+
+  it("returns VERIFY_FAILED instead of throwing for a malformed pool input", async () => {
+    const { foundry, calls } = fakeFoundry(() =>
+      completed(verdict("confirmed", "real")),
+    );
+
+    const outcome = await runVerifiers({
+      foundry,
+      agent: "verifier",
+      findings: null as never,
+      mode: "verify",
+      context: context(),
+      scenario: (ctx) => ctx.finding,
+      concurrency: 1,
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok || outcome.aborted) return;
+    expect(outcome.error.code).toBe("VERIFY_FAILED");
+    expect(outcome.error.kind).toBe("environment");
+    expect(outcome.error.retryable).toBe(false);
+    expect(outcome.usage.totalTokens).toBe(0);
+  });
+
   it("forwards a caller abort to in-flight runs and keeps their usage", async () => {
     const controller = new AbortController();
     const started = deferred();

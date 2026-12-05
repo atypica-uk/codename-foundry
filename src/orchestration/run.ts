@@ -594,7 +594,11 @@ async function* executeVerify(
 
   let findings: string[];
   try {
-    findings = parseFindings(readContext[verify.findings]);
+    const source =
+      typeof verify.findings === "function"
+        ? verify.findings({ input, artifacts: readContext })
+        : readContext[verify.findings];
+    findings = parseFindings(source);
   } catch (error) {
     const cause = isFoundryError(error) ? error : undefined;
     const failure = new WorkflowError({
@@ -719,6 +723,7 @@ async function* executeVerify(
     mode,
     context: { input, artifacts: readContext },
     scenario: (ctx) => (verify.prompt ? verify.prompt(ctx) : defaultVerifyPrompt(ctx, ctx.mode)),
+    model: verify.model,
     directory: input.directory,
     files: input.files,
     signal: input.signal,
@@ -746,27 +751,7 @@ async function* executeVerify(
 
   for await (const event of queue.drain()) yield event;
 
-  let outcome: VerifyOutcome;
-  try {
-    outcome = await pool;
-  } catch (error) {
-    const failure = new WorkflowError({
-      code: "VERIFY_FAILED",
-      kind: "environment",
-      retryable: false,
-      message: error instanceof Error ? error.message : String(error),
-      cause: error,
-      stepID: verify.id,
-    });
-    yield {
-      type: "verify.failed",
-      workflowID: workflow.id,
-      verifyID: verify.id,
-      error: failure,
-      ...tagFields,
-    };
-    return { outcome: "failed", error: failure };
-  }
+  const outcome: VerifyOutcome = await pool;
 
   if (!outcome.ok) {
     if (outcome.aborted) {

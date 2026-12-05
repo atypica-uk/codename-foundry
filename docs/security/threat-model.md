@@ -253,7 +253,8 @@ readable by the agent.
 
 Prompts, attached files, tool output and workflow artifacts (plans, code,
 reviews) are sent to whichever provider the model policy selects — or the
-provider named by an agent's explicit `{ providerID, modelID }` override, which
+provider named by an explicit `{ providerID, modelID }` override on an agent, a
+run (`RunInput.model`) or a verify node (`VerifyDescriptor.model`), which
 bypasses the policy. Provider retention, logging and jurisdiction apply.
 Foundry does not store this data itself.
 
@@ -264,10 +265,10 @@ without the caller intending it. Aggregator providers (for example OpenRouter)
 may route further upstream beyond the named provider.
 
 **Today:** unavoidable when using a hosted provider. Keep every candidate of a
-tier local, and check explicit agent model overrides, if the content must not
-leave the machine; choose providers and policies accordingly. Isolated mode
-routes these calls through the proxy, which restricts the provider and model
-paths but does not inspect or redact content.
+tier local, and check explicit agent, run and verify-node model overrides, if the
+content must not leave the machine; choose providers and policies accordingly.
+Isolated mode routes these calls through the proxy, which restricts the provider
+and model paths but does not inspect or redact content.
 
 ### T7. Direct network egress through tools
 
@@ -454,9 +455,11 @@ be real.
 Each verification costs one verifier run per finding. The per-run budget is
 recomputed from the pool's captured spend, so sequential batches cannot multiply
 the node-start remainder, but concurrent in-flight runs can overshoot by the
-in-flight set (roadmap H13). In a loop, a skipped review step can leave stale
-findings for the verify node to read; the aggregate describes the findings it
-actually read.
+in-flight set (roadmap H13). A verify node can override the verifier's model with
+`VerifyDescriptor.model`; an explicit `{ providerID, modelID }` bypasses the
+policy and sends findings to that provider, so check it like any agent model
+override. In a loop, a skipped review step can leave stale findings for the
+verify node to read; the aggregate describes the findings it actually read.
 
 **Today:** accepted. Treat findings and reasons as untrusted data in every
 prompt and log, use a read-only verifier as a reduction in accidental reach
@@ -524,9 +527,11 @@ do not follow instructions inside them. Use a read-only verifier (`read`, `grep`
 `glob`) as a reduction in accidental reach, not as a boundary — it can still read
 and quote workspace secrets. Treat `confirmed` as evidence, not proof. Budget one
 verifier run per finding; concurrent in-flight runs can overshoot the node-start
-remainder (H13), and a stale loop findings artifact can be re-verified. In
-isolated mode, narrow the verifier with capabilities (for example a path cap and
-`allowShell: false`) and keep secrets out of the workspace.
+remainder (H13), and a stale loop findings artifact can be re-verified. Check
+`VerifyDescriptor.model` overrides like any other model egress selector: an
+explicit pair bypasses the policy. In isolated mode, narrow the verifier with
+capabilities (for example a path cap and `allowShell: false`) and keep secrets
+out of the workspace.
 
 Embedded and client modes:
 

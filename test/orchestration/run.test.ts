@@ -83,7 +83,7 @@ function usageWith(
 
 function verifyNode(
   id: string,
-  findings: string,
+  findings: VerifyDescriptor["findings"],
   produces: string,
   extra: Partial<Omit<VerifyDescriptor, "type" | "id" | "findings" | "produces">> = {},
 ): VerifyDescriptor {
@@ -2780,6 +2780,131 @@ describe("streamWorkflow verify", () => {
     expect(result?.artifacts.verified).toEqual(aggregate);
     expect(result?.output).toEqual(aggregate);
     expect(result?.usage).toMatchObject({ totalTokens: 30, turns: 2, reported: true });
+  });
+
+  it("computes findings with a resolver", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.object({ issues: z.array(z.string()) }) },
+          prompt: () => "review",
+        },
+        verifyNode(
+          "check",
+          ({ artifacts }) => ({ findings: (artifacts.review as { issues: string[] }).issues }),
+          "verified",
+          { prompt: (ctx) => ctx.finding },
+        ),
+      ],
+    });
+    const { foundry, calls } = fakeFoundry(
+      {},
+      {
+        stream: {
+          reviewer: () => completed('{"issues":["alpha","beta"]}'),
+          verifier: (_agent, input) => [
+            verdictEvent(input.prompt.startsWith("alpha") ? "confirmed" : "refuted", "reason"),
+          ],
+        },
+      },
+    );
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(calls.filter((call) => call.agent === "verifier")).toHaveLength(2);
+    expect(result.artifacts.verified).toMatchObject({
+      confirmed: ["alpha"],
+      refuted: ["beta"],
+    });
+  });
+
+  it("fails ARTIFACT_VALIDATION_FAILED when a findings resolver throws", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "review", agent: "reviewer", produces: { name: "review" }, prompt: () => "review" },
+        verifyNode(
+          "check",
+          () => {
+            throw new Error("bad resolver");
+          },
+          "verified",
+        ),
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({ reviewer: completed("anything") });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "verify.failed");
+    if (failure?.type !== "verify.failed") throw new Error("expected verify.failed");
+    expect(failure.error.code).toBe("ARTIFACT_VALIDATION_FAILED");
+    expect(failure.error.message).toContain("bad resolver");
+    expect(calls.filter((call) => call.agent === "verifier")).toHaveLength(0);
+  });
+
+  it("fails ARTIFACT_VALIDATION_FAILED when a resolver returns malformed findings", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        { id: "review", agent: "reviewer", produces: { name: "review" }, prompt: () => "review" },
+        verifyNode("check", () => ({ findings: [1] as never }), "verified"),
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({ reviewer: completed("anything") });
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    const failure = events.find((event) => event.type === "verify.failed");
+    if (failure?.type !== "verify.failed") throw new Error("expected verify.failed");
+    expect(failure.error.code).toBe("ARTIFACT_VALIDATION_FAILED");
+    expect(failure.error.message).toContain("entry 0");
+    expect(calls.filter((call) => call.agent === "verifier")).toHaveLength(0);
+  });
+
+  it("passes a verifier model override to every run", async () => {
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [
+        {
+          id: "review",
+          agent: "reviewer",
+          produces: { name: "review", schema: z.array(z.string()) },
+          prompt: () => "review",
+        },
+        verifyNode("check", "review", "verified", {
+          model: { providerID: "openai", modelID: "gpt-5" },
+          prompt: (ctx) => ctx.finding,
+        }),
+      ],
+    });
+    const { foundry, calls } = fakeFoundry(
+      {},
+      {
+        stream: {
+          reviewer: () => completed('["a","b"]'),
+          verifier: (_agent, input) => [verdictEvent("confirmed", input.prompt)],
+        },
+      },
+    );
+
+    await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    const verifierCalls = calls.filter((call) => call.agent === "verifier");
+    expect(verifierCalls).toHaveLength(2);
+    expect(verifierCalls.map((call) => call.input.model)).toEqual([
+      { providerID: "openai", modelID: "gpt-5" },
+      { providerID: "openai", modelID: "gpt-5" },
+    ]);
   });
 
   it("stores the full aggregate even when produces.schema is a subset", async () => {

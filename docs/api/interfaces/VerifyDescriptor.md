@@ -42,9 +42,11 @@ The verifier pool bound; an integer from 1 to 16, default 4.
 
 ### findings
 
-> **findings**: `string`
+> **findings**: `string` \| [`FindingsResolver`](../type-aliases/FindingsResolver.md)
 
-The findings artifact name: a `string[]` or `{ findings: string[] }`.
+The findings artifact name, or a resolver that computes findings from the
+current context. The resolver result must be a `string[]` or
+`{ findings: string[] }`.
 
 ***
 
@@ -59,6 +61,16 @@ The findings artifact name: a `string[]` or `{ findings: string[] }`.
 > `optional` **mode**: `"verify"` \| `"refute"`
 
 Confirm findings (default) or actively try to refute them.
+
+***
+
+### model?
+
+> `optional` **model**: \{ `tier`: `"fast"` \| `"balanced"` \| `"powerful"`; \} \| \{ `modelID`: `string`; `providerID`: `string`; \}
+
+Overrides the verifier agent's model for this node's runs. In isolated mode
+the model must already be configured through the policy or an agent
+descriptor.
 
 ***
 

@@ -1,4 +1,4 @@
-import type { ConcreteModel } from "../descriptors/model";
+import type { ConcreteModel, ModelRef } from "../descriptors/model";
 import type { Json } from "../types";
 import type { Budget } from "./budget";
 import type { CapabilitySet } from "./capabilities";
@@ -18,6 +18,14 @@ export interface RunInput {
   files?: Attachment[];
   sessionID?: string;
   signal?: AbortSignal;
+  /**
+   * Overrides the agent's model for this run, resolved through the model
+   * policy. Shape-validated at run time; availability is checked when the
+   * session switches model, and the override is not part of the startup model
+   * check. In isolated mode the model must already be configured through the
+   * policy or an agent descriptor.
+   */
+  model?: ModelRef;
   /** Narrow the agent manifest for this run; only supported in isolated mode. */
   capabilities?: CapabilitySet;
   /**

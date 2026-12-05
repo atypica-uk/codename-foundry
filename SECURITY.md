@@ -181,9 +181,12 @@ read-only verifier is a convention, not a boundary: it can read files it can
 reach (including workspace secrets) and quote them in `reason`, and confirmation
 is evidence, not proof. Each verification costs one verifier run per finding; the
 per-run budget is recomputed from the pool's spend, but concurrent in-flight runs
-can overshoot. In isolated mode, narrow the verifier's capabilities and keep
-secrets out of the workspace; a skipped review step in a loop can leave stale
-findings to verify.
+can overshoot. A verify node can override the verifier's model with
+`VerifyDescriptor.model`, and a run can override its agent's with
+`RunInput.model`; an explicit `{ providerID, modelID }` pair bypasses the policy,
+so check it as a data-egress selector. In isolated mode, narrow the verifier's
+capabilities and keep secrets out of the workspace; a skipped review step in a
+loop can leave stale findings to verify.
 
 If you need stronger isolation than that, use a disposable host or VM you
 control, keep secrets out of the mounted workspace, build the image from this

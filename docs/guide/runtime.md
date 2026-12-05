@@ -685,6 +685,16 @@ resolveModels({ tier: "balanced" }, modelPolicy); // both balanced models, in or
 resolveModel({ tier: "balanced" }, modelPolicy);  // { providerID: "anthropic", modelID: "claude-sonnet-4" }
 ```
 
+A run can override its agent's model with `RunInput.model`, using the same
+`ModelRef` rules and policy resolution. A verify node exposes the same override
+as `VerifyDescriptor.model` for every verifier run in the node. The override is
+shape-validated at run time; availability is checked when the session switches
+model, and it is not part of the startup model list check. Tier refs keep their
+fallback list; an explicit `{ providerID, modelID }` bypasses the policy like an
+agent override. In isolated mode the model must already be configured through the
+policy or an agent descriptor, because the container manifest is built at
+startup.
+
 ## Retries and fallback
 
 A run resolves its candidate list once. Each candidate gets up to

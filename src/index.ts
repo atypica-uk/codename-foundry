@@ -112,6 +112,8 @@ export type { WorkflowInput, WorkflowResult, WorkflowEvent } from "./orchestrati
 export type { ArtifactSpec } from "./orchestration/artifacts";
 export {
   FindingVerdict,
+  type FindingsInput,
+  type FindingsResolver,
   type VerifyResult,
   type VerifyPromptContext,
 } from "./orchestration/verify";

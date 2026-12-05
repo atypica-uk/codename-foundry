@@ -47,9 +47,6 @@ Nothing queued — pick the next item from `Next`.
 | H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H15 | A command whose descendant keeps stdout/stderr open delays completion until the timeout | H8a Task 1 review | — | S |
 | H17 | Verify nodes inside `parallel` groups (currently rejected) | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | M |
-| H18 | Findings resolver: compute findings from artifacts instead of a static artifact name | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | S |
-| H19 | Per-verifier model selection beyond the `agent` descriptor | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | S |
-| H20 | A verifier pool rejection maps to `VERIFY_FAILED` without usage; make `runVerifiers` non-throwing or preserve usage | H8b Task 2 review | — | S |
 
 ## Before going public
 
@@ -70,6 +67,24 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H20: `runVerifiers` never throws: an unexpected internal failure is returned as
+  a non-retryable `VERIFY_FAILED` outcome with the usage captured so far, and a
+  per-run catch aborts the pool and waits for in-flight runs
+  (H8b Task 2 review; #82).
+- H19: Verify nodes accept `model?: ModelRef`, which overrides the verifier
+  agent's model for every run in the node. `RunInput.model` exposes the same
+  per-run override, resolved through the model policy, shape-validated at run
+  time and still using tier fallback for `{ tier }` refs; explicit pairs bypass
+  the policy
+  ([verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals);
+  #82).
+- H18: `VerifyDescriptor.findings` accepts a synchronous resolver function in
+  addition to a static artifact name. The resolver receives the
+  `WorkflowContext` and returns `string[]` or `{ findings: string[] }`; a throw
+  or malformed result fails with `ARTIFACT_VALIDATION_FAILED` before any verifier
+  starts
+  ([verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals);
+  #82).
 - F9: Agent-library defaults: the Reviewer runs on the `powerful` tier, and the
   Engineer is instructed to run the project's tests, typechecker and linter where
   available and to report when no checks exist rather than claim they passed
@@ -102,8 +117,7 @@ Nothing queued — pick the next item from `Next`.
   the `CommandResult` exit status; H8b verifies review findings instead. The
   per-run budget is recomputed from pool spend, but concurrent in-flight runs can
   overshoot by the in-flight set; strict shared tracking is H13. Deferred:
-  verify in `parallel` (H17), a findings resolver (H18),
-  per-verifier model selection (H19), and a pool-rejection usage gap (H20).
+  verify in `parallel` (H17).
 - H8a: Harness-run command gates: a `type: "command"` workflow node and
   `Foundry.runCommand` execute in the mode's trust domain (embedded host,
   isolated `docker exec` inside the agent container, client rejected), with a
