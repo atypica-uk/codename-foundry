@@ -1,19 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { sourceRevision } from "../support/imageRevision";
 import { z } from "zod";
 import type { WorkflowEvent } from "../../src/orchestration/events";
 import type { VerifyResult } from "../../src/orchestration/verify";
@@ -173,27 +174,8 @@ function dockerAvailable(): boolean {
   }
 }
 
-function hashDirectory(directory: string, root: string, hash: ReturnType<typeof createHash>): void {
-  const entries = readdirSync(directory, { withFileTypes: true }).sort((left, right) =>
-    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
-  );
-  for (const entry of entries) {
-    if (entry.name === "node_modules" || entry.name === "dist") continue;
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      hashDirectory(path, root, hash);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    hash.update(relative(root, path));
-    hash.update(readFileSync(path));
-  }
-}
-
 function imageSourceRevision(): string {
-  const hash = createHash("sha256");
-  hashDirectory(isolatedRoot, isolatedRoot, hash);
-  return hash.digest("hex").slice(0, 24);
+  return sourceRevision([isolatedRoot, join(repoRoot, "src/runtime/isolated")], repoRoot);
 }
 
 function imageLabel(tag: string, name: string): string | undefined {
@@ -519,8 +501,20 @@ describeIntegration("isolated container integration", () => {
         {
           commandTimeoutMs: 180_000,
           readiness: { timeoutMs: 60_000, intervalMs: 250 },
-          ipcRoots: [tmpdir()],
+          ipcRoots: [realpathSync("/tmp")],
         },
+      );
+
+      execFileSync(
+        "docker",
+        [
+          "exec",
+          resolved.proxyName,
+          "node",
+          "-e",
+          "require('node:dns').lookup('host.docker.internal', (error) => process.exit(error ? 1 : 0))",
+        ],
+        { stdio: "ignore", timeout: 15_000 },
       );
 
       startStub({

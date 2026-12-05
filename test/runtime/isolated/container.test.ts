@@ -297,6 +297,8 @@ describe("startContainerSet", () => {
       `foundry.owner=${OWNER_PID}`,
       "--network",
       resolved.networkName,
+      "--add-host",
+      "host.docker.internal:host-gateway",
       "--user",
       `${UID}:${GID}`,
       "--read-only",
