@@ -26,7 +26,21 @@ const CAPTURE_REQUEST_GRACE_MS = 5_000;
 const MAX_CAPTURE_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 /** The session identifier shape accepted by the control server. */
-const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+/** The session identifier shape accepted by the control server. */
+export const CONTROL_SESSION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/** The maximum accepted control session identifier length. */
+export const CONTROL_MAX_SESSION_ID_LENGTH = 128;
+
+/** Narrows a value to an acceptable control session identifier. */
+export function isValidControlSessionID(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= CONTROL_MAX_SESSION_ID_LENGTH &&
+    CONTROL_SESSION_ID_PATTERN.test(value)
+  );
+}
 
 /** Construction options for a host control client. */
 export interface ControlClientOptions {
@@ -107,7 +121,7 @@ function responseErrorDetail(response: ControlResponse): string {
 }
 
 function assertSessionID(sessionID: string): void {
-  if (!SESSION_ID_PATTERN.test(sessionID)) {
+  if (!isValidControlSessionID(sessionID)) {
     throw controlFailed(
       "RUN_FAILED",
       `Invalid control session id: ${JSON.stringify(sessionID)}`,

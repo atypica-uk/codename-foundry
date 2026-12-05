@@ -204,7 +204,7 @@ function ensureImage(): string {
       "--label",
       `foundry.source=${revision}`,
     ],
-    { stdio: "inherit", timeout: 540_000 },
+    { stdio: "inherit", timeout: 780_000 },
   );
   return revision;
 }
@@ -954,7 +954,7 @@ describeIntegration("isolated container integration", () => {
       }
       rmSync(workspace, { recursive: true, force: true });
     }
-  }, 600_000);
+  }, 1200_000);
 
   it("enforces per-turn capabilities through createFoundry and runWorkflow", async () => {
     ensureImage();
@@ -1399,7 +1399,7 @@ describeIntegration("isolated container integration", () => {
       }
       rmSync(workspace, { recursive: true, force: true });
     }
-  }, 600_000);
+  }, 900_000);
 
   it("runs command gates in the container and never on the host", async () => {
     ensureImage();
@@ -1664,7 +1664,7 @@ describeIntegration("isolated container integration", () => {
       rmSync(marker, { force: true });
       rmSync(workspace, { recursive: true, force: true });
     }
-  }, 600_000);
+  }, 900_000);
 
   it("captures repository state through a workflow step and a direct run", async () => {
     ensureImage();
@@ -1835,5 +1835,5 @@ describeIntegration("isolated container integration", () => {
       }
       rmSync(workspace, { recursive: true, force: true });
     }
-  }, 600_000);
+  }, 900_000);
 });

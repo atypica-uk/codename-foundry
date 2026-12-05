@@ -32,6 +32,8 @@ ARG FOUNDRY_GID=1000
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ca-certificates ripgrep \
   && rm -rf /var/lib/apt/lists/* \
+  && npm install -g pnpm@9.15.9 --ignore-scripts --no-audit --no-fund \
+  && npm cache clean --force \
   && (getent group "${FOUNDRY_GID}" >/dev/null || groupadd --gid "${FOUNDRY_GID}" foundry) \
   && useradd --uid "${FOUNDRY_UID}" --gid "${FOUNDRY_GID}" --non-unique --create-home --home-dir /home/foundry --shell /usr/sbin/nologin foundry
 
@@ -56,7 +58,8 @@ RUN test -f /opt/foundry/plugins/guard/index.js \
   && test -f /opt/foundry/capabilityState.js \
   && test -f /opt/foundry/handshake.js \
   && test -f /opt/foundry/repoCapture.js \
-  && command -v rg
+  && command -v rg \
+  && command -v pnpm
 
 ENV FOUNDRY_ROLE=agent \
     HOME=/home/foundry \

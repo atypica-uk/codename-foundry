@@ -345,6 +345,14 @@ describe("isShellDenied", () => {
     expect(isShellDenied("rm -rf dist", 0, nestedContext)).toBe(false);
     expect(isShellDenied("rm -rf -- foo", 0, nestedContext)).toBe(false);
     expect(isShellDenied("rm -rf .", 0, nestedContext)).toBe(false);
+    expect(isShellDenied("rm -rf 'cost$file'", 0, context)).toBe(false);
+    expect(isShellDenied("rm -rf 'tick`name'", 0, context)).toBe(false);
+    expect(isShellDenied("rm -rf '$HOME'", 0, context)).toBe(false);
+    expect(isShellDenied("rm -rf '${HOME}'", 0, context)).toBe(false);
+    expect(isShellDenied('rm -rf "cost$file"', 0, context)).toBe(true);
+    expect(isShellDenied('rm -rf "$PWD" \'$PWD\'', 0, context)).toBe(true);
+    expect(isShellDenied("rm -rf $PWD '$PWD'", 0, context)).toBe(true);
+    expect(isShellDenied('rm -rf "${PWD}" \'${PWD}\'', 0, context)).toBe(true);
   });
 
   it("allows ordinary development commands", () => {

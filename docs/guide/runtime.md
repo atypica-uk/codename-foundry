@@ -109,8 +109,10 @@ const foundry = await createFoundry({
   longer matches `isolated/` or the host `src/runtime/isolated/` code; `mise run
   isolated-image` always rebuilds. A custom
   `image` is trusted exactly as supplied.
-- The image is a non-root Node 24 Debian slim with `git`, `ca-certificates` and
-  `ripgrep`.
+- The image is a non-root Node 24 Debian slim with `git`, `ca-certificates`,
+  `ripgrep` and `pnpm`. It does not include `mise`; use the project's npm/pnpm
+  scripts against dependencies already present in the workspace, or a custom
+  image for a repository that needs mise or a network install.
 
 ### Credentials and provider routes
 
@@ -230,7 +232,9 @@ The guard plugin is defense-in-depth inside the container, not a second sandbox:
 - **Shell deny-list.** Obvious destructive and exfiltration commands are
   rejected, including network clients, container/namespace tools, recursive
   deletes of the workspace or session root, and `git push`/`remote`/`send-email`
-  and similar. Environment variables that look like credentials are scrubbed.
+  and similar. Single-quoted literal `$` targets are allowed; unquoted and
+  double-quoted expansions are denied. Backtick-shaped text may still be scanned
+  conservatively. Environment variables that look like credentials are scrubbed.
   Git runs with forced configuration: global and system config disabled,
   `safe.directory=*`, `core.hooksPath=/dev/null`, `core.fsmonitor=false` and an
   empty `credential.helper`.
