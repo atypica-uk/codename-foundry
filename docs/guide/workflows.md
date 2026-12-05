@@ -54,6 +54,10 @@ interface StepDescriptor {
 - `capture` — opt in to a `<step.id>.repo` artifact; see
   [Repo-state artifacts](#repo-state-artifacts).
 
+A failed step preserves the run error's code, message, details, `kind`,
+`retryable` flag and `cause`; the workflow failure carries the same error plus
+aggregate usage.
+
 `WorkflowContext` is `{ input: WorkflowInput; artifacts: Readonly<Record<string, unknown>> }`,
 where `WorkflowInput` is
 `{ prompt, directory?, files?, signal?, capabilities?, budget? }`.

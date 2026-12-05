@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { performServerHandshake } from "../../../isolated/src/handshake";
@@ -384,7 +383,7 @@ async function startHandshakeServer(
 beforeEach(() => {
   makeMock.mockReset();
   options = [];
-  root = mkdtempSync(path.join(tmpdir(), "foundry-wiring-"));
+  root = mkdtempSync(path.join(realpathSync("/tmp"), "foundry-wiring-"));
   workspace = path.join(root, "workspace");
   mkdirSync(workspace);
 });
@@ -911,6 +910,7 @@ describe("createFoundry capabilities (isolated)", () => {
     );
 
     const terminal = events.at(-1);
+    expect(events.map((event) => event.type)).toEqual(["run.started", "run.completed"]);
     expect(terminal?.type).toBe("run.completed");
     if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
     expect(terminal.result.status).toBe("aborted");

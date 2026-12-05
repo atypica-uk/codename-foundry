@@ -366,13 +366,17 @@ async function* executeStep(
   if (result.status === "aborted") return { outcome: "aborted", usage };
 
   if (result.status === "failed") {
+    const cause = result.error;
     const error = new WorkflowError({
-      code: "RUN_FAILED",
-      message: `Workflow "${workflow.id}" step "${step.id}" failed`,
+      code: cause?.code ?? "RUN_FAILED",
+      message: cause?.message ?? `Workflow "${workflow.id}" step "${step.id}" failed`,
       details:
         usage === undefined
-          ? result.error?.details
-          : mergeUsageDetails(result.error?.details, usage),
+          ? cause?.details
+          : mergeUsageDetails(cause?.details, usage),
+      kind: cause?.kind,
+      retryable: cause?.retryable,
+      cause,
       stepID: step.id,
     });
     yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };

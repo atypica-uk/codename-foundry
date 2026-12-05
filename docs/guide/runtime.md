@@ -189,7 +189,9 @@ The agent container is the boundary; the transports do not add egress:
   the generated config, curated config directory, guard manifest, server
   password, control token and proxy environment file. Only the `sockets/`
   subdirectory (server, proxy and control sockets) is bind-mounted into both
-  containers, so the proxy env-file is never visible to the agent.
+  containers, so the proxy env-file is never visible to the agent. A candidate
+  is skipped when its socket paths would exceed 100 bytes; startup tries the
+  next root and fails closed if none fits.
 - Both containers use a read-only root filesystem, `--cap-drop ALL`,
   `no-new-privileges` and the host UID/GID; the agent also gets tmpfs for `/tmp`,
   its home and XDG directories, and `/run/foundry/state` for per-session
@@ -474,7 +476,9 @@ boundary, not the absence of a shell or the starting cwd. See the
 
 ### Readiness
 
-After both containers start, Foundry polls the authenticated agent until:
+Before the agent container starts, Foundry waits for the proxy socket to exist
+as a Unix socket. After both containers start, it polls the authenticated agent
+until:
 
 - the guard plugin is `active`;
 - every configured agent is listed;
@@ -622,7 +626,9 @@ whose `event` field is a `FoundryEvent`. See [Workflows](workflows.md).
 its `sessionID` is the first session. A retry or fallback can replace that
 session, so `run.completed` reports the session of the attempt the run ends on
 (`result.sessionID`), normally the final one. If an abort lands during backoff,
-that session is the just-failed attempt's, which has already been removed. A
+that session is the just-failed attempt's, which has already been removed. An
+abort before the first attempt still emits `run.started`, naming the prepared
+session, which has also been removed. A
 `run.retrying` event is emitted just before the next attempt — after the
 backoff sleep for a retry, or immediately with a `delayMs` of `0` for a
 fallback. It names the attempt about to start, the model it will use, the delay

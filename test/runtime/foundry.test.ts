@@ -1421,8 +1421,8 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(removed).toEqual(["ses_1"]);
       expect(calls).not.toContain("prompt");
       expect(calls).not.toContain("subscribe");
-      expect(events.map((event) => event.type)).toEqual(["run.completed"]);
-      const terminal = events[0];
+      expect(events.map((event) => event.type)).toEqual(["run.started", "run.completed"]);
+      const terminal = events[1];
       if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
       expect(terminal.result.status).toBe("aborted");
     });

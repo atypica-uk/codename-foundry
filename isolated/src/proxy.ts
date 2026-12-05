@@ -426,6 +426,7 @@ export function handleProxyRequest(
   }
 
   let upstreamRequest: ReturnType<Upstream["request"]>;
+  let upstreamResponse: IncomingMessage | undefined;
   try {
     upstreamRequest = upstream.request(
       {
@@ -436,12 +437,13 @@ export function handleProxyRequest(
           ? { hostname: upstream.hostname, port: upstream.port }
           : { socketPath: upstream.socketPath }),
       },
-      (upstreamResponse) => {
-        const tokens = connectionTokens(upstreamResponse.headers);
-        const responseHeaders = filterHeaders(upstreamResponse.headers, tokens);
-        response.writeHead(upstreamResponse.statusCode ?? 502, responseHeaders);
-        upstreamResponse.pipe(response);
-        upstreamResponse.on("error", () => response.destroy());
+      (responseFromUpstream) => {
+        upstreamResponse = responseFromUpstream;
+        const tokens = connectionTokens(responseFromUpstream.headers);
+        const responseHeaders = filterHeaders(responseFromUpstream.headers, tokens);
+        response.writeHead(responseFromUpstream.statusCode ?? 502, responseHeaders);
+        responseFromUpstream.pipe(response);
+        responseFromUpstream.on("error", () => response.destroy());
       },
     );
   } catch (error) {
@@ -454,15 +456,20 @@ export function handleProxyRequest(
     return;
   }
 
+  const abortUpstream = (): void => {
+    upstreamRequest.destroy();
+    upstreamResponse?.destroy();
+  };
+
   upstreamRequest.on("error", () => {
     sendJSON(response, 502, "Upstream request failed");
   });
-  request.on("aborted", () => upstreamRequest.destroy());
+  request.on("aborted", abortUpstream);
   request.on("close", () => {
-    if (!request.complete) upstreamRequest.destroy();
+    if (!request.complete) abortUpstream();
   });
   response.on("close", () => {
-    if (!response.writableEnded) upstreamRequest.destroy();
+    if (!response.writableEnded) abortUpstream();
   });
   request.pipe(upstreamRequest);
 }

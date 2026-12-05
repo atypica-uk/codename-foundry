@@ -563,4 +563,41 @@ describe("proxy bodies, upstream errors and startup validation", () => {
     }
     expect(upstream!.closed).toContain("/chat/completions");
   });
+
+  it("stops an in-flight upstream response when the client disconnects", async () => {
+    const current = await setup();
+    upstream!.respond(async (_request, write, response) => {
+      while (!response.destroyed) {
+        write("chunk");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    });
+    const request = httpRequest({
+      socketPath: current.socketPath,
+      path: "/openai/chat/completions",
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+    });
+    request.on("error", () => undefined);
+    const responsePromise = new Promise<import("node:http").IncomingMessage>(
+      (resolve, reject) => {
+        request.once("response", resolve);
+        request.once("error", reject);
+      },
+    );
+    request.end(JSON.stringify({ complete: true }));
+
+    const response = await responsePromise;
+    await new Promise<void>((resolve) => response.once("data", () => resolve()));
+    response.destroy();
+
+    const deadline = Date.now() + 1_000;
+    while (upstream!.closed.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(upstream!.closed).toContain("/chat/completions");
+  });
 });

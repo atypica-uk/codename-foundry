@@ -1,7 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -38,6 +37,8 @@ export const IPC_DIRECTORY_PREFIX = "foundry-ipc-";
 
 /** The file in each IPC directory that records the owning host PID. */
 export const IPC_OWNER_FILE = "owner";
+
+const MAX_UNIX_SOCKET_PATH_BYTES = 100;
 
 /** The workspace mount and readiness directory inside the agent container. */
 export const CONTAINER_WORKSPACE = "/workspace";
@@ -567,6 +568,15 @@ function createIpcDirectory(
         rmSync(directory, { recursive: true, force: true });
         continue;
       }
+      const socketPathLength = Math.max(
+        ...[SERVER_SOCKET_NAME, PROXY_SOCKET_NAME, CONTROL_SOCKET_NAME].map((name) =>
+          Buffer.byteLength(path.join(real, "sockets", name)),
+        ),
+      );
+      if (socketPathLength > MAX_UNIX_SOCKET_PATH_BYTES) {
+        rmSync(directory, { recursive: true, force: true });
+        continue;
+      }
       chmodSync(real, 0o700);
       const ownerFile = path.join(real, IPC_OWNER_FILE);
       writeFileSync(`${ownerFile}.tmp`, `${ownerPID}\n`, { mode: 0o600 });
@@ -579,7 +589,7 @@ function createIpcDirectory(
 
   throw new FoundryError({
     code: "INVALID_DESCRIPTOR",
-    message: `No IPC directory outside the workspace is available: ${workspaceReal}`,
+    message: `No IPC directory outside the workspace with a short enough socket path is available: ${workspaceReal}`,
   });
 }
 
@@ -854,7 +864,9 @@ async function waitForProxySocket(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    if (existsSync(socketPath)) return;
+    try {
+      if (statSync(socketPath).isSocket()) return;
+    } catch {}
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
     await defaultSleep(Math.min(intervalMs, remaining));

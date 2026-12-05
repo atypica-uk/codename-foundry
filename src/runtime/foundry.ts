@@ -1232,6 +1232,10 @@ export async function createFoundry(
           if (setupAborted) {
             await removeSession(runtime, prepared.created ? sessionID : undefined);
             runDeadline?.clear();
+            if (!started) {
+              started = true;
+              yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
+            }
             const result: RunResult = {
               runID,
               sessionID,
@@ -1245,6 +1249,10 @@ export async function createFoundry(
 
           if (input.signal?.aborted) {
             runDeadline?.clear();
+            if (!started) {
+              started = true;
+              yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
+            }
             const result: RunResult = {
               runID,
               sessionID,

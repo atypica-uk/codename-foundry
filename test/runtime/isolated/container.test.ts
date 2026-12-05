@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import net from "node:net";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -46,15 +48,21 @@ const READY_AGENT = "architect";
 const READY_MODEL = { providerID: "openai", modelID: "gpt-4o-mini" };
 
 const workspaces: string[] = [];
+const SHORT_TMP = realpathSync("/tmp");
 
 function makeWorkspace(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "foundry-ws-"));
+  const dir = mkdtempSync(path.join(SHORT_TMP, "foundry-ws-"));
   workspaces.push(dir);
   return dir;
 }
 
-afterEach(() => {
+const proxyServers: net.Server[] = [];
+
+afterEach(async () => {
   vi.unstubAllEnvs();
+  for (const server of proxyServers.splice(0)) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
   for (const dir of workspaces.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -105,10 +113,15 @@ function ok(overrides: Partial<ContainerRunResult> = {}): ContainerRunResult {
   return { stdout: "", stderr: "", code: 0, ...overrides };
 }
 
-function defaultResponse(args: readonly string[]): ContainerRunResult {
+async function defaultResponse(args: readonly string[]): Promise<ContainerRunResult> {
   if (args[0] === "run" && args.includes("--env-file")) {
     const socketsDir = mountSource(args, "/run/foundry");
-    writeFileSync(path.join(socketsDir, "proxy.sock"), "");
+    const server = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(path.join(socketsDir, "proxy.sock"), () => resolve());
+    });
+    proxyServers.push(server);
     return ok({ stdout: "container-id\n" });
   }
   if (args[0] === "run") return ok({ stdout: "container-id\n" });
@@ -606,6 +619,74 @@ describe("startContainerSet", () => {
     expect(runner.count((args) => args[0] === "run")).toBe(1);
     expect(runner.count((args) => args[0] === "rm")).toBe(2);
     expect(runner.count((args) => args[0] === "network")).toBe(2);
+  });
+
+  it("does not accept a regular file as the proxy socket", async () => {
+    const runner = new RecordingRunner((args) => {
+      if (args[0] === "run" && args.includes("--env-file")) {
+        const socketsDir = mountSource(args, "/run/foundry");
+        writeFileSync(path.join(socketsDir, "proxy.sock"), "");
+        return ok();
+      }
+      return undefined;
+    });
+
+    await expect(
+      startContainerSet(
+        makeResolved(),
+        makeManifest(),
+        "{}",
+        options(runner.run, { proxySocketTimeoutMs: 20, proxySocketIntervalMs: 2 }),
+      ),
+    ).rejects.toMatchObject({
+      code: "RUNTIME_BOOT_FAILED",
+      message: expect.stringContaining("Proxy socket did not appear"),
+    });
+  });
+
+  it("rejects an IPC root whose socket path would be too long", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "foundry-long-ipc-"));
+    const deep = path.join(root, "x".repeat(120));
+    mkdirSync(deep);
+
+    try {
+      await expect(
+        startContainerSet(
+          makeResolved(),
+          makeManifest(),
+          "{}",
+          options(new RecordingRunner().run, { ipcRoots: [deep] }),
+        ),
+      ).rejects.toMatchObject({
+        code: "INVALID_DESCRIPTOR",
+        message: expect.stringContaining("short enough socket path"),
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to a short IPC root and removes the rejected directory", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "foundry-long-ipc-"));
+    const deep = path.join(root, "x".repeat(120));
+    mkdirSync(deep);
+    const short = mkdtempSync(path.join(realpathSync("/tmp"), "foundry-short-ipc-"));
+
+    try {
+      const container = await startContainerSet(
+        makeResolved(),
+        makeManifest(),
+        "{}",
+        options(new RecordingRunner().run, { ipcRoots: [deep, short] }),
+      );
+
+      expect(container.ipcDir.startsWith(`${short}${path.sep}`)).toBe(true);
+      expect(readdirSync(deep)).toEqual([]);
+      await container.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(short, { recursive: true, force: true });
+    }
   });
 
   it("removes the IPC dir when signal installation throws", async () => {
