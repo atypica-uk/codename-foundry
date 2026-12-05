@@ -13,6 +13,7 @@ fixed.
 | FUP-17 | Per-turn capability state is agent-writable: the agent can read the control token and delete or rewrite `/run/foundry/state/caps/<session>.json`, falling back to the manifest baseline. Accepted as defense-in-depth, not a boundary; do not rely on caps against a compromised agent. | H7b spec §8; Task 5 | — |
 | FUP-19 | Repository capture is best-effort, not tamper-evident. The agent owns the workspace and can rewrite history, hide changes with `.gitignore`/`.git/info/exclude`, set index flags, or alter Git's output inside the jail; it can also read the control token and call the endpoint itself. Captured `status`/`diff` can contain secrets. Keep this limitation documented and never treat `RepoState` as attestation. | H9 spec §8; H9 Task 5 | — |
 | FUP-21 | `effect` 4.2 cannot be adopted while `@opencode/server` 2.4.3 still depends on `effect` 4.1.0: mixed Effect versions make `ServerProcess.start`'s type incompatible with `Effect.gen`. Revisit when the server dependency moves to 4.2. | Dependabot #90 | S |
+| FUP-22 | Isolated mode is Linux-only: the host connects to `server.sock`, `control.sock` and `proxy.sock` created inside the containers on a bind mount, and Docker Desktop/Podman VMs do not forward container-created Unix sockets to the host (`ECONNREFUSED`; reproduced with a bare Node listener). Readiness therefore fails on macOS with `RUNTIME_BOOT_FAILED`. Either document Linux-only for 0.1.0 or add a loopback transport with equivalent authentication. | H11 Docker verification | M |
 
 ## Closed
 

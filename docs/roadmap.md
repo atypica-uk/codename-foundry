@@ -46,6 +46,7 @@ Nothing queued — pick the next item from `Next`.
 ## Before going public
 
 - [ ] npm scope and package name confirmed or renamed ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
+- [ ] Isolated-mode platform support decided for 0.1.0: currently Linux-only because container-created Unix sockets are not forwarded to the host by Docker Desktop/Podman VMs (FUP-22). Document Linux-only or add a loopback transport.
 - [ ] GitHub private vulnerability reporting enabled
 - [x] Threat model updated for every implemented executor mode and host/container execution surface (H7a, H8a)
 - [x] Per-turn capabilities shipped (H7b)
