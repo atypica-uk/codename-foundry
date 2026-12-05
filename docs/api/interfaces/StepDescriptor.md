@@ -38,11 +38,12 @@ Narrow this step's capabilities; resolved after `when` and intersected with the 
 > `optional` **capture?**: [`RepoCapture`](../type-aliases/RepoCapture.md)[] \| `"all"`
 
 Capture the repository state after this step and store it as the
-`<step.id>.repo` artifact. Isolated mode only: it is rejected at run time,
-before `when`. Rejected inside a `parallel` node. In a loop the capture
-happens after the step each iteration and overwrites the artifact, so place
-the capturing step last: a skipped final iteration leaves the previous
-artifact. `"all"` selects every field.
+`<step.id>.repo` artifact. Isolated mode captures inside the agent
+container; embedded and client modes use a one-shot, networkless,
+read-only capture container. Rejected inside a `parallel` node. In a loop
+the capture happens after the step each iteration and overwrites the
+artifact, so place the capturing step last: a skipped final iteration
+leaves the previous artifact. `"all"` selects every field.
 
 ***
 

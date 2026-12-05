@@ -123,7 +123,7 @@ session operations, and receives events.
   `tree`, `dirty`, `status`, `changedFiles`, `diff`). The container runs a fixed
   set of read-only Git commands over the authenticated control socket; the host
   never runs Git on the worktree, caps the response, and validates its shape
-  before returning it. Capture is opt-in and isolated-only.
+  before returning it. Capture is opt-in.
 - A workflow may contain a harness-run command gate (`type: "command"`) or call
   `Foundry.runCommand` directly. Isolated mode runs it with `docker exec` into
   the agent container from the host, never on the host and never through the
@@ -386,7 +386,7 @@ code. Capability state files live on a container tmpfs, never on the host; the
 control token is a read-only host IPC mount. Docker may create an empty
 host-side mountpoint directory for the tmpfs, but not the state contents.
 
-### T15. Repository-state capture (isolated)
+### T15. Repository-state capture
 
 A run or step can ask the harness to report `head`, `tree`, `dirty`, `status`,
 `changedFiles` and `diff`. That runs Git against a repository the agent controls:
@@ -397,18 +397,22 @@ rewrite history, hide changes (including via `.gitignore` or
 `.git/info/exclude`), set index flags, or alter Git's output when the capture
 commands run.
 
-**Today:** capture runs only inside the agent container and only on explicit
-opt-in. The host never runs Git on the worktree, so hostile repository metadata
-executes only where the agent already executes and cannot reach a host path
-beyond the container's explicit mounts. The container uses fixed read-only Git
-configuration and disables external diff, textconv, global/system config and
-hooks; the host caps the response and validates the `RepoState` shape before
-returning it. This keeps capture from becoming a new host boundary, but it is
-**not tamper-evident**: treat the result as review convenience, never as
+**Today:** capture runs only on explicit opt-in. In isolated mode it runs inside
+the agent container; in embedded and client mode it runs in a one-shot capture
+container built from the same image with no network, no credentials or control
+token, dropped capabilities, `no-new-privileges`, a size-bounded tmpfs and a
+read-only mount of the run directory. The host never runs Git on the worktree in
+any mode, so hostile repository metadata executes only inside a sandbox and
+cannot reach a host path beyond the explicit mount. Each sandbox uses fixed
+read-only Git configuration and disables external diff, textconv, global/system
+config and hooks; the host caps the response and validates the `RepoState` shape
+before returning it. This keeps capture from becoming a new host boundary, but it
+is **not tamper-evident**: treat the result as review convenience, never as
 attestation. `status` and `diff` can contain secrets from tracked files and
 paths, and they flow into workflow artifacts and later model calls like any
-other artifact. Embedded and client mode reject capture because there is no jail
-to run Git in (host-side capture would need its own sandbox).
+other artifact. Embedded/client capture fails closed with `REPO_STATE_FAILED`
+when the sandbox CLI or image is unavailable; it never falls back to host Git
+([H11 design](../superpowers/specs/2026-12-05-host-capture-sandbox.md)).
 
 ### T16. Harness-run commands
 
@@ -617,10 +621,12 @@ Isolated mode:
 - Undeclared tool execution by the model: isolated permissions derive from the
   declared tool allowlist and deny the rest, so a cooperative model cannot call
   a tool the agent did not declare.
-- Host execution surface during repository capture: Git runs only in the agent
-  container with fixed read-only configuration, never on the host worktree, and
-  the host caps and validates the response. Hostile repository metadata cannot
-  reach host paths beyond the container's explicit mounts through capture.
+- Host execution surface during repository capture: in isolated mode Git runs
+  only in the agent container; in embedded/client mode it runs only in a
+  one-shot, networkless, read-only sandbox container with dropped capabilities.
+  The host never runs Git on the worktree and caps and validates the response.
+  Hostile repository metadata cannot reach host paths beyond the container's
+  explicit read-only mount.
 - Host execution surface during harness command gates: the host uses `docker
   exec` into the agent container; the command never runs on the host and is not
   reachable through the agent's control socket or server API.
@@ -629,6 +635,10 @@ Isolated mode:
 
 - **Workspace secrets.** The workspace, including `.env` and `.git/config`, is
   read-write.
+- **Capture sandbox trust.** The `captureSandbox` container CLI, daemon and image
+  are caller-controlled trusted configuration, like the isolated executor. A
+  malicious image or compromised daemon defeats capture's boundary; capture is
+  not intended to contain a hostile host administrator.
 - **Shell inside the container.** Arbitrary code is allowed by design; the
   deny-list is best-effort and can be bypassed (for example `find -delete`). The
   deny-by-declaration permission default governs model tool calls, not code the

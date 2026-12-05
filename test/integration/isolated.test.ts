@@ -34,6 +34,7 @@ import {
   type IsolatedContainer,
 } from "../../src/runtime/isolated/container";
 import { createControlClient } from "../../src/runtime/isolated/controlClient";
+import { captureRepoStateInSandbox, resolveHostCaptureConfig } from "../../src/runtime/hostCapture";
 import { createUnixFetch } from "../../src/runtime/isolated/fetch";
 import { buildManifest } from "../../src/runtime/isolated/manifest";
 import { createClient } from "../../src/runtime/runtime";
@@ -411,6 +412,42 @@ const enabled = integration && dockerAvailable();
 const describeIntegration = enabled ? describe : describe.skip;
 
 describeIntegration("isolated container integration", () => {
+  it("captures repository state in a one-shot read-only sandbox", async () => {
+    ensureImage();
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-host-capture-"));
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd: workspace });
+      execFileSync("git", ["config", "user.email", "capture@example.com"], {
+        cwd: workspace,
+      });
+      execFileSync("git", ["config", "user.name", "Capture"], { cwd: workspace });
+      writeFileSync(join(workspace, "tracked.txt"), "one\n");
+      execFileSync("git", ["add", "tracked.txt"], { cwd: workspace });
+      execFileSync("git", ["commit", "--quiet", "-m", "one"], { cwd: workspace });
+      writeFileSync(join(workspace, "tracked.txt"), "one\ntwo\n");
+
+      const state = await captureRepoStateInSandbox({
+        directory: workspace,
+        capture: "all",
+        config: resolveHostCaptureConfig({ image }),
+      });
+
+      expect(state.dirty).toBe(true);
+      expect(state.changedFiles).toEqual(["tracked.txt"]);
+      expect(state.head).toMatch(/^[0-9a-f]{40,64}$/);
+      expect(state.diff).toContain("+two");
+      expect(
+        execFileSync("git", ["diff", "--cached", "--name-only"], {
+          cwd: workspace,
+          encoding: "utf8",
+        }),
+      ).toBe("");
+      expect(readFileSync(join(workspace, "tracked.txt"), "utf8")).toBe("one\ntwo\n");
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 1200_000);
+
   it("enforces the container boundary end to end", async () => {
     const imageRevision = ensureImage();
     expect(imageLabel(image, "foundry.source")).toBe(imageRevision);

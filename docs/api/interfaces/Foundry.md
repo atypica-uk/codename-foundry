@@ -20,7 +20,7 @@ The runtime handle: run/stream agents over the configured catalog and model poli
 
 > `readonly` **mode**: `"isolated"` \| `"embedded"` \| `"client"`
 
-The configured runtime mode; repository capture requires `"isolated"`.
+The configured runtime mode.
 
 ## Methods
 

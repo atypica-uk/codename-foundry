@@ -41,7 +41,6 @@ Nothing queued — pick the next item from `Next`.
 | S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
-| H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
 | R1 | Reproducible `pack-smoke` fixture: commit a peer-consumer `package.json`/lockfile and install with `npm ci`, so the smoke does not float on live registry transitives. | PR #102 review | — | S |
 
 ## Before going public
@@ -67,6 +66,13 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H11: Repository-state capture works in embedded and client modes through a
+  one-shot, networkless, read-only capture container built from the isolated
+  image (`runtime.captureSandbox` selects the CLI, image and timeout). The host
+  never runs Git on the worktree, the sandbox has no credentials or network, and
+  an unavailable sandbox fails closed with `REPO_STATE_FAILED`
+  ([host capture design](superpowers/specs/2026-12-05-host-capture-sandbox.md);
+  #103).
 - H14: Descendant/subagent session usage is included in embedded and client
   budgets when the host exposes a session list. Family usage is summed
   recursively for baseline and final reconciliation, and a final over-budget

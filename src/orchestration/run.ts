@@ -267,16 +267,6 @@ async function* executeStep(
   if (context.parallelID !== undefined) tagFields.parallelID = context.parallelID;
   const readContext = { ...artifacts };
 
-  if (step.capture !== undefined && foundry.mode !== "isolated") {
-    const error = new WorkflowError({
-      code: "INVALID_DESCRIPTOR",
-      message: `Workflow "${workflow.id}" step "${step.id}" cannot capture repository state in ${foundry.mode} mode`,
-      stepID: step.id,
-    });
-    yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error, ...tagFields };
-    return { outcome: "failed", error };
-  }
-
   if (step.when && !step.when({ input, artifacts: readContext })) {
     yield { type: "step.skipped", workflowID: workflow.id, stepID: step.id, ...tagFields };
     return { outcome: "skipped" };

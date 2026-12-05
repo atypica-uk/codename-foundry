@@ -47,6 +47,7 @@ COPY --from=build /build/dist/control.js /opt/foundry/control.js
 COPY --from=build /build/dist/capabilityState.js /opt/foundry/capabilityState.js
 COPY --from=build /build/dist/handshake.js /opt/foundry/handshake.js
 COPY --from=build /build/dist/repoCapture.js /opt/foundry/repoCapture.js
+COPY --from=build /build/dist/captureCli.js /opt/foundry/captureCli.js
 COPY --from=build /build/node_modules /opt/foundry/node_modules
 COPY --from=build /build/package.json /opt/foundry/package.json
 COPY config/curated /opt/foundry/config/curated
@@ -58,6 +59,7 @@ RUN test -f /opt/foundry/plugins/guard/index.js \
   && test -f /opt/foundry/capabilityState.js \
   && test -f /opt/foundry/handshake.js \
   && test -f /opt/foundry/repoCapture.js \
+  && test -f /opt/foundry/captureCli.js \
   && command -v rg \
   && command -v pnpm
 

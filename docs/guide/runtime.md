@@ -18,8 +18,13 @@ from a `FoundryConfig` and boots an OpenCode host lazily on the first run.
 
 ```ts
 type RuntimeOptions =
-  | { mode: "embedded" }                                              // default
-  | { mode: "client"; baseURL: string; headers?: Record<string, string> }
+  | { mode: "embedded"; captureSandbox?: HostCaptureOptions }          // default
+  | {
+      mode: "client";
+      baseURL: string;
+      headers?: Record<string, string>;
+      captureSandbox?: HostCaptureOptions;
+    }
   | {
       mode: "isolated";
       image?: string;
@@ -30,6 +35,12 @@ type RuntimeOptions =
         credentials?: Record<string, string>;
       };
     };
+
+interface HostCaptureOptions {
+  containerCommand?: string;  // default "docker"
+  image?: string;             // default "foundry/isolated:dev"
+  timeoutMs?: number;         // default 15000
+}
 ```
 
 **Embedded (default).** The host runs in-process via `@opencode/sdk`. This is
@@ -167,8 +178,6 @@ silently weakened:
   reason: a session from another container or host is not valid here.
 - **Capabilities outside isolated mode.** Embedded and client mode reject
   `capabilities` with `INVALID_DESCRIPTOR` rather than silently ignoring it.
-- **Repository capture outside isolated mode.** Embedded and client mode reject
-  `capture` with `INVALID_DESCRIPTOR`; there is no host-side Git path.
 - **Directories outside the workspace**, including symlinked escapes and
   absolute paths elsewhere, fail with `INVALID_DESCRIPTOR`.
 - **Caller-owned transport.** `network` and `token` runtime options are rejected;
@@ -375,7 +384,7 @@ Embedded and client mode reject any capability set with
 
 ### Repository state capture
 
-A single isolated run can opt in to returning the repository state alongside its
+A run or workflow step can opt in to returning the repository state alongside its
 output:
 
 ```ts
@@ -388,13 +397,24 @@ const result = await foundry.run("engineer", {
 console.log(result.repo?.dirty, result.repo?.changedFiles, result.repo?.diff);
 ```
 
-- **Isolated mode only.** `Foundry.mode` reports `"embedded"`, `"client"` or
-  `"isolated"`. `RunInput.capture` in embedded or client mode fails the run
-  with `INVALID_DESCRIPTOR`; it is not silently ignored.
-- **Harness-run, in the container.** Capture happens after a successful attempt,
-  inside the same agent container, over the authenticated control socket. The
-  host never runs Git on the agent's worktree; the container's fixed read-only
-  Git commands produce the state and the host caps and validates the response.
+- **Harness-run, never on the host.** In isolated mode capture happens after a
+  successful attempt inside the same agent container, over the authenticated
+  control socket. In embedded and client mode it runs in a one-shot,
+  networkless, read-only capture container built from the isolated image. The
+  host never runs Git on the agent's worktree in any mode.
+- **Sandbox configuration.** Embedded and client modes accept
+  `runtime.captureSandbox` (`containerCommand`, `image`, `timeoutMs`); the
+  defaults are `docker`, `foundry/isolated:dev` and 15 seconds. Build the image
+  with `mise run isolated-image`. Capture never pulls an image (`--pull=never`):
+  if the container CLI or local image is unavailable, capture fails closed with
+  `REPO_STATE_FAILED`.
+- **Sandbox boundary.** The capture container has no network, no credentials or
+  control token, dropped capabilities, `no-new-privileges`, a size-bounded
+  `/tmp`, and a read-only mount of the run directory, so Git cannot write the
+  index or worktree. See the
+  [H11 design](../superpowers/specs/2026-12-05-host-capture-sandbox.md).
+  In client mode the captured directory is the **host** path passed to the run;
+  it is not read from the remote server's filesystem.
 - **Fields.** `RunResult.repo` is a [`RepoState`](../api/interfaces/RepoState.md):
   `dirty`, `status` and `changedFiles` always; `head`, `tree` and `diff` only
   when requested. `"status"` is a readability alias. An unborn repository omits
@@ -890,7 +910,7 @@ All failures across the foundation normalize to a single `FoundryError` with a
 
 | Code | Meaning |
 | --- | --- |
-| `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …), the retry config or a `CapabilitySet` failed validation, or isolated mode rejected an unsupported config or run input (custom tools, a `patch`-only policy, host attachments, a caller session, capabilities or repository capture outside isolated mode, a directory or capability root outside the workspace/run directory, or OAuth-shaped credentials). |
+| `INVALID_DESCRIPTOR` | A descriptor (`defineAgent`, `defineTool`, `defineModelPolicy`, `defineWorkflow`, …), the retry config, a `CapabilitySet` or a `captureSandbox` config failed validation, or isolated mode rejected an unsupported config or run input (custom tools, a `patch`-only policy, host attachments, a caller session, capabilities or an invalid repository capture, a directory or capability root outside the workspace/run directory, or OAuth-shaped credentials). |
 | `UNKNOWN_AGENT` | A run or step referenced an agent id that isn't registered. |
 | `RUNTIME_BOOT_FAILED` | The OpenCode host failed to start (for example, the embedded SDK failed to initialise, client mode could not reach its server, or the isolated image, containers or readiness checks failed). |
 | `RUN_FAILED` | A run failed during execution, including a capability control set/authentication failure (`kind: "environment"`). |

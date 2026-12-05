@@ -49,6 +49,11 @@ import { mapWorkspacePath } from "./isolated/workspace";
 import { newID } from "./ids";
 import { validateRepoCapture, type RepoCapture, type RepoState } from "./repoState";
 import {
+  captureRepoStateInSandbox,
+  resolveHostCaptureConfig,
+  type ResolvedHostCaptureConfig,
+} from "./hostCapture";
+import {
   DEFAULT_GATE_TIMEOUT_MS,
   resolveCommandCwd,
   runHostCommand,
@@ -73,7 +78,7 @@ type StreamOutcome =
 /** The runtime handle: run/stream agents over the configured catalog and model policy. */
 export interface Foundry {
   readonly agents: ReadonlyMap<string, AgentDescriptor>;
-  /** The configured runtime mode; repository capture requires `"isolated"`. */
+  /** The configured runtime mode. */
   readonly mode: "embedded" | "client" | "isolated";
   run(agent: AgentDescriptor | string, input: RunInput): Promise<RunResult>;
   stream(agent: AgentDescriptor | string, input: RunInput): AsyncIterable<FoundryEvent>;
@@ -92,6 +97,7 @@ interface FoundryInternals {
   __reapOrphans?: (resolved: ResolvedIsolatedConfig) => void | Promise<void>;
   __unixFetch?: typeof createUnixFetch;
   __createControlClient?: (options: ControlClientOptions) => ControlClient;
+  __captureRepoState?: typeof captureRepoStateInSandbox;
   __onIsolatedStart?: (info: {
     resolved: ResolvedIsolatedConfig;
     controlSocketPath: string;
@@ -415,6 +421,14 @@ export async function createFoundry(
 ): Promise<Foundry> {
   const retry = resolveRetryConfig(config.retry);
   const mode = config.runtime?.mode ?? "embedded";
+  const hostCapture: ResolvedHostCaptureConfig | undefined =
+    mode === "isolated"
+      ? undefined
+      : resolveHostCaptureConfig(
+          config.runtime !== undefined && config.runtime.mode !== "isolated"
+            ? config.runtime.captureSandbox
+            : undefined,
+        );
 
   const agents = Array.isArray(config.agents)
     ? config.agents
@@ -1058,17 +1072,6 @@ export async function createFoundry(
     }
     let capture: RepoCapture[] | "all" | undefined;
     if (input.capture !== undefined) {
-      if (!isolated) {
-        yield {
-          type: "run.failed",
-          error: new FoundryError({
-            code: "INVALID_DESCRIPTOR",
-            message: "Repository capture requires the isolated runtime mode",
-          }),
-          usage: terminalUsage(),
-        };
-        return;
-      }
       try {
         capture = validateRepoCapture(input.capture);
       } catch (error) {
@@ -1557,7 +1560,7 @@ export async function createFoundry(
           }
 
           if (attemptState.status === "completed" && capture !== undefined) {
-            if (!controlClient) {
+            if (!controlClient && hostCapture === undefined) {
               await removeSession(runtime, prepared.created ? sessionID : undefined, runDeadline);
               runDeadline?.clear();
               yield {
@@ -1574,11 +1577,15 @@ export async function createFoundry(
               return;
             }
             try {
-              attemptState.repo = await controlClient.captureRepoState(
-                directory,
-                capture,
-                combineAbortSignals(input.signal, runDeadline?.signal),
-              );
+              const captureSignal = combineAbortSignals(input.signal, runDeadline?.signal);
+              attemptState.repo = controlClient
+                ? await controlClient.captureRepoState(directory, capture, captureSignal)
+                : await (internals.__captureRepoState ?? captureRepoStateInSandbox)({
+                    directory,
+                    capture,
+                    config: hostCapture!,
+                    ...(captureSignal === undefined ? {} : { signal: captureSignal }),
+                  });
             } catch (error) {
               if (input.signal?.aborted) {
                 runDeadline?.clear();
