@@ -699,6 +699,17 @@ export async function createFoundry(
       return usage;
     };
 
+    const durationTripUsage = (): RunUsage => {
+      const usage = durationBudgetUsage();
+      if (budgetState?.limit.maxDurationMs !== undefined) {
+        usage.durationMs = Math.max(
+          usage.durationMs ?? 0,
+          budgetState.limit.maxDurationMs,
+        );
+      }
+      return usage;
+    };
+
     const tripBudget = (usage: RunUsage) => {
       if (budgetState === undefined || budgetState.tripped) return;
       budgetState.tripped = true;
@@ -756,7 +767,7 @@ export async function createFoundry(
         runDeadline,
       );
       const promptExpired = promptOutcome === RUN_DEADLINE;
-      if (promptExpired) tripBudget(durationBudgetUsage());
+      if (promptExpired) tripBudget(durationTripUsage());
 
       let waitResolved: Promise<StreamOutcome> | undefined;
       if (!promptExpired) {
@@ -801,14 +812,7 @@ export async function createFoundry(
         }
 
         if (winner.kind === "budget") {
-          const usage = durationBudgetUsage();
-          if (budgetState?.limit.maxDurationMs !== undefined) {
-            usage.durationMs = Math.max(
-              usage.durationMs ?? 0,
-              budgetState.limit.maxDurationMs,
-            );
-          }
-          tripBudget(usage);
+          tripBudget(durationTripUsage());
           break;
         }
 
