@@ -619,6 +619,8 @@ function proxyRunArgs(
     ...labelArgs(resolved, ownerPID),
     "--network",
     resolved.networkName,
+    "--add-host",
+    "host.docker.internal:host-gateway",
     "--user",
     `${uid}:${gid}`,
     "--read-only",

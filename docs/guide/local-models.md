@@ -126,9 +126,14 @@ minutes on a small local model; that is the model, not a hang.
   may be truncated or rejected by Ollama.
 - **Local-only runs are embedded.** This guide uses the default embedded mode,
   where Foundry and OpenCode run in your process and the model is on your
-  machine. [Isolated mode](runtime.md#isolated-executor) runs the agent in a
-  container; reaching a model on the host from that container needs extra
-  network setup and is outside this guide.
+  machine. On Docker Desktop, the isolated executor maps
+  `host.docker.internal` to the host gateway: set
+  `providerBaseURLs: { ollama: "http://host.docker.internal:11434" }` in the
+  isolated runtime config. On native Linux, `host-gateway` is the bridge
+  gateway (typically `172.17.0.1`) while Ollama listens on `127.0.0.1` by
+  default, so Ollama must listen on a reachable interface (for example
+  `OLLAMA_HOST=0.0.0.0:11434` on a firewalled host) or bind the gateway address.
+  Remote Docker hosts need an address reachable from that host.
 - **Cost budgets and cost usage** are not meaningful for a local model (`cost`
   is `0`); token, turn and duration budgets still apply. Do **not** set
   `maxCost: 0` to express "free": a zero cost limit trips immediately because

@@ -63,9 +63,9 @@ build, credentials, transport and the honest boundaries.
 ## Isolated executor
 
 `runtime: { mode: "isolated" }` is a container-backed executor. It requires a
-container runtime: Docker by default, or another CLI named by
-`containerCommand`. One container set is created per `Foundry` and starts lazily
-on the first run; concurrent runs share it.
+container runtime: Docker 20.10+ by default (for `host-gateway` support), or
+another CLI named by `containerCommand`. One container set is created per
+`Foundry` and starts lazily on the first run; concurrent runs share it.
 
 ```ts
 const foundry = await createFoundry({
@@ -78,7 +78,9 @@ const foundry = await createFoundry({
     proxy: {
       credentials: { anthropic: process.env.ANTHROPIC_API_KEY! },
       // Ollama and unlisted providers need a reachable route:
-      // providerBaseURLs: { ollama: "http://host.docker.internal:11434" }, // only if the host resolves it
+      // providerBaseURLs: { ollama: "http://host.docker.internal:11434" },
+      // host.docker.internal works for a local Docker Desktop daemon; a remote
+      // Docker host needs an address reachable from that host.
     },
   },
 });
@@ -104,7 +106,8 @@ const foundry = await createFoundry({
   image; it never pulls. A missing image fails with `RUNTIME_BOOT_FAILED` and an
   instruction to run that task. The gated isolated integration test labels its
   build with a content hash (`foundry.source`) and rebuilds when the hash no
-  longer matches `isolated/`; `mise run isolated-image` always rebuilds. A custom
+  longer matches `isolated/` or the host `src/runtime/isolated/` code; `mise run
+  isolated-image` always rebuilds. A custom
   `image` is trusted exactly as supplied.
 - The image is a non-root Node 24 Debian slim with `git`, `ca-certificates` and
   `ripgrep`.
@@ -130,6 +133,13 @@ a key in `proxy.credentials` (the proxy uses bearer auth by default). Overrides
 for known providers change only the upstream URL; their registry auth and model
 paths still apply. Base URLs must be `http`/`https`, with no embedded
 credentials, query or fragment.
+
+> **Custom route scope.** Ollama and unlisted providers use a `*` model-path
+> allowlist under the configured base URL, so the proxy token can call any path
+> and method there, including model-management endpoints. Ollama has no
+> credential; give it a dedicated host/port and scope `OLLAMA_HOST`. For
+> unlisted providers, scope the credential to that host. Known providers keep
+> their registry path lists.
 
 Isolated mode does **not** read OpenCode's credential database, OAuth logins or
 external credentials. An OAuth-shaped value is rejected with

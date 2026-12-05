@@ -269,7 +269,9 @@ may route further upstream beyond the named provider.
 tier local, and check explicit agent, run and verify-node model overrides, if the
 content must not leave the machine; choose providers and policies accordingly.
 Isolated mode routes these calls through the proxy, which restricts the provider
-and model paths but does not inspect or redact content.
+and model paths but does not inspect or redact content. For Ollama and unlisted
+providers the proxy allows any path under the configured base URL; use a
+dedicated host and credential.
 
 ### T7. Direct network egress through tools
 
