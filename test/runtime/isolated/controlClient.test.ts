@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -29,7 +28,7 @@ let workspaceRoot = "";
 let servers: Array<RunningControlServer | HangingServer> = [];
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), "foundry-control-client-"));
+  root = mkdtempSync(path.join(realpathSync("/tmp"), "foundry-control-client-"));
   stateDirectory = path.join(root, "state");
   workspaceRoot = path.join(root, "workspace");
   mkdirSync(workspaceRoot);

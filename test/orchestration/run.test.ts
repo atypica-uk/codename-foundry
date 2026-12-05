@@ -434,6 +434,48 @@ describe("streamWorkflow failures and abort", () => {
     });
   });
 
+  it("propagates the failure code, kind and retryable flag from a failed terminal result", async () => {
+    const error = new FoundryError({
+      code: "MODEL_UNAVAILABLE",
+      message: "no model",
+      kind: "model_unavailable",
+      retryable: false,
+      details: { providerID: "openai" },
+    });
+    const { foundry } = fakeFoundry(
+      {},
+      {
+        stream: {
+          "agent-a": () => [
+            {
+              type: "run.completed",
+              result: {
+                runID: "r",
+                sessionID: "ses",
+                output: "",
+                status: "failed",
+                error,
+              },
+            },
+          ],
+        },
+      },
+    );
+    const workflow = defineWorkflow({
+      id: "w",
+      steps: [{ id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" }],
+    });
+
+    await expect(runWorkflow(foundry, workflow, { prompt: "go" })).rejects.toMatchObject({
+      code: "MODEL_UNAVAILABLE",
+      message: "no model",
+      details: expect.objectContaining({ providerID: "openai" }),
+      kind: "model_unavailable",
+      retryable: false,
+      cause: error,
+    });
+  });
+
   it("fails with ARTIFACT_VALIDATION_FAILED when structured output is invalid", async () => {
     const { foundry } = fakeFoundry({ "agent-a": completed("not json") });
     const workflow = defineWorkflow({
