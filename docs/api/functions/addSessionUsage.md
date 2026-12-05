@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / addSessionUsage
+[@atypica/foundry](../README.md) / addSessionUsage
 
 # Function: addSessionUsage()
 

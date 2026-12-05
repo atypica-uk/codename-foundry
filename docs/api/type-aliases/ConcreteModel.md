@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / ConcreteModel
+[@atypica/foundry](../README.md) / ConcreteModel
 
 # Type Alias: ConcreteModel
 

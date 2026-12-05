@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / TierModels
+[@atypica/foundry](../README.md) / TierModels
 
 # Type Alias: TierModels
 

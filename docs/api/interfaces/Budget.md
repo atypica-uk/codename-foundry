@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / Budget
+[@atypica/foundry](../README.md) / Budget
 
 # Interface: Budget
 

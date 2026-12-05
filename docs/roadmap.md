@@ -44,7 +44,7 @@ Nothing queued — pick the next item from `Next`.
 
 ## Before going public
 
-- [ ] npm scope and package name confirmed or renamed ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
+- [x] npm scope and package name confirmed: `@atypica/foundry` under the `atypica` npm organisation ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
 - [x] Isolated-mode platform support decided for 0.1.0: Linux-only. Docker Desktop/Podman VMs do not forward container-created Unix sockets to the host (FUP-22, closed); documented in the README and runtime guide.
 - [x] Gated isolated security suite runs on Linux CI on every push and pull request (#106)
 - [ ] GitHub private vulnerability reporting enabled
@@ -59,9 +59,6 @@ Nothing queued — pick the next item from `Next`.
 
 ## Open decisions
 
-- Package name and scope. `@foundry/core` has no public package (npm 404) and the
-  `@foundry` scope resolves to owner `foundry`; confirm npm ownership and auth
-  before publishing.
 - Deterministic test model for runtime integration tests ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions)).
 - Whether nested loops justify their complexity (S4).
 

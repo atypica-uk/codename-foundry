@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / IsolatedRuntimeOptions
+[@atypica/foundry](../README.md) / IsolatedRuntimeOptions
 
 # Interface: IsolatedRuntimeOptions
 

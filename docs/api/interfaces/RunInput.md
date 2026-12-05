@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / RunInput
+[@atypica/foundry](../README.md) / RunInput
 
 # Interface: RunInput
 

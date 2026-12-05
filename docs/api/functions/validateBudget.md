@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / validateBudget
+[@atypica/foundry](../README.md) / validateBudget
 
 # Function: validateBudget()
 

@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / classifyRunError
+[@atypica/foundry](../README.md) / classifyRunError
 
 # Function: classifyRunError()
 

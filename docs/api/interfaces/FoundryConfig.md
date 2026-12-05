@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / FoundryConfig
+[@atypica/foundry](../README.md) / FoundryConfig
 
 # Interface: FoundryConfig
 

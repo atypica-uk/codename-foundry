@@ -1,6 +1,6 @@
 # Getting started
 
-`@foundry/core` is the shared foundation for defining and running LLM agents on
+`@atypica/foundry` is the shared foundation for defining and running LLM agents on
 top of the [OpenCode SDK](https://opencode.ai/docs/sdk/). You describe agents and
 workflows declaratively; the runtime boots an embedded OpenCode host, wires your
 model policy and tools into it, and exposes a small streaming API.
@@ -13,7 +13,7 @@ model policy and tools into it, and exposes a small streaming API.
 ## Install
 
 ```sh
-npm install @foundry/core @opencode/sdk
+npm install @atypica/foundry @opencode/sdk
 ```
 
 ## A minimal agent
@@ -25,7 +25,7 @@ refer to a tier instead of a hard-coded model. Each tier accepts a single model
 or an ordered list of fallbacks.
 
 ```ts
-import { createFoundry, defineAgent, defineModelPolicy } from "@foundry/core";
+import { createFoundry, defineAgent, defineModelPolicy } from "@atypica/foundry";
 
 const modelPolicy = defineModelPolicy({
   tiers: {
@@ -61,7 +61,7 @@ Each step declares a `produces` name; later steps read earlier artifacts through
 `consumes` and build their prompt from them.
 
 ```ts
-import { createFoundry, defineAgent, defineModelPolicy, defineWorkflow, runWorkflow } from "@foundry/core";
+import { createFoundry, defineAgent, defineModelPolicy, defineWorkflow, runWorkflow } from "@atypica/foundry";
 
 const modelPolicy = defineModelPolicy({
   tiers: {

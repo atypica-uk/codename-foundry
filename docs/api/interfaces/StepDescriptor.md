@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / StepDescriptor
+[@atypica/foundry](../README.md) / StepDescriptor
 
 # Interface: StepDescriptor
 

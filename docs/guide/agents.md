@@ -42,7 +42,7 @@ Load a directory of them with `loadAgents("./agents")`, or hand the directory
 straight to `createFoundry`, which calls `loadAgents` for you:
 
 ```ts
-import { createFoundry, loadAgents } from "@foundry/core";
+import { createFoundry, loadAgents } from "@atypica/foundry";
 
 const agents = await loadAgents("./agents");
 const foundry = await createFoundry({ modelPolicy, agents });
@@ -68,7 +68,7 @@ returns the whole ordered list, while `resolveModel(ref, policy)` keeps its
 signature and returns the first entry:
 
 ```ts
-import { defineModelPolicy, resolveModel, resolveModels } from "@foundry/core";
+import { defineModelPolicy, resolveModel, resolveModels } from "@atypica/foundry";
 
 const modelPolicy = defineModelPolicy({
   tiers: {
@@ -141,7 +141,7 @@ The reference library ships [`agents/verifier.md`](../../agents/verifier.md) for
 workspace and returns a JSON verdict for one finding:
 
 ```ts
-import type { FindingVerdict } from "@foundry/core";
+import type { FindingVerdict } from "@atypica/foundry";
 
 // { verdict: "confirmed" | "refuted", reason: string }
 ```

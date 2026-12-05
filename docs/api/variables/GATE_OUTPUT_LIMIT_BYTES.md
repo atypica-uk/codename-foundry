@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / GATE\_OUTPUT\_LIMIT\_BYTES
+[@atypica/foundry](../README.md) / GATE\_OUTPUT\_LIMIT\_BYTES
 
 # Variable: GATE\_OUTPUT\_LIMIT\_BYTES
 

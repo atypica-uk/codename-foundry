@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / CommandResult
+[@atypica/foundry](../README.md) / CommandResult
 
 # Interface: CommandResult
 

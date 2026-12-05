@@ -88,7 +88,7 @@ exit code rather than an agent's claim. Set `failOnError: false` on the command
 or the first non-zero result fails the workflow before `until` is evaluated:
 
 ```ts
-import type { CommandResult } from "@foundry/core";
+import type { CommandResult } from "@atypica/foundry";
 
 {
   type: "loop",
@@ -139,7 +139,7 @@ A verify node is allowed inside a loop, so a review → verify → fix cycle can
 re-run verification after every repair:
 
 ```ts
-import type { VerifyResult } from "@foundry/core";
+import type { VerifyResult } from "@atypica/foundry";
 import { reviewSchema } from "../../examples/review.ts";
 
 {

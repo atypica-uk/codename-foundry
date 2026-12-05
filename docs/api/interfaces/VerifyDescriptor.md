@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / VerifyDescriptor
+[@atypica/foundry](../README.md) / VerifyDescriptor
 
 # Interface: VerifyDescriptor
 

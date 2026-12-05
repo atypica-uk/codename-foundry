@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / CommandInput
+[@atypica/foundry](../README.md) / CommandInput
 
 # Interface: CommandInput
 

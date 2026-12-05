@@ -260,7 +260,7 @@ A command gate becomes a repair loop by tolerating its failure, inspecting the
 artifact, and stopping when the exit code reaches zero:
 
 ```ts
-import type { CommandResult } from "@foundry/core";
+import type { CommandResult } from "@atypica/foundry";
 
 {
   type: "loop",
@@ -465,7 +465,7 @@ Gate the repair step on the typed aggregate rather than the review's raw
 findings:
 
 ```ts
-import type { VerifyResult } from "@foundry/core";
+import type { VerifyResult } from "@atypica/foundry";
 
 {
   id: "fix",
@@ -576,7 +576,7 @@ console.log(result.usage);
 discarding intermediate events:
 
 ```ts
-import { runWorkflow } from "@foundry/core";
+import { runWorkflow } from "@atypica/foundry";
 
 const result = await runWorkflow(foundry, workflow, { prompt: "Write a haiku about the sea." });
 console.log(result.status);   // "completed" | "aborted"
@@ -589,7 +589,7 @@ stream, so you can render live progress. Each step's agent events are wrapped in
 a `step.event` whose `event` field is a `FoundryEvent`:
 
 ```ts
-import { streamWorkflow } from "@foundry/core";
+import { streamWorkflow } from "@atypica/foundry";
 
 for await (const event of streamWorkflow(foundry, workflow, { prompt: "…" })) {
   if (event.type === "step.event" && event.event.type === "text.delta") {

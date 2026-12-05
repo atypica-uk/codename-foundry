@@ -1,4 +1,4 @@
-# @foundry/core
+# @atypica/foundry
 
 Fundamental primitives for defining and running LLM agents on top of the
 [OpenCode SDK](https://opencode.ai/docs/sdk/).
@@ -19,7 +19,7 @@ Architect/Engineer/Reviewer library as a working example.
 ## Install
 
 ```sh
-npm install @foundry/core @opencode/sdk
+npm install @atypica/foundry @opencode/sdk
 ```
 
 Requires Node ≥ 24 and a provider supported by OpenCode. The package is ESM-only.
@@ -31,7 +31,7 @@ sockets (see the [runtime guide](docs/guide/runtime.md#isolated-executor)).
 ## Define and run an agent
 
 ```ts
-import { createFoundry, defineAgent, defineModelPolicy } from "@foundry/core";
+import { createFoundry, defineAgent, defineModelPolicy } from "@atypica/foundry";
 
 const modelPolicy = defineModelPolicy({
   tiers: {

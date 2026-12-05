@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / VERSION
+[@atypica/foundry](../README.md) / VERSION
 
 # Variable: VERSION
 

@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / JSONSchema
+[@atypica/foundry](../README.md) / JSONSchema
 
 # Type Alias: JSONSchema
 

@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / MAX\_GATE\_TIMEOUT\_MS
+[@atypica/foundry](../README.md) / MAX\_GATE\_TIMEOUT\_MS
 
 # Variable: MAX\_GATE\_TIMEOUT\_MS
 

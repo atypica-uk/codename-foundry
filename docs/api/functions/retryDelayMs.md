@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / retryDelayMs
+[@atypica/foundry](../README.md) / retryDelayMs
 
 # Function: retryDelayMs()
 

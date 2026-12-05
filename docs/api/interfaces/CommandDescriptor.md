@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / CommandDescriptor
+[@atypica/foundry](../README.md) / CommandDescriptor
 
 # Interface: CommandDescriptor
 

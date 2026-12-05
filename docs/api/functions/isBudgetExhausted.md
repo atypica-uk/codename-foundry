@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / isBudgetExhausted
+[@atypica/foundry](../README.md) / isBudgetExhausted
 
 # Function: isBudgetExhausted()
 

@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / defineTool
+[@atypica/foundry](../README.md) / defineTool
 
 # Function: defineTool()
 

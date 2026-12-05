@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / LoopDescriptor
+[@atypica/foundry](../README.md) / LoopDescriptor
 
 # Interface: LoopDescriptor
 

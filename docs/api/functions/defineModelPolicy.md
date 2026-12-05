@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / defineModelPolicy
+[@atypica/foundry](../README.md) / defineModelPolicy
 
 # Function: defineModelPolicy()
 

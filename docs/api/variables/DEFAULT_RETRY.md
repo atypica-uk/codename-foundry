@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / DEFAULT\_RETRY
+[@atypica/foundry](../README.md) / DEFAULT\_RETRY
 
 # Variable: DEFAULT\_RETRY
 
