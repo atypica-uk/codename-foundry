@@ -42,6 +42,7 @@ Nothing queued — pick the next item from `Next`.
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
 | H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
+| R1 | Reproducible `pack-smoke` fixture: commit a peer-consumer `package.json`/lockfile and install with `npm ci`, so the smoke does not float on live registry transitives. | PR #102 review | — | S |
 
 ## Before going public
 

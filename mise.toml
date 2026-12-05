@@ -5,6 +5,9 @@ pnpm = "9"
 [tasks.install]
 run = "pnpm install && npm --prefix isolated ci --no-audit --no-fund"
 
+[tasks.install-root]
+run = "pnpm install"
+
 [tasks.test]
 run = "pnpm exec vitest run"
 
@@ -25,6 +28,10 @@ run = "test -d isolated/node_modules || npm --prefix isolated ci --no-audit --no
 
 [tasks.build]
 run = "pnpm exec tsup"
+
+[tasks.pack-smoke]
+run = "node scripts/pack-smoke.mjs"
+description = "Pack, then typecheck and import the tarball in a clean project"
 
 [tasks.isolated-image]
 depends = ["build-isolated"]

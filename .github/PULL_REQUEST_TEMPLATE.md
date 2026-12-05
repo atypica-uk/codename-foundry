@@ -8,6 +8,7 @@
 - [ ] `mise run typecheck` passes
 - [ ] `mise run build` passes
 - [ ] `mise run test-examples` passes (if `examples/` changed)
+- [ ] `mise run pack-smoke` passes (if packaging or the public API changed)
 - [ ] `mise run docs-check` passes (if the public API changed; run `mise run docs`)
 - [ ] Public API additions/changes have JSDoc
 - [ ] Affected `docs/guide/` pages updated
