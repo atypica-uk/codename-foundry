@@ -144,7 +144,8 @@ Nothing queued — pick the next item from `Next`.
   isolated test that proves the host never ran the command (#72–#75). Command-
   outcome checks are already covered by `failOnError` and the `CommandResult`
   exit status; verify and refute review findings is H8b. The timeout/abort
-  executor teardown effect is FUP-20.
+  teardown effect was resolved by FUP-20 (#98): commands kill their in-container
+  process group without tearing down the shared executor.
 - H4: Safe isolated defaults: isolated mode grants exactly the tools an agent
   declares and denies the rest; `write` permission rules normalize to `edit` in
   both modes; `permissions: []` is treated as omitted; an omitted `tools` list

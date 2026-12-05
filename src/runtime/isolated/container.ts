@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import {
   chmodSync,
@@ -280,21 +281,87 @@ function execFailed(message: string, cause?: unknown): FoundryError {
 /**
  * Builds the argv for one command executed inside the agent container.
  *
- * The argv is passed directly to the container CLI: no shell is involved and
- * arguments stay separate.
+ * Without a `commandID` the argv is passed directly to the container CLI. With
+ * one, a small shell wrapper records its PID so the host can kill the command
+ * group on timeout/abort without tearing down the agent container.
  */
 export function buildExecArgs(
   resolved: ResolvedIsolatedConfig,
   input: Pick<ExecInput, "command" | "args" | "cwd">,
+  commandID?: string,
 ): string[] {
+  const base = ["exec", "-w", input.cwd, resolved.containerName];
+  if (commandID === undefined) return [...base, input.command, ...input.args];
   return [
-    "exec",
-    "-w",
-    input.cwd,
-    resolved.containerName,
+    ...base,
+    "sh",
+    "-c",
+    "printf '%s' \"$$\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; shift; exec \"$@\"",
+    "sh",
+    commandPidFile(commandID),
     input.command,
     ...input.args,
   ];
+}
+
+function commandPidFile(commandID: string): string {
+  return `${CONTROL_STATE_MOUNT}/command-${commandID}.pid`;
+}
+
+const COMMAND_KILL_SCRIPT = [
+  'file="$1"',
+  "i=0",
+  'while [ ! -s "$file" ] && [ "$i" -lt 20 ]; do sleep 0.01; i=$((i+1)); done',
+  'pid=$(cat "$file" 2>/dev/null)',
+  'case "$pid" in',
+  "  ''|*[!0-9]*) ;;",
+  '  *) kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null ;;',
+  "esac",
+  'rm -f "$file"',
+].join("; ");
+
+async function runCommandCleanup(
+  resolved: ResolvedIsolatedConfig,
+  commandID: string,
+  script: string,
+): Promise<void> {
+  const pidFile = commandPidFile(commandID);
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const child = spawn(
+      resolved.command,
+      ["exec", resolved.containerName, "sh", "-c", script, "sh", pidFile],
+      { stdio: "ignore" },
+    );
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      done();
+    }, 1_000);
+    child.once("error", done);
+    child.once("close", done);
+  });
+}
+
+async function killCommandGroup(
+  resolved: ResolvedIsolatedConfig,
+  commandID: string,
+): Promise<void> {
+  await runCommandCleanup(resolved, commandID, COMMAND_KILL_SCRIPT);
+}
+
+function removeCommandPidFile(
+  resolved: ResolvedIsolatedConfig,
+  commandID: string,
+): void {
+  void runCommandCleanup(resolved, commandID, 'rm -f "$1"').catch(() => undefined);
 }
 
 function createContainerExec(resolved: ResolvedIsolatedConfig): ContainerExec {
@@ -306,9 +373,10 @@ function createContainerExec(resolved: ResolvedIsolatedConfig): ContainerExec {
       }
 
       const startedAt = Date.now();
+      const commandID = randomBytes(8).toString("hex");
       let child: ReturnType<typeof spawn>;
       try {
-        child = spawn(resolved.command, buildExecArgs(resolved, input), {
+        child = spawn(resolved.command, buildExecArgs(resolved, input, commandID), {
           stdio: ["ignore", "pipe", "pipe"],
         });
       } catch (error) {
@@ -324,6 +392,7 @@ function createContainerExec(resolved: ResolvedIsolatedConfig): ContainerExec {
       const stdout = createExecCapture();
       const stderr = createExecCapture();
       let settled = false;
+      let stopping = false;
 
       const cleanup = () => {
         if (timer !== undefined) clearTimeout(timer);
@@ -351,24 +420,35 @@ function createContainerExec(resolved: ResolvedIsolatedConfig): ContainerExec {
       };
 
       const onAbort = () => {
+        if (settled || stopping) return;
+        stopping = true;
         kill();
-        fail(new DOMException("The command was aborted", "AbortError"));
+        void killCommandGroup(resolved, commandID)
+          .catch(() => undefined)
+          .finally(() =>
+            fail(new DOMException("The command was aborted", "AbortError")),
+          );
       };
 
       const timer = setTimeout(() => {
-        if (settled) return;
+        if (settled || stopping) return;
+        stopping = true;
         kill();
-        finish({
-          command: input.command,
-          args: [...input.args],
-          exitCode: null,
-          signal: null,
-          timedOut: true,
-          stdout: stdout.text(),
-          stderr: stderr.text(),
-          truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
-          durationMs: Date.now() - startedAt,
-        });
+        void killCommandGroup(resolved, commandID)
+          .catch(() => undefined)
+          .finally(() =>
+            finish({
+              command: input.command,
+              args: [...input.args],
+              exitCode: null,
+              signal: null,
+              timedOut: true,
+              stdout: stdout.text(),
+              stderr: stderr.text(),
+              truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
+              durationMs: Date.now() - startedAt,
+            }),
+          );
       }, input.timeoutMs);
 
       input.signal?.addEventListener("abort", onAbort, { once: true });
@@ -381,6 +461,7 @@ function createContainerExec(resolved: ResolvedIsolatedConfig): ContainerExec {
       child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
 
       child.on("error", (error) => {
+        if (stopping) return;
         fail(
           execFailed(
             `Failed to execute command "${input.command}" in the agent container`,
@@ -390,6 +471,8 @@ function createContainerExec(resolved: ResolvedIsolatedConfig): ContainerExec {
       });
 
       child.on("close", (code, signal) => {
+        if (stopping) return;
+        removeCommandPidFile(resolved, commandID);
         if (code === 125 || code === 126 || code === 127) {
           const text = stderr.text().trim() || stdout.text().trim();
           const reason = text === "" ? `exit code ${code}` : text;

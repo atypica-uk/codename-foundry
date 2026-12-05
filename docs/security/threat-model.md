@@ -128,9 +128,10 @@ session operations, and receives events.
   `Foundry.runCommand` directly. Isolated mode runs it with `docker exec` into
   the agent container from the host, never on the host and never through the
   control socket; the host does not start the OpenCode server for a command-only
-  run. A timeout or abort tears the executor/container set down so the command
-  cannot outlive the step. The command is trusted configuration, and its output
-  is sensitive.
+  run. A timeout or abort kills the command's process group inside the container,
+  best-effort, without tearing down the shared executor; a command that escapes
+  its process group is not guaranteed to be stopped. The command is trusted
+  configuration, and its output is sensitive.
 - A workflow may contain a verify node (`type: "verify"`) that runs one
   verifier per review finding with bounded concurrency and stores confirmed and
   refuted survivors. Each verifier is an ordinary agent run in the same trust
@@ -428,9 +429,9 @@ through `realpath`, but that only confines the start: an explicit shell can
 change directory inside the container, and the container, not "no shell", is the
 boundary. A command can mutate the workspace, consume container resources, and
 print secrets to `stdout`/`stderr`; the result artifact is as sensitive as agent
-output. A timed-out or aborted isolated command tears down the executor and its
-container set so it cannot keep mutating the workspace, but that also affects
-concurrent work on the same `Foundry`.
+output. A timed-out or aborted isolated command kills its process group inside
+the container so it cannot keep mutating the workspace, without tearing down the
+agent container or interrupting concurrent work on the same `Foundry`.
 
 **Today:** treat workflow commands as code and run untrusted repositories only in
 isolated mode. The host is protected by the container boundary, not by command
@@ -587,9 +588,10 @@ Isolated mode:
     and unmatched or `ask` actions deny. Embedded mode still defaults to
     allow-all and can hang on an unmatched `ask`.
 19. Treat workflow commands as repository code and run untrusted repositories only
-    in isolated mode. A timed-out or aborted command tears down the shared
-    executor and container set; that protects the workspace from a command that
-    outlives the step, but it affects any concurrent work on the same `Foundry`.
+    in isolated mode. A timed-out or aborted command kills its process group
+    inside the container without tearing down the shared executor, so concurrent
+    work continues. A command that escapes its process group is not guaranteed to
+    be killed; `close()` still tears down the container set.
 
 ## 7. Isolated mode boundaries
 
@@ -653,8 +655,9 @@ Isolated mode:
   secrets. In isolated mode it shares the container's trust domain, including the
   proxy token, control token and local server API. Its starting cwd is confined
   but an explicit shell can change directory. `stdout`/`stderr` and exit status
-  are sensitive. A timeout or abort tears down the shared executor, so it can
-  interrupt other work on the same `Foundry`.
+  are sensitive. A timeout or abort kills the command's process group inside the
+  container without tearing down the shared executor; a command that escapes its
+  process group is not guaranteed to be killed.
 - **Verification trust.** Findings and reasons are untrusted agent text, and a
   read-only verifier can still read and quote secrets in its `reason`. A
   `confirmed` finding is not proof, a `refuted` one can still be real, and stale

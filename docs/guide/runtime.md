@@ -455,9 +455,9 @@ interface CommandInput {
   (proxy and agent) comes up, but the OpenCode server, control client and model
   readiness are not started. A later agent step reuses the same container set. A
   command after `Foundry.close()`, or against a closed or failed executor,
-  reports `RUNTIME_BOOT_FAILED`. A timed-out or aborted executor is torn down
-  and replaced on the next call; the timed-out call itself returns a `timedOut`
-  result, not `RUNTIME_BOOT_FAILED`.
+  reports `RUNTIME_BOOT_FAILED`. A timed-out or aborted command is killed inside
+  the container; the executor stays up for later runs. The timed-out call itself
+  returns a `timedOut` result, not `RUNTIME_BOOT_FAILED`.
 - **Bounds.** `cwd` must be relative, must not contain `..`, and must resolve
   inside the run directory through `realpath`; a symlink escape or missing
   directory is `INVALID_DESCRIPTOR`. `stdout`/`stderr` are captured up to 1 MiB
@@ -465,11 +465,11 @@ interface CommandInput {
   The default timeout is 5 minutes and the maximum is 30 minutes.
 - **Timeout and abort.** A timeout returns a result with `timedOut: true`,
   `exitCode: null` and `signal: null`; an abort rejects with `AbortError`. In
-  embedded mode the process group is killed. In isolated mode the executor and
-  its container set are **torn down**, so the command cannot keep mutating the
-  workspace after the workflow moves on; the next command starts a fresh
-  executor. A timed-out command fails the workflow and a caller abort ends it as
-  aborted, even with `failOnError: false`.
+  embedded mode the process group is killed. In isolated mode the command's
+  process group inside the agent container is killed through a per-command PID
+  file; the agent container is not torn down, so concurrent runs continue. A
+  timed-out command fails the workflow and a caller abort ends it as aborted,
+  even with `failOnError: false`.
 - **Failure codes.** A launch failure (for example `ENOENT` embedded, or a
   Docker CLI/daemon failure and reserved exit codes 125–127 isolated) is
   `COMMAND_FAILED` and fatal. A completed non-zero exit or signal-killed process
@@ -552,10 +552,11 @@ repository OpenCode configuration and instructions, and general egress. It does
 - **Harness command gates are trusted configuration.** `Foundry.runCommand`
   does not take agent input, but a workflow author can run any command the mode
   can; in embedded mode that is the caller's host, and in isolated mode it is
-  arbitrary code inside the jail. Command `stdout`/`stderr` can contain secrets,
-  and a timeout or abort tears down the shared isolated executor (so any
-  concurrent work on the same `Foundry` is affected). The cwd confines the
-  starting point, not what an explicit shell does.
+  arbitrary code inside the jail. Command `stdout`/`stderr` can contain secrets.
+  A timeout or abort kills the command's process group in isolated mode without
+  tearing down the agent container, so concurrent work on the same `Foundry`
+  continues. The cwd confines the starting point, not what an explicit shell
+  does.
 - **The container runtime is trusted.** Docker/Podman and its daemon are
   privileged, and a caller-supplied image is trusted. A hard kill can leave
   labelled containers, the network and the IPC directory behind; the next

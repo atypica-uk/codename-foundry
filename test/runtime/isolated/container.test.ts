@@ -1545,6 +1545,30 @@ describe("buildExecArgs", () => {
       }),
     ).toEqual(["exec", "-w", "/workspace", resolved.containerName, "true"]);
   });
+
+  it("wraps a tracked command with a PID file for group cleanup", () => {
+    const resolved = makeResolved();
+    const input = {
+      command: "node",
+      args: ["-e", 'process.stdout.write("ok")'],
+      cwd: "/workspace",
+    };
+
+    expect(buildExecArgs(resolved, input, "abc123")).toEqual([
+      "exec",
+      "-w",
+      "/workspace",
+      resolved.containerName,
+      "sh",
+      "-c",
+      "printf '%s' \"$$\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; shift; exec \"$@\"",
+      "sh",
+      "/run/foundry/state/command-abc123.pid",
+      "node",
+      "-e",
+      'process.stdout.write("ok")',
+    ]);
+  });
 });
 
 describe("isolated exec seam", () => {
@@ -1649,7 +1673,7 @@ describe("default isolated exec", () => {
       signal: null,
       timedOut: true,
     });
-    expect(Date.now() - started).toBeLessThan(1000);
+    expect(Date.now() - started).toBeLessThan(2_000);
     await container.close();
   });
 
@@ -1673,6 +1697,36 @@ describe("default isolated exec", () => {
     controller.abort();
 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await container.close();
+  });
+
+  it("runs the process-group cleanup after a timeout", async () => {
+    const directory = makeWorkspace();
+    const log = path.join(directory, "docker-command.log");
+    const command = path.join(directory, "fake-docker");
+    writeFileSync(
+      command,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\ncase "$*" in *KILL*) exit 0 ;; esac\nsleep 10\n`,
+      { mode: 0o755 },
+    );
+    const container = await startContainerSet(
+      makeResolved({ command }),
+      makeManifest(),
+      "{}",
+      options(new RecordingRunner().run),
+    );
+
+    const result = await container.exec({
+      command: "sleep",
+      args: [],
+      cwd: "/workspace",
+      timeoutMs: 50,
+    });
+
+    expect(result.timedOut).toBe(true);
+    const calls = readFileSync(log, "utf8").trim().split("\n");
+    expect(calls.some((line) => line.includes("command-"))).toBe(true);
+    expect(calls.some((line) => line.includes("kill -KILL"))).toBe(true);
     await container.close();
   });
 
