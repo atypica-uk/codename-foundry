@@ -1,7 +1,7 @@
 ---
 id: reviewer
 description: Reviews the implemented logic and reports issues
-model: { tier: balanced }
+model: { tier: powerful }
 tools: [read, grep, glob]
 ---
 

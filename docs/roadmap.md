@@ -41,13 +41,11 @@ Nothing queued — pick the next item from `Next`.
 | S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
-| F9 | Agent-library defaults: reviewer tier and engineer verification instructions | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
 | H11 | Repository-state capture for embedded and client modes, with its own host-side sandbox | [repo-state design §3](superpowers/specs/2026-12-02-repo-state-artifacts-design.md#3-non-goals) | — | M |
 | H12 | Budget duration deadline does not wake a hung host call (`prepare`, `sessions.get`, `remove`, capture) | H10 Task 3 review | — | S |
 | H13 | Strict shared budget tracker for a parallel group or verifier pool (currently branches share the group-start remainder and in-flight verifier runs can overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H15 | A command whose descendant keeps stdout/stderr open delays completion until the timeout | H8a Task 1 review | — | S |
-| H16 | Adopt verify nodes in the reference factory workflow (review → verify → fix) | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b, F9 | M |
 | H17 | Verify nodes inside `parallel` groups (currently rejected) | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | M |
 | H18 | Findings resolver: compute findings from artifacts instead of a static artifact name | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | S |
 | H19 | Per-verifier model selection beyond the `agent` descriptor | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | S |
@@ -72,6 +70,19 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- F9: Agent-library defaults: the Reviewer runs on the `powerful` tier, and the
+  Engineer is instructed to run the project's tests, typechecker and linter where
+  available and to report when no checks exist rather than claim they passed
+  ([agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions);
+  #81).
+- H16: The reference factory adopts verify nodes:
+  Architect → Engineer → (Review → Verify → Fix)\*. One independent verifier
+  checks each review finding, only confirmed findings reach the fix prompt, and
+  the loop converges when `verification.confirmed` is empty (no findings, or all
+  findings refuted). A verifier failure fails the run rather than being dropped.
+  Guides and unit coverage updated
+  ([verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals);
+  #81).
 - H8b: Verify and refute steps: a `type: "verify"` workflow node takes a
   structured review's `findings` and runs one independent, read-only verifier per
   finding, bounded by `concurrency`, in `verify` or `refute` mode. It stores
@@ -91,7 +102,7 @@ Nothing queued — pick the next item from `Next`.
   the `CommandResult` exit status; H8b verifies review findings instead. The
   per-run budget is recomputed from pool spend, but concurrent in-flight runs can
   overshoot by the in-flight set; strict shared tracking is H13. Deferred:
-  factory adoption (H16), verify in `parallel` (H17), a findings resolver (H18),
+  verify in `parallel` (H17), a findings resolver (H18),
   per-verifier model selection (H19), and a pool-rejection usage gap (H20).
 - H8a: Harness-run command gates: a `type: "command"` workflow node and
   `Foundry.runCommand` execute in the mode's trust domain (embedded host,

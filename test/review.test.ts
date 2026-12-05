@@ -19,6 +19,18 @@ describe("reviewSchema", () => {
     expect(reviewSchema.safeParse({ verdict: "cleanish", summary: "ok" }).success).toBe(false);
     expect(reviewSchema.safeParse({ verdict: "clean" }).success).toBe(false);
   });
+
+  it("requires findings to match the verdict", () => {
+    expect(
+      reviewSchema.safeParse({ verdict: "changes_requested", summary: "no" }).success,
+    ).toBe(false);
+    expect(
+      reviewSchema.safeParse({ verdict: "changes_requested", summary: "no", findings: [] }).success,
+    ).toBe(false);
+    expect(
+      reviewSchema.safeParse({ verdict: "clean", summary: "ok", findings: ["unexpected"] }).success,
+    ).toBe(false);
+  });
 });
 
 describe("isCleanVerdict", () => {

@@ -16,7 +16,7 @@ fixed.
 | FUP-7 | Host and image handshake helpers are duplicated (separate builds). The control server and guard share the image `capabilityState.ts`, but the host control client still duplicates the session-ID regex from that schema. Keep them in lockstep with a protocol vector or share a generated source. | H7a Task 5 review; H7b Task 2/5 | S |
 | FUP-8 | Custom/unknown provider routes use a `*` model-path allowlist under their base URL, so the proxy token can call any path there. Narrow this or document it more loudly. | H7a Task 7 review | S |
 | FUP-9 | `host.docker.internal` is not configured by the executor; the Ollama example only works if the host resolves it. | H7a Task 7 review | S |
-| FUP-10 | Proxy readiness checks socket existence, not `stat().isSocket()`, and does not bound the Unix socket path length. | H7a Task 4 review | S |
+| FUP-10 | Proxy readiness checks socket existence, not `stat().isSocket()`, and does not bound the Unix socket path length. On macOS a long `TMPDIR` makes the isolated wiring tests fail with `EINVAL` when binding the test socket; `TMPDIR=/tmp` is the current workaround. | H7a Task 4 review; H16 verification | S |
 | FUP-12 | Podman parity is a follow-up; the command is pluggable but Docker is the tested path (egress network name is `bridge`). | H7a spec §3/§10 | M |
 | FUP-13 | The image rebuild label hashes `isolated/` only; host `src/runtime/isolated` changes do not invalidate the cache. Include them in the hash. | H7a Task 6 review | S |
 | FUP-14 | Shell deny-list remains best-effort (`find -delete`, loops); accepted, but the guide must keep saying so. Per-turn path caps also do not constrain shell, so a read-only turn must pair them with `allowShell: false`. | H7a spec §7; H7b Task 5 | — |
