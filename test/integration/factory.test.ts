@@ -12,7 +12,7 @@ import {
 } from "../../src/index";
 import { integrationEnabled } from "./env";
 import { defineFactoryWorkflow } from "../../examples/factory-workflow";
-import { isCleanVerdict, reviewSchema } from "../../examples/review";
+import { reviewSchema } from "../../examples/review";
 
 const agentsDir = fileURLToPath(new URL("../../agents", import.meta.url));
 const describeIntegration = integrationEnabled() ? describe : describe.skip;
@@ -37,11 +37,11 @@ describeIntegration("factory workflow (integration)", () => {
   });
 
   it(
-    "runs architect -> engineer -> (review -> fix)* and writes files",
+    "runs architect -> engineer -> (review -> verify -> fix)* and writes files",
     async () => {
       dir = await mkdtemp(join(tmpdir(), "foundry-factory-"));
       const agents = await loadAgents(agentsDir);
-      const factory = defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict);
+      const factory = defineFactoryWorkflow(defineWorkflow, reviewSchema);
 
       const foundry = await createFoundry({ modelPolicy, agents });
       try {
@@ -52,6 +52,14 @@ describeIntegration("factory workflow (integration)", () => {
         expect(result.status).toBe("completed");
         const review = result.artifacts.review as { verdict?: string };
         expect(["clean", "changes_requested"]).toContain(review.verdict);
+        const verification = result.artifacts.verification as {
+          mode?: string;
+          confirmed?: string[];
+          refuted?: string[];
+        };
+        expect(verification.mode).toBe("verify");
+        expect(Array.isArray(verification.confirmed)).toBe(true);
+        expect(Array.isArray(verification.refuted)).toBe(true);
         expect(result.loops?.review?.iterations ?? 0).toBeGreaterThanOrEqual(1);
         const content = await readFile(join(dir, "hello.txt"), "utf8");
         expect(content.toLowerCase()).toContain("hello");

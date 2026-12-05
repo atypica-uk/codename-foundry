@@ -29,7 +29,16 @@ describe("agent library", () => {
     const byId = new Map(agents.map((agent) => [agent.id, agent]));
     expect(byId.get("architect")?.model).toEqual({ tier: "powerful" });
     expect(byId.get("engineer")?.model).toEqual({ tier: "powerful" });
-    expect(byId.get("reviewer")?.model).toEqual({ tier: "balanced" });
+    expect(byId.get("reviewer")?.model).toEqual({ tier: "powerful" });
     expect(byId.get("verifier")?.model).toEqual({ tier: "balanced" });
+  });
+
+  it("instructs the engineer to check its work", async () => {
+    const agents = await loadAgents(agentsDir);
+    const engineer = agents.find((agent) => agent.id === "engineer");
+    expect(engineer?.system).toContain("tests");
+    expect(engineer?.system).toContain("typechecker");
+    expect(engineer?.system).toContain("linter");
+    expect(engineer?.system).toContain("instead of claiming it passed");
   });
 });

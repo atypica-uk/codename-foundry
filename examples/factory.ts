@@ -1,7 +1,7 @@
 /**
- * Reference factory runner: runs Architect -> Engineer -> (Review -> Fix)* against
- * a target directory, looping until the reviewer reports clean (or maxIterations).
- * Not part of the core package; manual smoke test.
+ * Reference factory runner: runs Architect -> Engineer -> (Review -> Verify -> Fix)*
+ * against a target directory, looping until verified findings are exhausted (or
+ * maxIterations). Not part of the core package; manual smoke test.
  *
  * Usage: mise run factory -- <targetDir> "<idea>" [--verbose]
  */
@@ -15,7 +15,7 @@ import {
   streamWorkflow,
 } from "../dist/index.js";
 import { createRenderer } from "./render.ts";
-import { isCleanVerdict, reviewSchema } from "./review.ts";
+import { reviewSchema } from "./review.ts";
 import { defineFactoryWorkflow } from "./factory-workflow.ts";
 
 const agentsDir = fileURLToPath(new URL("../agents", import.meta.url));
@@ -47,7 +47,7 @@ const modelPolicy = defineModelPolicy({
 
 const agents = await loadAgents(agentsDir);
 
-const factory = defineFactoryWorkflow(defineWorkflow, reviewSchema, isCleanVerdict);
+const factory = defineFactoryWorkflow(defineWorkflow, reviewSchema);
 
 console.log(`target: ${targetArg}`);
 console.log(`idea:   "${idea}"`);

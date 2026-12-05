@@ -41,9 +41,9 @@ runs normally.
 }
 ```
 
-The reference factory gates on the structured verdict from
-[`examples/review.ts`](../../examples/review.ts), and no gate should match
-substrings of free text.
+The reference factory verifies the review's findings first and gates the fix
+step on the confirmed survivors; see [Verify nodes in loops](#verify-nodes-in-loops)
+below. No gate should match substrings of free text.
 
 Conditions let one workflow branch without a separate orchestration primitive —
 the fix step above only runs when the review is blocking.
@@ -140,13 +140,18 @@ re-run verification after every repair:
 
 ```ts
 import type { VerifyResult } from "@foundry/core";
-import { isCleanVerdict, reviewSchema } from "../../examples/review.ts";
+import { reviewSchema } from "../../examples/review.ts";
 
 {
   type: "loop",
   id: "repair",
   maxIterations: 3,
-  until: ({ artifacts }) => isCleanVerdict(artifacts.review),
+  until: ({ artifacts }) => {
+    const verified = artifacts.verified as VerifyResult | undefined;
+    if (verified === undefined || verified.confirmed.length > 0) return false;
+    const review = artifacts.review as { verdict?: unknown } | undefined;
+    return review?.verdict === "clean" || verified.results.length > 0;
+  },
   steps: [
     {
       id: "review",
@@ -177,9 +182,15 @@ import { isCleanVerdict, reviewSchema } from "../../examples/review.ts";
 }
 ```
 
-The workspace's reference factory exports `reviewSchema` and `isCleanVerdict`
-from [`examples/review.ts`](../../examples/review.ts); use your own equivalents
-if you do not reuse them.
+Gate the loop on the verification aggregate, not the Reviewer's verdict: a
+review whose findings were all refuted should converge without a repair run.
+Conversely, a `changes_requested` review with no findings must not converge; the
+reference review schema rejects that shape, and the predicate above also requires
+a clean verdict or at least one verified finding.
+
+The reference factory uses this `reviewSchema` and stops when
+`verification.confirmed` is empty; use your own equivalents if you do not reuse
+them.
 
 - **Event order.** A skipped verify node emits only `verify.skipped`, with no
   `verify.started`. Otherwise `verify.started` is followed by one

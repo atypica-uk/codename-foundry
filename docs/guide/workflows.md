@@ -456,7 +456,8 @@ import type { VerifyResult } from "@foundry/core";
 ```
 
 A repair loop can then repeat review → verify → fix. When `confirmed` is empty,
-the fix step is skipped and the loop can converge on the review's clean verdict.
+the fix step is skipped and the loop can converge once the aggregate has no
+survivors.
 
 A skipped verify node emits only `verify.skipped`; it does not emit
 `verify.started`. Otherwise a verify node emits `verify.started`, then
