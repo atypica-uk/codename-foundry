@@ -103,6 +103,7 @@ export {
   type LoopStep,
   type LoopDescriptor,
   type ParallelDescriptor,
+  type ParallelStep,
   type WorkflowContext,
   type StepPromptContext,
 } from "./orchestration/workflow";

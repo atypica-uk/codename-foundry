@@ -109,6 +109,9 @@ export interface VerifyDescriptor {
 /** A step inside a loop: an agent step, a command node or a verify node. */
 export type LoopStep = StepDescriptor | CommandDescriptor | VerifyDescriptor;
 
+/** A branch inside a parallel group: an agent step or a verify node. */
+export type ParallelStep = StepDescriptor | VerifyDescriptor;
+
 /** A loop node: repeats its steps until `until` returns true (bounded by `maxIterations`). */
 export interface LoopDescriptor {
   type: "loop";
@@ -123,10 +126,12 @@ export interface ParallelDescriptor {
   type: "parallel";
   id: string;
   /**
-   * Branches share the workflow's remaining budget at group start, so the group
-   * can overshoot by the runs already in flight.
+   * Branches are agent steps or verify nodes. A verify branch reads only
+   * findings available before the group and runs its verifier pool inside the
+   * branch. Branches share the workflow's remaining budget at group start, so
+   * the group can overshoot by the runs already in flight.
    */
-  steps: StepDescriptor[];
+  steps: ParallelStep[];
 }
 
 /** A workflow node: a step, a loop, a parallel group, a command or a verify node. */
@@ -491,8 +496,13 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         if (isCommand(branch as unknown as WorkflowNode)) {
           invalid(`Parallel "${node.id}" must not contain command nodes`);
         }
-        if (isVerify(branch as unknown as WorkflowNode)) {
-          invalid(`Parallel "${node.id}" must not contain verify nodes`);
+        if (isVerify(branch)) {
+          validateVerifyShape(branch, known);
+          if (groupScope.has(branch.produces.name) || known.has(branch.produces.name)) {
+            invalid(`Parallel "${node.id}" branch "${branch.id}" artifact "${branch.produces.name}" is already produced`);
+          }
+          groupScope.add(branch.produces.name);
+          continue;
         }
         validateStepShape(branch);
         if (branch.capture !== undefined) {

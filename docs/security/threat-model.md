@@ -455,7 +455,10 @@ be real.
 Each verification costs one verifier run per finding. The per-run budget is
 recomputed from the pool's captured spend, so sequential batches cannot multiply
 the node-start remainder, but concurrent in-flight runs can overshoot by the
-in-flight set (roadmap H13). A verify node can override the verifier's model with
+in-flight set (roadmap H13). A verify branch inside a parallel group adds its
+pool concurrency to the group's other branches, so concurrent runs and spend can
+multiply; strict shared tracking remains H13. A verify node can override the
+verifier's model with
 `VerifyDescriptor.model`; an explicit `{ providerID, modelID }` bypasses the
 policy and sends findings to that provider, so check it like any agent model
 override. In a loop, a skipped review step can leave stale findings for the
@@ -650,7 +653,8 @@ Isolated mode:
   read-only verifier can still read and quote secrets in its `reason`. A
   `confirmed` finding is not proof, a `refuted` one can still be real, and stale
   loop findings can be verified again. Each verification costs one verifier run
-  per finding, and concurrent in-flight runs can overshoot the budget remainder.
+  per finding, and concurrent in-flight runs can overshoot the budget remainder;
+  a verify branch in a parallel group adds its pool to the group's concurrency.
 - **Daemon and image trust.** Docker/Podman and a caller-supplied image are
   trusted.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and

@@ -18,10 +18,12 @@ A parallel node: runs its branches concurrently and waits for all to settle.
 
 ### steps
 
-> **steps**: [`StepDescriptor`](StepDescriptor.md)[]
+> **steps**: [`ParallelStep`](../type-aliases/ParallelStep.md)[]
 
-Branches share the workflow's remaining budget at group start, so the group
-can overshoot by the runs already in flight.
+Branches are agent steps or verify nodes. A verify branch reads only
+findings available before the group and runs its verifier pool inside the
+branch. Branches share the workflow's remaining budget at group start, so
+the group can overshoot by the runs already in flight.
 
 ***
 

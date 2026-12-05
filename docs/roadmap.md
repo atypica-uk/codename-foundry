@@ -46,7 +46,6 @@ Nothing queued — pick the next item from `Next`.
 | H13 | Strict shared budget tracker for a parallel group or verifier pool (currently branches share the group-start remainder and in-flight verifier runs can overshoot) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H14 | Account for descendant/subagent sessions in embedded and client budgets (isolated denies `task`/`subagent`) | [budgets design §3](superpowers/specs/2026-12-03-budgets-telemetry-design.md#3-non-goals) | — | M |
 | H15 | A command whose descendant keeps stdout/stderr open delays completion until the timeout | H8a Task 1 review | — | S |
-| H17 | Verify nodes inside `parallel` groups (currently rejected) | [verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals) | H8b | M |
 
 ## Before going public
 
@@ -67,6 +66,14 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- H17: Verify nodes are allowed as `parallel` branches. A branch may read
+  findings produced before the group, must use a distinct artifact name, runs its
+  internal verifier pool inside the branch, and tags its events with
+  `parallelID`; a verifier failure fails the group and then the workflow after
+  the other branches settle
+  ([verify/refute design §3, §11](superpowers/specs/2026-12-04-verify-refute-steps-design.md#3-non-goals);
+  [parallel addendum](superpowers/specs/2026-12-05-verify-parallel-addendum.md);
+  #83). This supersedes the original design's sequential-only rule.
 - H20: `runVerifiers` never throws: an unexpected internal failure is returned as
   a non-retryable `VERIFY_FAILED` outcome with the usage captured so far, and a
   per-run catch aborts the pool and waits for in-flight runs
@@ -107,8 +114,8 @@ Nothing queued — pick the next item from `Next`.
   and also uses it for internal verifier failures (a scenario throw,
   completion-sink error, missing terminal event or pool rejection). It no-ops on
   empty findings and adds usage from every captured verifier run (completed,
-  failed or aborted) to the workflow. It works at the top level and in loops but
-  is rejected in `parallel`. Includes a reference `verifier` agent, guides,
+  failed or aborted) to the workflow. It works at the top level, in loops and, as
+  of H17, as a parallel branch; command nodes remain sequential. Includes a reference `verifier` agent, guides,
   threat model and a
   gated isolated proof with one confirmed and one refuted finding
   ([verify/refute design](superpowers/specs/2026-12-04-verify-refute-steps-design.md);
@@ -116,8 +123,7 @@ Nothing queued — pick the next item from `Next`.
   result with an expected outcome is already covered by H8a's `failOnError` and
   the `CommandResult` exit status; H8b verifies review findings instead. The
   per-run budget is recomputed from pool spend, but concurrent in-flight runs can
-  overshoot by the in-flight set; strict shared tracking is H13. Deferred:
-  verify in `parallel` (H17).
+  overshoot by the in-flight set; strict shared tracking is H13.
 - H8a: Harness-run command gates: a `type: "command"` workflow node and
   `Foundry.runCommand` execute in the mode's trust domain (embedded host,
   isolated `docker exec` inside the agent container, client rejected), with a
