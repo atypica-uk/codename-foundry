@@ -45,7 +45,7 @@ run = "pnpm exec tsup && node --env-file-if-exists=.env examples/factory.ts"
 run = "pnpm exec typedoc"
 
 [tasks.docs-check]
-run = "pnpm exec typedoc && git diff --exit-code -- docs/api"
+run = 'pnpm exec typedoc && test -z "$(git status --porcelain --untracked-files=all -- docs/api)"'
 
 [tasks.test-examples]
 run = "pnpm exec tsup && pnpm exec tsc -p tsconfig.examples.json"

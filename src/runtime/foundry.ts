@@ -773,7 +773,14 @@ export async function createFoundry(
         }
 
         if (winner.kind === "budget") {
-          tripBudget(durationBudgetUsage());
+          const usage = durationBudgetUsage();
+          if (budgetState?.limit.maxDurationMs !== undefined) {
+            usage.durationMs = Math.max(
+              usage.durationMs ?? 0,
+              budgetState.limit.maxDurationMs,
+            );
+          }
+          tripBudget(usage);
           break;
         }
 
@@ -908,15 +915,21 @@ export async function createFoundry(
         return;
       }
     }
-    const budgetTerminal = (output: string): FoundryEvent => ({
-      type: "run.failed",
-      error: withAttemptDetails(
-        budgetError(budget!, runBudgetUsage(), output),
-        runAttempts,
-        tried,
-      ),
-      usage: terminalUsage(),
-    });
+    const budgetTerminal = (output: string, durationTripped = false): FoundryEvent => {
+      const used = runBudgetUsage();
+      if (durationTripped && budget?.maxDurationMs !== undefined) {
+        used.durationMs = Math.max(used.durationMs ?? 0, budget.maxDurationMs);
+      }
+      return {
+        type: "run.failed",
+        error: withAttemptDetails(
+          budgetError(budget!, used, output),
+          runAttempts,
+          tried,
+        ),
+        usage: terminalUsage(),
+      };
+    };
     if (input.capabilities !== undefined && !isolated) {
       yield {
         type: "run.failed",
@@ -1333,7 +1346,7 @@ export async function createFoundry(
                   yield { type: "run.completed", result };
                   return;
                 }
-                yield budgetTerminal(attemptState.output);
+                yield budgetTerminal(attemptState.output, true);
                 return;
               }
               if (slept === false) {

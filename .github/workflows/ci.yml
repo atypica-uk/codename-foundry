@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run install
+      - run: mise run typecheck
+      - run: mise run typecheck-isolated
+      - run: mise run build-isolated
+      - run: mise run test
+      - run: mise run build
+      - run: mise run test-examples
+      - run: mise run docs-check
+      - run: npm pack --dry-run
