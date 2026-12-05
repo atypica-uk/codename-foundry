@@ -1,7 +1,12 @@
+import { readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import path from "node:path";
 import {
   DEFAULT_COMMAND_TIMEOUT_MS,
   FOUNDRY_INSTANCE_LABEL,
   FOUNDRY_OWNER_LABEL,
+  IPC_DIRECTORY_PREFIX,
+  IPC_OWNER_FILE,
+  defaultIpcRoots,
   withCommandTimeout,
   type ContainerRunner,
 } from "./container";
@@ -14,13 +19,26 @@ export interface ReaperOptions {
   now?: () => number;
   isProcessAlive?: (pid: number) => boolean;
   commandTimeoutMs?: number;
+  /** Roots to scan for `foundry-ipc-*` directories; defaults to the executor roots. */
+  ipcRoots?: readonly string[];
+  /** The active workspace; never reap it or a directory containing it. */
+  workspace?: string;
 }
 
 /** The resources removed by one reap pass. */
 export interface ReapResult {
   containers: string[];
   networks: string[];
+  ipcDirs: string[];
 }
+
+type ResolvedReaperOptions = {
+  now: () => number;
+  isProcessAlive: (pid: number) => boolean;
+  commandTimeoutMs: number;
+  ipcRoots: readonly string[];
+  workspace?: string;
+};
 
 interface LabelledResource {
   name: string;
@@ -131,7 +149,7 @@ function shouldReap(
   resource: LabelledResource,
   ownerPID: number,
   olderThanMs: number,
-  options: Required<ReaperOptions>,
+  options: ResolvedReaperOptions,
 ): boolean {
   if (resource.owner === ownerPID) return false;
   if (resource.owner !== undefined) return !options.isProcessAlive(resource.owner);
@@ -151,14 +169,145 @@ async function remove(
   }
 }
 
+function readIpcOwner(directory: string): number | undefined {
+  try {
+    const ownerFile = path.join(directory, IPC_OWNER_FILE);
+    const stats = statSync(ownerFile);
+    if (!stats.isFile() || stats.size > 64) return undefined;
+    return parseOwner(readFileSync(ownerFile, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+function contains(parent: string, child: string): boolean {
+  return child === parent || child.startsWith(`${parent}${path.sep}`);
+}
+
+const IPC_MARKER_FILES = [
+  "proxy.env",
+  "opencode.json",
+  "manifest.json",
+  "server-password",
+  "control-token",
+];
+
+function isFoundryIpcDirectory(directory: string): boolean {
+  try {
+    if (!statSync(path.join(directory, "sockets")).isDirectory()) return false;
+    for (const marker of IPC_MARKER_FILES) {
+      try {
+        if (statSync(path.join(directory, marker)).isFile()) return true;
+      } catch {}
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function shouldReapIpc(
+  directory: string,
+  ownerPID: number,
+  olderThanMs: number,
+  options: ResolvedReaperOptions,
+): boolean {
+  const owner = readIpcOwner(directory);
+  if (owner !== undefined) {
+    if (owner === ownerPID) return false;
+    return !options.isProcessAlive(owner);
+  }
+  try {
+    const stats = statSync(directory);
+    return options.now() - stats.mtimeMs > olderThanMs;
+  } catch {
+    return false;
+  }
+}
+
+function reapIpcDirectories(
+  ownerPID: number,
+  olderThanMs: number,
+  options: ResolvedReaperOptions,
+): string[] {
+  const removed: string[] = [];
+  const seen = new Set<string>();
+  const roots = options.ipcRoots;
+  let workspaceReal: string | undefined;
+  if (options.workspace !== undefined) {
+    try {
+      workspaceReal = realpathSync(path.resolve(options.workspace));
+    } catch {
+      workspaceReal = undefined;
+    }
+  }
+
+  for (const candidate of roots) {
+    let root: string;
+    try {
+      root = realpathSync(path.resolve(candidate));
+      if (!statSync(root).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    if (seen.has(root)) continue;
+    seen.add(root);
+
+    let entries;
+    try {
+      entries = readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith(IPC_DIRECTORY_PREFIX)) continue;
+      let real: string;
+      try {
+        real = realpathSync(path.join(root, entry.name));
+      } catch {
+        continue;
+      }
+      if (path.dirname(real) !== root) continue;
+      if (
+        workspaceReal !== undefined &&
+        (contains(real, workspaceReal) || contains(workspaceReal, real))
+      ) {
+        continue;
+      }
+      if (!isFoundryIpcDirectory(real)) continue;
+      let stats;
+      try {
+        stats = statSync(real);
+      } catch {
+        continue;
+      }
+      if (!stats.isDirectory()) continue;
+      if (!shouldReapIpc(real, ownerPID, olderThanMs, options)) continue;
+      try {
+        rmSync(real, { recursive: true, force: true });
+        removed.push(real);
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  return removed;
+}
+
 /**
- * Removes labelled containers and networks left by crashed runs.
+ * Removes labelled containers and networks left by crashed runs, plus
+ * `foundry-ipc-*` directories holding sockets and proxy secrets.
  *
- * A resource is removed only when its `foundry.owner` PID is dead. Resources
- * whose owner label is missing or unparseable are removed only when their
- * creation time is older than `olderThanMs` (normally 24 h). The current
- * owner's resources are never removed. Listing and removal failures are
- * tolerated.
+ * A container or network is removed only when its `foundry.owner` PID is dead.
+ * Resources whose owner label is missing or unparseable are removed only when
+ * their creation time is older than `olderThanMs` (normally 24 h). An IPC
+ * directory must contain its `sockets/` directory and a Foundry marker file to
+ * be considered; it is removed when its recorded owner is dead, or when it has
+ * no valid owner file and is older than `olderThanMs`. The active workspace and
+ * the current owner's resources are never removed. Listing and removal failures
+ * are tolerated.
  */
 export async function reapOrphans(
   runner: ContainerRunner,
@@ -166,10 +315,12 @@ export async function reapOrphans(
   olderThanMs: number,
   options: ReaperOptions = {},
 ): Promise<ReapResult> {
-  const resolvedOptions: Required<ReaperOptions> = {
+  const resolvedOptions: ResolvedReaperOptions = {
     now: options.now ?? Date.now,
     isProcessAlive: options.isProcessAlive ?? processAlive,
     commandTimeoutMs: options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
+    ipcRoots: options.ipcRoots ?? defaultIpcRoots(),
+    ...(options.workspace !== undefined ? { workspace: options.workspace } : {}),
   };
   const call = withCommandTimeout(runner, resolvedOptions.commandTimeoutMs);
 
@@ -195,7 +346,7 @@ export async function reapOrphans(
   );
   await fillNetworkAge(call, networks);
 
-  const result: ReapResult = { containers: [], networks: [] };
+  const result: ReapResult = { containers: [], networks: [], ipcDirs: [] };
 
   for (const container of containers) {
     if (!shouldReap(container, ownerPID, olderThanMs, resolvedOptions)) continue;
@@ -210,6 +361,8 @@ export async function reapOrphans(
       result.networks.push(network.name);
     }
   }
+
+  result.ipcDirs = reapIpcDirectories(ownerPID, olderThanMs, resolvedOptions);
 
   return result;
 }

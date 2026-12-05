@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -32,6 +33,12 @@ export const FOUNDRY_INSTANCE_LABEL = "foundry.instance";
 /** The label carrying the owning host process identifier. */
 export const FOUNDRY_OWNER_LABEL = "foundry.owner";
 
+/** The prefix for host IPC directories containing sockets and proxy secrets. */
+export const IPC_DIRECTORY_PREFIX = "foundry-ipc-";
+
+/** The file in each IPC directory that records the owning host PID. */
+export const IPC_OWNER_FILE = "owner";
+
 /** The workspace mount and readiness directory inside the agent container. */
 export const CONTAINER_WORKSPACE = "/workspace";
 
@@ -55,8 +62,6 @@ export const CONTROL_TOKEN_MOUNT = "/opt/foundry/secrets/control-token";
 
 /** The writable capability state tmpfs inside the agent container. */
 export const CONTROL_STATE_MOUNT = "/run/foundry/state";
-
-const IPC_DIRECTORY_PREFIX = "foundry-ipc-";
 
 /** The default readiness poll interval. */
 export const READINESS_INTERVAL_MS = 100;
@@ -510,7 +515,8 @@ function isInside(child: string, parent: string): boolean {
   return child === parent || child.startsWith(`${parent}${path.sep}`);
 }
 
-function defaultIpcRoots(): string[] {
+/** Returns candidate roots for IPC directories, preferring runtime and temp dirs. */
+export function defaultIpcRoots(): string[] {
   const roots: Array<string | undefined> = [process.env.XDG_RUNTIME_DIR, process.env.TMPDIR];
   try {
     roots.push(tmpdir());
@@ -526,7 +532,11 @@ function defaultIpcRoots(): string[] {
   return roots.filter((root): root is string => root !== undefined && root.trim() !== "");
 }
 
-function createIpcDirectory(workspace: string, roots: readonly string[]): string {
+function createIpcDirectory(
+  workspace: string,
+  roots: readonly string[],
+  ownerPID: number,
+): string {
   let workspaceReal: string;
   try {
     workspaceReal = realpathSync(workspace);
@@ -558,6 +568,9 @@ function createIpcDirectory(workspace: string, roots: readonly string[]): string
         continue;
       }
       chmodSync(real, 0o700);
+      const ownerFile = path.join(real, IPC_OWNER_FILE);
+      writeFileSync(`${ownerFile}.tmp`, `${ownerPID}\n`, { mode: 0o600 });
+      renameSync(`${ownerFile}.tmp`, ownerFile);
       return real;
     } catch {
       rmSync(directory, { recursive: true, force: true });
@@ -938,6 +951,7 @@ export async function startContainerSet(
   const ipcDir = createIpcDirectory(
     resolved.workspace,
     options.ipcRoots ?? defaultIpcRoots(),
+    ownerPID,
   );
   const socketsDir = path.join(ipcDir, "sockets");
   const configFile = path.join(ipcDir, "opencode.json");

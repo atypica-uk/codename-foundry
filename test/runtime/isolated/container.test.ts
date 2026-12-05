@@ -840,6 +840,10 @@ describe("startContainerSet", () => {
     expect(container.ipcDir.startsWith(`${resolved.workspace}${path.sep}`)).toBe(false);
     expect(container.ipcDir).not.toBe(resolved.workspace);
     expect(existsSync(path.join(container.ipcDir, "proxy.env"))).toBe(true);
+    expect(readFileSync(path.join(container.ipcDir, "owner"), "utf8").trim()).toBe(
+      String(OWNER_PID),
+    );
+    expect(statSync(path.join(container.ipcDir, "owner")).mode & 0o777).toBe(0o600);
 
     await container.close();
   });

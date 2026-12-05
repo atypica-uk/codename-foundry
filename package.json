@@ -63,7 +63,7 @@
     "@opencode/client": "latest",
     "@opencode/sdk": "latest",
     "@types/node": "26.6.11",
-    "tsup": "^8.0.0",
+    "tsup": "^9.0.0",
     "typedoc": "^0.27.0",
     "typedoc-plugin-markdown": "~4.4.0",
     "typescript": "~5.8.0",

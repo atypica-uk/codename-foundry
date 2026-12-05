@@ -15,6 +15,7 @@ import { DEFAULT_GATE_TIMEOUT_MS } from "../../../src/runtime/command";
 import { FoundryError } from "../../../src/runtime/errors";
 import type { FoundryEvent, RunInput, RunUsage } from "../../../src/runtime/events";
 import { waitForReadiness } from "../../../src/runtime/isolated/container";
+import type { ResolvedIsolatedConfig } from "../../../src/runtime/isolated/config";
 import type {
   ControlClient,
   ControlClientOptions,
@@ -310,6 +311,7 @@ function createFakeControl(options: FakeControlOptions = {}) {
 interface BootInternals {
   __unixFetch?: typeof createUnixFetch;
   __createControlClient?: (options: ControlClientOptions) => ControlClient;
+  __reapOrphans?: (resolved: ResolvedIsolatedConfig) => void | Promise<void>;
 }
 
 type ExecutorSource = Executor | (() => Executor);
@@ -331,7 +333,7 @@ async function makeFoundry(
       },
       ...overrides,
     },
-    { __createExecutor: factory, ...internals },
+    { __createExecutor: factory, __reapOrphans: async () => {}, ...internals },
   );
 }
 
@@ -408,6 +410,56 @@ describe("createFoundry (isolated)", () => {
     expect(options[0]?.headers).toEqual({ Authorization: "Basic abc" });
     expect(options[0]?.fetch).toBeTypeOf("function");
     expect(options[0]?.fetch).not.toBe(globalThis.fetch);
+  });
+
+  it("reaps orphans before starting the executor", async () => {
+    const { client } = createFakeClient();
+    serve(client);
+    const { executor, calls } = createFakeExecutor();
+    let releaseReap!: () => void;
+    const reapGate = new Promise<void>((resolve) => {
+      releaseReap = resolve;
+    });
+    let reapStarted!: () => void;
+    const startedReap = new Promise<void>((resolve) => {
+      reapStarted = resolve;
+    });
+    const reap = vi.fn(async (_resolved: ResolvedIsolatedConfig) => {
+      reapStarted();
+      await reapGate;
+    });
+    const foundry = await makeFoundry(executor, {}, { __reapOrphans: reap });
+
+    const running = collect(
+      foundry.stream("architect", { prompt: "design", directory: workspace }),
+    );
+    await startedReap;
+    expect(calls.start).toBe(0);
+    releaseReap();
+    const events = await running;
+
+    expect(events.at(-1)?.type).toBe("run.completed");
+    expect(reap).toHaveBeenCalledTimes(1);
+    expect(reap.mock.calls[0]![0].command).toBeDefined();
+    expect(calls.start).toBe(1);
+  });
+
+  it("continues startup when orphan reaping fails", async () => {
+    const { client } = createFakeClient();
+    serve(client);
+    const { executor, calls } = createFakeExecutor();
+    const reap = vi.fn(async (_resolved: ResolvedIsolatedConfig) => {
+      throw new Error("reaper failed");
+    });
+    const foundry = await makeFoundry(executor, {}, { __reapOrphans: reap });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "design", directory: workspace }),
+    );
+
+    expect(events.at(-1)?.type).toBe("run.completed");
+    expect(reap).toHaveBeenCalledTimes(1);
+    expect(calls.start).toBe(1);
   });
 
   it("passes the executor socket path and password to the fetch", async () => {
