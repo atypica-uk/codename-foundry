@@ -1,3 +1,15 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   reapOrphans,
@@ -55,11 +67,91 @@ function reaperOptions(
   return {
     now: () => NOW,
     isProcessAlive: (pid) => alive.includes(pid),
+    ipcRoots: [],
     ...overrides,
   };
 }
 
 describe("reapOrphans", () => {
+  it("reaps IPC directories by dead owner or age, never the current, live or workspace owner", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "foundry-reaper-"));
+    const makeIpcDir = (name: string, owner?: number): string => {
+      const directory = path.join(root, name);
+      mkdirSync(directory, { mode: 0o700 });
+      mkdirSync(path.join(directory, "sockets"), { mode: 0o700 });
+      writeFileSync(path.join(directory, "proxy.env"), "", { mode: 0o600 });
+      if (owner !== undefined) {
+        writeFileSync(path.join(directory, "owner"), `${owner}\n`, { mode: 0o600 });
+      }
+      return directory;
+    };
+
+    try {
+      const dead = makeIpcDir("foundry-ipc-dead", 999999);
+      const live = makeIpcDir("foundry-ipc-live", 12345);
+      const self = makeIpcDir("foundry-ipc-self", OWNER_PID);
+      const old = makeIpcDir("foundry-ipc-old");
+      const malformed = makeIpcDir("foundry-ipc-malformed");
+      writeFileSync(path.join(malformed, "owner"), "not-a-pid\n", { mode: 0o600 });
+      const oversized = makeIpcDir("foundry-ipc-oversized");
+      writeFileSync(path.join(oversized, "owner"), "1".repeat(65), { mode: 0o600 });
+      const recent = makeIpcDir("foundry-ipc-recent");
+      const workspace = makeIpcDir("foundry-ipc-workspace");
+
+      const unrelated = path.join(root, "foundry-ipc-unrelated");
+      mkdirSync(unrelated);
+      const unrelatedNonPrefix = path.join(root, "other-dir");
+      mkdirSync(unrelatedNonPrefix);
+
+      const link = path.join(root, "foundry-ipc-link");
+      symlinkSync(live, link);
+
+      const oldTime = new Date(NOW - DAY_MS * 2);
+      for (const directory of [
+        live,
+        self,
+        old,
+        malformed,
+        oversized,
+        workspace,
+        unrelated,
+        unrelatedNonPrefix,
+      ]) {
+        utimesSync(directory, oldTime, oldTime);
+      }
+      const recentTime = new Date(NOW - 1000);
+      utimesSync(recent, recentTime, recentTime);
+      const oldReal = realpathSync(old);
+      const malformedReal = realpathSync(malformed);
+      const oversizedReal = realpathSync(oversized);
+      const deadReal = realpathSync(dead);
+
+      const result = await reapOrphans(
+        new RecordingRunner().run,
+        OWNER_PID,
+        DAY_MS,
+        reaperOptions([12345], { ipcRoots: [root], workspace }),
+      );
+
+      expect(result.ipcDirs.sort()).toEqual(
+        [deadReal, oldReal, malformedReal, oversizedReal].sort(),
+      );
+      expect(existsSync(dead)).toBe(false);
+      expect(existsSync(old)).toBe(false);
+      expect(existsSync(malformed)).toBe(false);
+      expect(existsSync(oversized)).toBe(false);
+      expect(existsSync(live)).toBe(true);
+      expect(existsSync(self)).toBe(true);
+      expect(existsSync(recent)).toBe(true);
+      expect(existsSync(workspace)).toBe(true);
+      expect(existsSync(unrelated)).toBe(true);
+      expect(existsSync(unrelatedNonPrefix)).toBe(true);
+      expect(existsSync(link)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("removes only dead-owner containers and networks, never live or current owners", async () => {
     const createdAt = "2026-12-01 11:00:00 +0000 UTC";
     const runner = new RecordingRunner((args) => {
@@ -99,6 +191,7 @@ describe("reapOrphans", () => {
     expect(result).toEqual({
       containers: ["foundry-dead-agent", "foundry-unknown-old-agent"],
       networks: ["foundry-dead"],
+      ipcDirs: [],
     });
 
     expect(runner.has(["rm", "-f", "foundry-dead-agent"])).toBe(true);
@@ -205,7 +298,7 @@ describe("reapOrphans", () => {
   it("does nothing when no labelled resources exist", async () => {
     const runner = new RecordingRunner();
     const result = await reapOrphans(runner.run, OWNER_PID, DAY_MS, reaperOptions());
-    expect(result).toEqual({ containers: [], networks: [] });
+    expect(result).toEqual({ containers: [], networks: [], ipcDirs: [] });
     expect(runner.count((args) => args[0] === "rm" || args[1] === "rm")).toBe(0);
   });
 
@@ -216,6 +309,7 @@ describe("reapOrphans", () => {
     await expect(reapOrphans(runner.run, OWNER_PID, DAY_MS, reaperOptions())).resolves.toEqual({
       containers: [],
       networks: [],
+      ipcDirs: [],
     });
   });
 

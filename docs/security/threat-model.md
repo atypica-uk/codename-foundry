@@ -151,8 +151,9 @@ session operations, and receives events.
   listed, and the control socket passes an authenticated health probe. Failure
   is `RUNTIME_BOOT_FAILED` before `run.started`.
 - `close()` removes the containers, network and IPC directory. A hard kill can
-  leave labelled containers, the network and the IPC directory behind; the
-  runtime does not reap them automatically.
+  leave labelled containers, the network and the IPC directory behind; the next
+  isolated startup reaps dead-owner resources and old IPC directories
+  best-effort, with a short command timeout. Manual cleanup is still available.
 
 **It protects:** host credentials and files outside the workspace; repository
 OpenCode configuration, plugins, MCP servers and instruction files; general
@@ -350,14 +351,17 @@ unrelated secrets out of the workspace.
 Docker/Podman and its daemon are privileged. A compromised daemon, a malicious
 `containerCommand`, or a caller-supplied image can defeat the container
 boundary. A `SIGKILL` can leave labelled containers, networks or IPC directories
-behind; the runtime does not remove them automatically.
+behind; the next isolated startup reaps resources whose owner PID is dead, and
+`foundry-ipc-*` directories older than 24 hours when no owner file is present.
 
-**Today:** operator trust and manual cleanup by the `foundry.instance` label are
-the mitigation. The IPC root is a `foundry-ipc-*` directory at mode `0700` and
-shared only within the same host user; only its `sockets/` subdirectory is
-mounted into the containers. The agent also mounts the workspace, generated
-config, curated config, server-password and control-token files, but never the
-proxy env-file.
+**Today:** operator trust and best-effort startup reaping are the mitigation.
+The reaper never removes resources owned by the current live process. The IPC
+root is a `foundry-ipc-*` directory at mode `0700` with a mode-`0600` `owner`
+file, and is shared only within the same host user; only its `sockets/`
+subdirectory is mounted into the containers. The agent also mounts the
+workspace, generated config, curated config, server-password and control-token
+files, but never the proxy env-file. If the host is killed before reaping, clean
+up by the `foundry.instance` label and delete the IPC directory manually.
 
 ### T14. Per-turn capability state tampering (isolated)
 
@@ -658,10 +662,11 @@ Isolated mode:
 - **Daemon and image trust.** Docker/Podman and a caller-supplied image are
   trusted.
 - **Orphaned resources.** After `SIGKILL`, labelled containers, the network and
-  the IPC directory (mode `0700`) can remain. The runtime does not reap them
-  automatically; remove containers/networks by the `foundry.instance` label and
-  delete any leftover `foundry-ipc-*` directory (it contains the proxy env-file
-  with provider keys) with the container CLI or `rm -rf`.
+  the IPC directory (mode `0700`) can remain until the next isolated startup
+  reaps dead-owner resources, or a manual cleanup. Best-effort reaping is not a
+  guarantee; remove leftovers by the `foundry.instance` label and delete any
+  leftover `foundry-ipc-*` directory (it contains the proxy env-file with
+  provider keys) with the container CLI or `rm -rf`.
 - **Hard budget enforcement.** Budgets are operational guardrails: an in-flight
   provider step can overshoot before the next event, a custom or compromised
   provider can under-report usage, and an ignored interrupt lets the agent keep

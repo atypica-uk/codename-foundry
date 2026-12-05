@@ -7,7 +7,6 @@ fixed.
 
 | ID | Gap | Source | Size |
 | --- | --- | --- | --- |
-| FUP-1 | Wire the orphan reaper into startup and reap `foundry-ipc-*` directories (they contain `proxy.env` with provider keys). The helper exists and is tested but is not called. | H7a Task 2/5 reviews | S |
 | FUP-2 | Proxy client-close cleanup is partial: a client that sends a complete request and then disconnects can leave the upstream response downloading. | H7a Task 5/6 reviews | S |
 | FUP-3 | Recursive `rm` conservatively denies quoted literal paths containing `$` or a backtick, alongside shell expansions. | H7a rm hardening | S |
 | FUP-4 | The gated test's guard coverage: the positive instruction control uses the API-managed entry path; `patch` denial is direct-hook (the model catalog lacks `patch`), not a real model turn. H7b's capabilities test adds a scripted-provider turn through the real tool pipeline; that turn adds a `write` denial, while `patch` remains direct-hook. | H7a Task 6 review; H7b Task 5 | S |
@@ -31,4 +30,5 @@ fixed.
 
 | ID | Gap | Outcome | Closed by |
 | --- | --- | --- | --- |
+| FUP-1 | Wire the orphan reaper into startup and reap `foundry-ipc-*` directories (they contain `proxy.env` with provider keys). The helper exists and is tested but is not called. | Isolated startup now reaps dead-owner containers/networks and `foundry-ipc-*` directories. Each IPC directory records its owner PID in a mode-`0600` `owner` file; reaping skips the current or a live owner and falls back to a 24 h age check when no valid owner file exists. A directory must contain `sockets/` plus a Foundry marker file, and the active workspace is never reaped. Reaping is bounded and best-effort; failures do not fail startup. | FUP-1 (#92) |
 | FUP-11 | Empty `permissions` still means allow-all (documented). Confirm this is the intended contract. | Confirmed and changed for isolated mode: omitted or empty `permissions` now derives allow rules from the effective `tools` allowlist, `permissions: []` is treated as omitted, and no `tools` means no executable tools. Embedded remains allow-all by design (H5 documents the trade-off). | H4 (#69, #70) |
