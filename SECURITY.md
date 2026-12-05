@@ -44,9 +44,10 @@ otherwise.
   loaders and default configurations.
 - The isolated executor: configuration validation, container lifecycle and the
   orphan reaper, the guard plugin, the per-turn capability control channel and
-  state, repository-state capture (the container module, control endpoint and
-  host response validation), the model proxy, the host↔agent handshake, the
-  transport relays, generated configuration, and the image build.
+  state, repository-state capture (the container module and CLI, the control
+  endpoint, the host-side capture sandbox and host response validation), the
+  model proxy, the host↔agent handshake, the transport relays, generated
+  configuration, and the image build.
 - Harness-run command execution (`Foundry.runCommand` and workflow command
   gates), including the embedded host process-group kill, the isolated
   `docker exec` path and its best-effort in-container process-group cleanup,
@@ -141,10 +142,12 @@ control socket; the guard reads a
 per-session state file from a container tmpfs. A capability can only remove
 tools or narrow file paths, never widen the agent manifest, and a malformed set
 fails closed. A run or step can additionally opt in to repository-state capture;
-the container runs a fixed set of read-only Git commands and the host caps and
-validates the response, so the host never runs Git on the agent's worktree.
-Capture is best-effort, not tamper-evident, and its `status`/`diff` can contain
-secrets; embedded and client mode reject it. Harness-run command gates execute
+Git runs inside the isolated agent container, or in a one-shot networkless,
+read-only capture container in embedded/client mode. The host caps and validates
+the response, so the host never runs Git on the agent's worktree. Capture is
+best-effort, not tamper-evident, its `status`/`diff` can contain secrets, and
+embedded/client capture fails closed when the sandbox is unavailable. Harness-run
+command gates execute
 inside the agent container through `docker exec` from the host, never on the
 host and never through the control socket; the agent cannot invoke that path,
 and client mode rejects command workflows. A command inherits the container's

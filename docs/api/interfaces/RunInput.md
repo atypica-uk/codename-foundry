@@ -30,8 +30,9 @@ Narrow the agent manifest for this run; only supported in isolated mode.
 
 > `optional` **capture?**: [`RepoCapture`](../type-aliases/RepoCapture.md)[] \| `"all"`
 
-Capture repository state after a successful run; only supported in
-isolated mode. `"all"` selects every field.
+Capture repository state after a successful run. Isolated mode captures in
+the agent container; embedded and client modes use a one-shot read-only
+sandbox container. `"all"` selects every field.
 
 ***
 

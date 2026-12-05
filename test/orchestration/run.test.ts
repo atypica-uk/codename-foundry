@@ -1667,30 +1667,33 @@ describe("streamWorkflow repo capture", () => {
   });
 
   for (const mode of ["embedded", "client"] as const) {
-    it(`rejects capture in ${mode} mode before step.started`, async () => {
+    it(`captures in ${mode} mode through the host sandbox`, async () => {
+      const repo = repoState(mode);
       const workflow = defineWorkflow({
         id: "w",
         steps: [{ id: "a", agent: "agent-a", capture: "all", produces: { name: "one" }, prompt: () => "a" }],
       });
-      const { foundry, prompts } = fakeFoundry({ "agent-a": completed("A") }, { mode });
+      const { foundry, prompts } = fakeFoundry(
+        { "agent-a": completedWithRepo("A", repo) },
+        { mode },
+      );
 
       const events: WorkflowEvent[] = [];
+      let result;
       for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
         events.push(event);
+        if (event.type === "workflow.completed") result = event.result;
       }
 
-      expect(events.map((event) => event.type)).toEqual([
-        "workflow.started",
-        "step.failed",
-        "workflow.failed",
+      expect(prompts["agent-a"]).toBe("a");
+      expect(result?.artifacts).toEqual({ "a.repo": repo, one: "A" });
+      expect(events.filter((event) => event.type === "artifact.captured")).toEqual([
+        expect.objectContaining({ workflowID: "w", stepID: "a", artifact: { name: "a.repo", value: repo } }),
       ]);
-      const failure = events.find((event) => event.type === "step.failed");
-      expect(failure?.type === "step.failed" && failure.error.code).toBe("INVALID_DESCRIPTOR");
-      expect(prompts["agent-a"]).toBeUndefined();
     });
   }
 
-  it("rejects a skipped capturing step in embedded mode before step.started", async () => {
+  it("skips a capturing step in embedded mode without capturing", async () => {
     const workflow = defineWorkflow({
       id: "w",
       steps: [
@@ -1713,11 +1716,9 @@ describe("streamWorkflow repo capture", () => {
 
     expect(events.map((event) => event.type)).toEqual([
       "workflow.started",
-      "step.failed",
-      "workflow.failed",
+      "step.skipped",
+      "workflow.completed",
     ]);
-    const failure = events.find((event) => event.type === "step.failed");
-    expect(failure?.type === "step.failed" && failure.error.code).toBe("INVALID_DESCRIPTOR");
     expect(prompts["agent-a"]).toBeUndefined();
   });
 

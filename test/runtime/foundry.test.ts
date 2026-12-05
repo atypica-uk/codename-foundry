@@ -197,8 +197,15 @@ function fakeHost(override: FakeHostOptions = {}) {
   return { host, calls, created, removed, modelInputs, switchModelInputs };
 }
 
-async function makeFoundry(host: unknown, config: Partial<FoundryConfig> = {}) {
-  return createFoundry({ modelPolicy: policy, agents, ...config }, { __host: host } as never);
+async function makeFoundry(
+  host: unknown,
+  config: Partial<FoundryConfig> = {},
+  internals: Record<string, unknown> = {},
+) {
+  return createFoundry(
+    { modelPolicy: policy, agents, ...config },
+    { __host: host, ...internals } as never,
+  );
 }
 
 async function collect(iterable: AsyncIterable<FoundryEvent>): Promise<FoundryEvent[]> {
@@ -2411,41 +2418,107 @@ describe("createFoundry mode", () => {
   });
 });
 
-describe("createFoundry capture rejection", () => {
+describe("createFoundry host capture", () => {
+  const repo = { dirty: true, status: " M a", changedFiles: ["a"] };
+
   it.each<[string, Partial<FoundryConfig>]>([
     ["embedded", {}],
     [
       "client",
       { runtime: { mode: "client", baseURL: "http://127.0.0.1:1" } },
     ],
-  ])("rejects capture in %s mode before any host work", async (_label, config) => {
-    const { host, calls } = fakeHost();
-    const foundry = await makeFoundry(host, config);
+  ])("captures in %s mode through the host sandbox", async (_label, config) => {
+    const { host, calls, removed } = fakeHost();
+    const requests: unknown[] = [];
+    const foundry = await makeFoundry(host, config, {
+      __captureRepoState: async (request: unknown) => {
+        requests.push(request);
+        return repo;
+      },
+    });
 
-    const events = await collect(
-      foundry.stream("architect", { prompt: "x", capture: ["head"] }),
+    const result = await foundry.run("architect", { prompt: "x", capture: ["head"] });
+
+    expect(result.repo).toEqual(repo);
+    expect(requests).toEqual([
+      expect.objectContaining({
+        capture: ["head"],
+        config: { command: "docker", image: "foundry/isolated:dev", timeoutMs: 15_000 },
+      }),
+    ]);
+    expect(calls).toContain("create");
+    expect(removed).toEqual([]);
+  });
+
+  it("resolves captureSandbox overrides from the runtime config", async () => {
+    const { host } = fakeHost();
+    const requests: Array<{ config: unknown }> = [];
+    const foundry = await makeFoundry(
+      host,
+      {
+        runtime: {
+          mode: "embedded",
+          captureSandbox: {
+            containerCommand: "podman",
+            image: "example/capture:1",
+            timeoutMs: 2_000,
+          },
+        },
+      },
+      {
+        __captureRepoState: async (request: { config: unknown }) => {
+          requests.push(request);
+          return repo;
+        },
+      },
     );
 
-    const error = failedTerminal(events);
-    expect(error.code).toBe("INVALID_DESCRIPTOR");
-    expect(error.message).toMatch(/isolated/i);
+    await foundry.run("architect", { prompt: "x", capture: "all" });
+
+    expect(requests[0]?.config).toEqual({
+      command: "podman",
+      image: "example/capture:1",
+      timeoutMs: 2_000,
+    });
+  });
+
+  it("rejects an invalid captureSandbox config before any host work", async () => {
+    const { host, calls } = fakeHost();
+
+    await expect(
+      makeFoundry(host, {
+        runtime: { mode: "embedded", captureSandbox: { timeoutMs: 0 } },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
     expect(calls).toEqual([]);
   });
 
-  it("rejects an invalid capture selection in isolated mode before run.started", async () => {
-    const { host, calls } = fakeHost();
-    const model = { providerID: "anthropic", modelID: "claude-sonnet-4" };
-    const foundry = await makeFoundry(host, {
-      modelPolicy: {
-        tiers: { fast: model, balanced: model, powerful: model },
-        defaultTier: "balanced",
-      },
-      runtime: {
-        mode: "isolated",
-        workspace: process.cwd(),
-        proxy: { credentials: { anthropic: "test-key" } },
+  it("maps a host sandbox failure to REPO_STATE_FAILED and removes the session", async () => {
+    const { host, removed } = fakeHost();
+    const foundry = await makeFoundry(host, {}, {
+      __captureRepoState: async () => {
+        throw new FoundryError({
+          code: "REPO_STATE_FAILED",
+          kind: "environment",
+          message: "sandbox failed",
+        });
       },
     });
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "x", capture: "all" }),
+    );
+
+    expect(events.some((event) => event.type === "run.completed")).toBe(false);
+    const error = failedTerminal(events);
+    expect(error.code).toBe("REPO_STATE_FAILED");
+    expect(error.kind).toBe("environment");
+    expect(removed).toEqual(["ses_1"]);
+  });
+
+  it("rejects an invalid capture selection in embedded mode before run.started", async () => {
+    const { host, calls } = fakeHost();
+    const foundry = await makeFoundry(host);
 
     const events = await collect(
       foundry.stream("architect", { prompt: "x", capture: ["nope"] as never }),

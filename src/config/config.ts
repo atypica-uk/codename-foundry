@@ -15,10 +15,25 @@ export interface IsolatedRuntimeOptions {
   };
 }
 
+/** Options for the one-shot capture sandbox used by embedded and client modes. */
+export interface HostCaptureOptions {
+  /** The container CLI executable; defaults to `docker`. */
+  containerCommand?: string;
+  /** The image running the capture CLI; defaults to the locally built isolated image. */
+  image?: string;
+  /** The total capture timeout inside the container; defaults to 15 seconds. */
+  timeoutMs?: number;
+}
+
 /** How the foundation connects to OpenCode: an embedded in-process host, a client to an external server, or an isolated container. */
 export type RuntimeOptions =
-  | { mode: "embedded" }
-  | { mode: "client"; baseURL: string; headers?: Record<string, string> }
+  | { mode: "embedded"; captureSandbox?: HostCaptureOptions }
+  | {
+      mode: "client";
+      baseURL: string;
+      headers?: Record<string, string>;
+      captureSandbox?: HostCaptureOptions;
+    }
   | IsolatedRuntimeOptions;
 
 /** Agents as inline descriptors or a directory of markdown agents. */
