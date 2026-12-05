@@ -3,10 +3,20 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CONTROL_CAPTURE_TIMEOUT_MS } from "../../isolated/src/control";
+import {
+  MAX_SESSION_ID_LENGTH,
+  SESSION_ID_PATTERN,
+  isValidSessionID,
+} from "../../isolated/src/capabilityState";
 import type {
   RepoCapture as ImageRepoCapture,
   RepoState as ImageRepoState,
 } from "../../isolated/src/repoCapture";
+import {
+  CONTROL_MAX_SESSION_ID_LENGTH,
+  CONTROL_SESSION_ID_PATTERN,
+  isValidControlSessionID,
+} from "../../src/runtime/isolated/controlClient";
 import { DEFAULT_CAPTURE_TIMEOUT_MS } from "../../src/runtime/isolated/controlClient";
 import type { RepoCapture as HostRepoCapture, RepoState as HostRepoState } from "../../src/runtime/repoState";
 
@@ -67,5 +77,14 @@ describe("isolated typecheck configuration", () => {
     const imageCaptureToHost: HostRepoCapture = "all" as ImageRepoCapture;
     expect([hostToImage, imageToHost, hostCaptureToImage, imageCaptureToHost]).toHaveLength(4);
     expect(DEFAULT_CAPTURE_TIMEOUT_MS).toBe(CONTROL_CAPTURE_TIMEOUT_MS);
+  });
+
+  it("keeps the session-id protocol vector in lockstep", () => {
+    expect(CONTROL_MAX_SESSION_ID_LENGTH).toBe(MAX_SESSION_ID_LENGTH);
+    expect(CONTROL_SESSION_ID_PATTERN.source).toBe(SESSION_ID_PATTERN.source);
+    expect(CONTROL_SESSION_ID_PATTERN.flags).toBe(SESSION_ID_PATTERN.flags);
+    for (const value of ["abc", "a-b_1", "", "a/b", "a.b", "a".repeat(128), "a".repeat(129)]) {
+      expect(isValidControlSessionID(value), value).toBe(isValidSessionID(value));
+    }
   });
 });

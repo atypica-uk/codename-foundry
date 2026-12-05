@@ -388,17 +388,26 @@ export function gitEnv(): Record<string, string> {
   };
 }
 
-function tokenize(segment: string): string[] {
+function tokenize(segment: string): { tokens: string[]; singleQuoted: boolean[] } {
   const tokens: string[] = [];
+  const singleQuoted: boolean[] = [];
   const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(segment)) !== null) {
     tokens.push(match[1] ?? match[2] ?? match[3]!);
+    singleQuoted.push(match[2] !== undefined);
   }
-  return tokens;
+  return { tokens, singleQuoted };
 }
 
-function commandAt(tokens: string[]): { name: string; args: string[] } | undefined {
+function commandAt(
+  tokens: string[],
+  singleQuoted: boolean[],
+): {
+  name: string;
+  args: string[];
+  argSingleQuoted: boolean[];
+} | undefined {
   let index = 0;
   while (index < tokens.length) {
     const token = tokens[index]!;
@@ -426,7 +435,11 @@ function commandAt(tokens: string[]): { name: string; args: string[] } | undefin
       if (name === "timeout" && /^\d/.test(tokens[index] ?? "")) index += 1;
       continue;
     }
-    return { name, args: tokens.slice(index + 1) };
+    return {
+      name,
+      args: tokens.slice(index + 1),
+      argSingleQuoted: singleQuoted.slice(index + 1),
+    };
   }
   return undefined;
 }
@@ -438,7 +451,11 @@ export interface ShellDenyContext {
   workspaceRoot?: string;
 }
 
-function deniesRm(args: string[], context: ShellDenyContext): boolean {
+function deniesRm(
+  args: string[],
+  context: ShellDenyContext,
+  singleQuoted: readonly boolean[] = [],
+): boolean {
   const recursive = args.some(
     (argument) => /^-[A-Za-z]*[rR]/.test(argument) || argument === "--recursive",
   );
@@ -450,28 +467,31 @@ function deniesRm(args: string[], context: ShellDenyContext): boolean {
   const cwd = path.resolve(context.cwd ?? sessionDir);
 
   const separator = args.indexOf("--");
-  const targets =
-    separator === -1
-      ? args.filter((argument) => !argument.startsWith("-"))
-      : [
-          ...args.slice(0, separator).filter((argument) => !argument.startsWith("-")),
-          ...args.slice(separator + 1),
-        ];
-  return targets.some((target) => {
+  const targets: Array<{ value: string; singleQuoted: boolean }> = [];
+  const pushTarget = (index: number): void => {
+    targets.push({ value: args[index]!, singleQuoted: singleQuoted[index] === true });
+  };
+  if (separator === -1) {
+    for (let index = 0; index < args.length; index += 1) {
+      if (!args[index]!.startsWith("-")) pushTarget(index);
+    }
+  } else {
+    for (let index = 0; index < separator; index += 1) {
+      if (!args[index]!.startsWith("-")) pushTarget(index);
+    }
+    for (let index = separator + 1; index < args.length; index += 1) pushTarget(index);
+  }
+  return targets.some(({ value: target, singleQuoted: literal }) => {
     if (
       target === "~" ||
       target === "~/*" ||
       target.startsWith("~/") ||
-      target === "$HOME" ||
-      target.startsWith("$HOME/") ||
-      target === "${HOME}" ||
-      target.startsWith("${HOME}/") ||
       target.split("/").includes("..")
     ) {
       return true;
     }
     if (/[*?\[]/.test(target)) return true;
-    if (target.includes("$") || target.includes("`")) return true;
+    if ((target.includes("$") || target.includes("`")) && !literal) return true;
     const resolved = path.isAbsolute(target) ? path.normalize(target) : path.resolve(cwd, target);
     if (resolved === "/") return true;
     if (resolved === workspaceRoot) return true;
@@ -535,8 +555,8 @@ export function isShellDenied(
 
   for (const segment of command.split(/[;&|\n()]+/)) {
     if (segment.trim() === "") continue;
-    const tokens = tokenize(segment);
-    const parsed = commandAt(tokens);
+    const { tokens, singleQuoted } = tokenize(segment);
+    const parsed = commandAt(tokens, singleQuoted);
     if (parsed !== undefined) {
       if (
         NETWORK_COMMANDS.has(parsed.name) ||
@@ -545,7 +565,7 @@ export function isShellDenied(
       ) {
         return true;
       }
-      if (parsed.name === "rm" && deniesRm(parsed.args, context)) return true;
+      if (parsed.name === "rm" && deniesRm(parsed.args, context, parsed.argSingleQuoted)) return true;
       if (parsed.name === "git" && deniesGit(parsed.args)) return true;
     }
     const inner = innerShell(segment);
