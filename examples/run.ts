@@ -1,5 +1,5 @@
 /**
- * Manual example / smoke-test script for @foundry/core.
+ * Manual example / smoke-test script for @atypica/foundry.
  *
  * NOT part of the automated test suite and NOT run in CI. It exists so we can
  * exercise the full stack end-to-end — embedded OpenCode host -> agents ->

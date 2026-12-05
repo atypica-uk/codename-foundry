@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / RuntimeOptions
+[@atypica/foundry](../README.md) / RuntimeOptions
 
 # Type Alias: RuntimeOptions
 

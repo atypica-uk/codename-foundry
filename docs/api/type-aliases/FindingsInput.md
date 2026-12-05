@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / FindingsInput
+[@atypica/foundry](../README.md) / FindingsInput
 
 # Type Alias: FindingsInput
 

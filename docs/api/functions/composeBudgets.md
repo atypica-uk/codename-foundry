@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / composeBudgets
+[@atypica/foundry](../README.md) / composeBudgets
 
 # Function: composeBudgets()
 

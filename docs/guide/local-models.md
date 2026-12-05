@@ -38,7 +38,7 @@ A `ModelPolicy` maps all three tiers to the same local model. All three tiers
 must be defined; agents can then use a tier or a concrete model.
 
 ```ts
-import { createFoundry, defineAgent, defineModelPolicy } from "@foundry/core";
+import { createFoundry, defineAgent, defineModelPolicy } from "@atypica/foundry";
 
 const model = { providerID: "ollama", modelID: "qwen3-coder:latest" };
 

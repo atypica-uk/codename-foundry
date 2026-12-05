@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / remainingBudget
+[@atypica/foundry](../README.md) / remainingBudget
 
 # Function: remainingBudget()
 

@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / AgentDescriptor
+[@atypica/foundry](../README.md) / AgentDescriptor
 
 # Type Alias: AgentDescriptor
 

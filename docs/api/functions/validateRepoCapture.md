@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / validateRepoCapture
+[@atypica/foundry](../README.md) / validateRepoCapture
 
 # Function: validateRepoCapture()
 

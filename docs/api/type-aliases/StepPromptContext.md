@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / StepPromptContext
+[@atypica/foundry](../README.md) / StepPromptContext
 
 # Type Alias: StepPromptContext
 

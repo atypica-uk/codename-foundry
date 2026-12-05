@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / exceededDimension
+[@atypica/foundry](../README.md) / exceededDimension
 
 # Function: exceededDimension()
 

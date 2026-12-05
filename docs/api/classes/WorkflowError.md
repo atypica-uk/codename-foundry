@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / WorkflowError
+[@atypica/foundry](../README.md) / WorkflowError
 
 # Class: WorkflowError
 

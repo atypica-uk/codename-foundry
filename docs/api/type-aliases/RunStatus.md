@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / RunStatus
+[@atypica/foundry](../README.md) / RunStatus
 
 # Type Alias: RunStatus
 

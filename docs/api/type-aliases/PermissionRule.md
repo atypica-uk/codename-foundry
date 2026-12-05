@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / PermissionRule
+[@atypica/foundry](../README.md) / PermissionRule
 
 # Type Alias: PermissionRule
 

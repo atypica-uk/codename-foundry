@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / resolveRetryConfig
+[@atypica/foundry](../README.md) / resolveRetryConfig
 
 # Function: resolveRetryConfig()
 

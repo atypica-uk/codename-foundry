@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / ParallelDescriptor
+[@atypica/foundry](../README.md) / ParallelDescriptor
 
 # Interface: ParallelDescriptor
 

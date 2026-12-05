@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / WorkflowDescriptor
+[@atypica/foundry](../README.md) / WorkflowDescriptor
 
 # Interface: WorkflowDescriptor
 

@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / ArtifactSpec
+[@atypica/foundry](../README.md) / ArtifactSpec
 
 # Interface: ArtifactSpec
 

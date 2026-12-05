@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / defineWorkflow
+[@atypica/foundry](../README.md) / defineWorkflow
 
 # Function: defineWorkflow()
 

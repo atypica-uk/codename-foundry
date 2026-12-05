@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / isFoundryError
+[@atypica/foundry](../README.md) / isFoundryError
 
 # Function: isFoundryError()
 

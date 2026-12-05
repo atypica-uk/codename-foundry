@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in `@foundry/core`. This document covers local setup,
+Thanks for your interest in `@atypica/foundry`. This document covers local setup,
 the checks a change must pass, and how changes land.
 
 ## Dev setup

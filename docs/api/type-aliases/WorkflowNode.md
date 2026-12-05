@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / WorkflowNode
+[@atypica/foundry](../README.md) / WorkflowNode
 
 # Type Alias: WorkflowNode
 

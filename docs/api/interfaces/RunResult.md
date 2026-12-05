@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / RunResult
+[@atypica/foundry](../README.md) / RunResult
 
 # Interface: RunResult
 

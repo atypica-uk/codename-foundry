@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / sessionUsageFromInfo
+[@atypica/foundry](../README.md) / sessionUsageFromInfo
 
 # Function: sessionUsageFromInfo()
 

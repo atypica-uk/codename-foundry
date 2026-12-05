@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / Attachment
+[@atypica/foundry](../README.md) / Attachment
 
 # Interface: Attachment
 

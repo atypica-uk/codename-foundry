@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / resolveModels
+[@atypica/foundry](../README.md) / resolveModels
 
 # Function: resolveModels()
 

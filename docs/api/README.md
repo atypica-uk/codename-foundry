@@ -1,8 +1,8 @@
-**@foundry/core**
+**@atypica/foundry**
 
 ***
 
-# @foundry/core
+# @atypica/foundry
 
 ## Classes
 

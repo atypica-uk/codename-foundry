@@ -449,7 +449,7 @@ its structured result. Workflow command nodes use this seam; a direct caller can
 use it too:
 
 ```ts
-import type { CommandResult } from "@foundry/core";
+import type { CommandResult } from "@atypica/foundry";
 
 const result: CommandResult = await foundry.runCommand({
   command: "npm",
@@ -984,7 +984,7 @@ are surfaced as `WorkflowError`, a `FoundryError` subclass that adds the failing
 `stepID` when known.
 
 ```ts
-import { FoundryError, isFoundryError } from "@foundry/core";
+import { FoundryError, isFoundryError } from "@atypica/foundry";
 
 try {
   await foundry.run("assistant", { prompt: "…" });

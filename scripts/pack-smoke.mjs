@@ -43,7 +43,7 @@ const CONSUMER_SOURCE = `import {
   type FoundryEvent,
   type ModelRef,
   type WorkflowDescriptor,
-} from "@foundry/core";
+} from "@atypica/foundry";
 
 const model: ModelRef = { providerID: "openai", modelID: "gpt-4o-mini" };
 const policy = defineModelPolicy({
@@ -177,8 +177,8 @@ function importRuntime(directory) {
       "--input-type=module",
       "-e",
       `const [m, p] = await Promise.all([
-  import("@foundry/core"),
-  import("@foundry/core/package.json", { with: { type: "json" } }),
+  import("@atypica/foundry"),
+  import("@atypica/foundry/package.json", { with: { type: "json" } }),
 ]);
 if (m.VERSION !== p.default.version) {
   throw new Error(\`VERSION \${m.VERSION} does not match package version \${p.default.version}\`);
@@ -215,7 +215,7 @@ try {
   const tarballPath = join(packDir, tarball);
 
   const soloDir = join(consumer, "solo");
-  writeSoloConsumer(soloDir, { "@foundry/core": `file:${tarballPath}` });
+  writeSoloConsumer(soloDir, { "@atypica/foundry": `file:${tarballPath}` });
   run("npm", ["install", "--omit=peer", "--no-audit", "--no-fund"], soloDir);
   typecheck(soloDir);
   importRuntime(soloDir);

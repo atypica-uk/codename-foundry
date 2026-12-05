@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / FoundryErrorOptions
+[@atypica/foundry](../README.md) / FoundryErrorOptions
 
 # Interface: FoundryErrorOptions
 

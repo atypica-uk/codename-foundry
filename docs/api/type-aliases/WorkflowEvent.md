@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / WorkflowEvent
+[@atypica/foundry](../README.md) / WorkflowEvent
 
 # Type Alias: WorkflowEvent
 

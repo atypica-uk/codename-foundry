@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / ToolResult
+[@atypica/foundry](../README.md) / ToolResult
 
 # Interface: ToolResult
 

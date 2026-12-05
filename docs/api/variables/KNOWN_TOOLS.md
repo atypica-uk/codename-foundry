@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / KNOWN\_TOOLS
+[@atypica/foundry](../README.md) / KNOWN\_TOOLS
 
 # Variable: KNOWN\_TOOLS
 

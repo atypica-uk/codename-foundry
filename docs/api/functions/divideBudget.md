@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / divideBudget
+[@atypica/foundry](../README.md) / divideBudget
 
 # Function: divideBudget()
 

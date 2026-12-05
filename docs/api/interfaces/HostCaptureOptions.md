@@ -1,8 +1,8 @@
-[**@foundry/core**](../README.md)
+[**@atypica/foundry**](../README.md)
 
 ***
 
-[@foundry/core](../README.md) / HostCaptureOptions
+[@atypica/foundry](../README.md) / HostCaptureOptions
 
 # Interface: HostCaptureOptions
 
