@@ -98,6 +98,23 @@ One-time setup, immediately before the first automated release:
 - The repository must allow GitHub Actions to create pull requests (Release
   Please needs it).
 
+### Release app token
+
+The `atypica-uk` organization disables write permissions for `GITHUB_TOKEN`, so
+the built-in token cannot create release tags or GitHub releases. Create a
+GitHub App for release automation:
+
+- Repository permissions: **Contents** read/write, **Issues** read/write,
+  **Pull requests** read/write.
+- Install it on `codename-foundry`.
+- Add `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as repository Actions
+  secrets.
+
+When those secrets exist, the Release workflow mints a short-lived app token and
+uses it for Release Please and the untagged-release fallback. The app token also
+makes release PRs trigger CI (closing `R2`). Without the app, Release Please can
+still open release PRs but cannot tag or release; use the manual recovery above.
+
 To recover a failed publish, run the `Release` workflow manually with the
 existing `vX.Y.Z` tag as its input.
 

@@ -26,16 +26,36 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created == 'true' && 'true' || steps.fallback.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.release_created == 'true' && steps.release.outputs.tag_name || steps.fallback.outputs.tag_name }}
     steps:
+      - name: Check for a release app
+        id: release-app
+        env:
+          APP_ID: ${{ secrets.RELEASE_APP_ID }}
+        run: |
+          if [ -n "$APP_ID" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Create a GitHub App token
+        id: app-token
+        if: steps.release-app.outputs.configured == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: atypica-uk
+          repositories: codename-foundry
       - uses: googleapis/release-please-action@v5
         id: release
         with:
+          token: ${{ steps.app-token.outputs.token || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
       - name: Recover an untagged merged release PR
         id: fallback
         if: github.event_name == 'push'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
