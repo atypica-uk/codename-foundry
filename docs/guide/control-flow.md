@@ -286,7 +286,8 @@ plan, files to inspect, test cases to run:
   any other value fails the node with `ARTIFACT_VALIDATION_FAILED`.
 - Inside the body, `ctx.item`, `ctx.index` and `ctx.total` describe the current
   item. Prompts, `when` predicates, capability resolvers, verify resolvers and a
-  nested loop's `until` all receive them.
+  nested loop's `until` all receive them. In a verify prompt, `ctx.index` is the
+  finding index; use `ctx.itemIndex` for the item index.
 - Body artifacts are **isolated per item**. They are not merged into the parent
   scope; the only output is `produces`, an ordered array of
   `{ index, item, artifacts }`. This prevents item 2 from overwriting item 1's
