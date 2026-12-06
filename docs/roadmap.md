@@ -21,7 +21,10 @@ Nothing queued — pick the next item from `Next`.
 
 ## Next
 
-Nothing specced — pick the next item from `Later`.
+| ID | Item | Closes / source | Depends on | Size |
+|----|------|-----------------|------------|------|
+| F9 | Core `forEach` node: iterate a runtime list, isolate body artifacts per item, collect results, tag events | [forEach design](superpowers/specs/2026-12-06-for-each-project-workflow-design.md) | — | M |
+| F10 | Project reference workflow: Planner task list, `forEach` per task with review/verify/fix, integration review | [forEach design](superpowers/specs/2026-12-06-for-each-project-workflow-design.md) | F9 | M |
 
 ## Later
 
