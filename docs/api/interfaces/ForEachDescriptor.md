@@ -1,0 +1,45 @@
+[**@atypica/foundry**](../README.md)
+
+***
+
+[@atypica/foundry](../README.md) / ForEachDescriptor
+
+# Interface: ForEachDescriptor
+
+A `forEach` node: runs its body once per item in a runtime array artifact.
+
+## Properties
+
+### id
+
+> **id**: `string`
+
+***
+
+### items
+
+> **items**: `string` \| ((`ctx`) => `unknown`)
+
+An artifact name or resolver returning the array to iterate.
+
+***
+
+### produces
+
+> **produces**: [`ArtifactSpec`](ArtifactSpec.md)
+
+The collected results, in input order.
+
+***
+
+### steps
+
+> **steps**: [`ForEachStep`](../type-aliases/ForEachStep.md)[]
+
+Body nodes; loops are allowed, parallel groups and nested `forEach` are not.
+
+***
+
+### type
+
+> **type**: `"forEach"`

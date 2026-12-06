@@ -3,8 +3,9 @@
 A workflow's `steps` array is a list of **nodes**. A plain step runs an agent; a
 `command` node runs a harness command gate; a `verify` node confirms or refutes
 review findings; a `loop` node repeats a body of steps; a `parallel` node runs
-branches concurrently. Nodes compose the common orchestration patterns —
-review/fix loops, conditional steps, and review panels.
+branches concurrently; a `forEach` node runs a body once per item in a runtime
+list. Nodes compose the common orchestration patterns — review/fix loops,
+conditional steps, review panels, and task lists.
 
 ```ts
 type WorkflowNode =
@@ -12,7 +13,8 @@ type WorkflowNode =
   | CommandDescriptor
   | VerifyDescriptor
   | LoopDescriptor
-  | ParallelDescriptor;
+  | ParallelDescriptor
+  | ForEachDescriptor;
 ```
 
 A command gate is a node the harness executes itself; its full shape and failure
@@ -68,14 +70,16 @@ interface LoopDescriptor {
   runs at least once.
 - `maxIterations` is a positive-integer guard: if `until` never becomes true,
   the loop stops after this many iterations and the workflow **continues**.
-- `steps` are plain steps, command gates or verify nodes only — no nested loops
-  or parallel groups.
+- `steps` are plain steps, command gates or verify nodes only — no nested loops,
+  parallel groups or `forEach` nodes.
 
 Artifacts written inside a loop are **latest-wins**, so a body step may
 re-produce a name from an earlier iteration (or from before the loop) and later
-steps see the newest value. Events are tagged with the loop id and a 0-based
-iteration index (`loop.started`, `loop.iteration`, `loop.completed`, and
-`loopID`/`iteration` on step and command events).
+steps see the newest value. A loop inside a `forEach` body may re-produce an
+item-local artifact, but it may not shadow an artifact from before the
+`forEach`. Events are tagged with the loop id and a 0-based iteration index
+(`loop.started`, `loop.iteration`, `loop.completed`, and `loopID`/`iteration` on
+step and command events).
 
 Convergence is reported on the result: `WorkflowResult.loops[loopID]` is
 `{ iterations, converged }`, where `converged` is `true` iff `until` returned
@@ -255,6 +259,50 @@ to settle before continuing; if any branch failed, the workflow then fails — a
 failing step branch has already emitted `step.failed`, a verify branch emits
 `verify.failed`, and successful branches have emitted their terminal event.
 
+## Iterating a list: `forEach`
+
+Use `forEach` when the number of items is only known at runtime — tasks in a
+plan, files to inspect, test cases to run:
+
+```ts
+{
+  id: "tasks",
+  type: "forEach",
+  // The whole artifact value must be an array; there is no dotted-path lookup.
+  items: (ctx) => (ctx.artifacts.plan as { tasks: unknown[] }).tasks,
+  produces: { name: "task-results" },
+  steps: [
+    {
+      id: "work",
+      agent: "engineer",
+      produces: { name: "code" },
+      prompt: (ctx) => `Implement: ${JSON.stringify(ctx.item)}`,
+    },
+  ],
+}
+```
+
+- `items` resolves once to an array. An empty array is valid and produces `[]`;
+  any other value fails the node with `ARTIFACT_VALIDATION_FAILED`.
+- Inside the body, `ctx.item`, `ctx.index` and `ctx.total` describe the current
+  item. Prompts, `when` predicates, capability resolvers, verify resolvers and a
+  nested loop's `until` all receive them.
+- Body artifacts are **isolated per item**. They are not merged into the parent
+  scope; the only output is `produces`, an ordered array of
+  `{ index, item, artifacts }`. This prevents item 2 from overwriting item 1's
+  `code` or `review`.
+- The body may contain steps, commands, verify nodes and a loop. It may not
+  contain a `parallel` group or another `forEach`, and repository capture is
+  rejected inside it. Items run sequentially in v1.
+- The runner emits `forEach.started`, per-item
+  `forEach.item.started`/`completed`/`failed`, and `forEach.completed` or
+  `forEach.failed`. Body events carry `forEachID` and `itemIndex` tags.
+- A body failure fails the node and the workflow; there is no partial result.
+  Nested loop status is recorded in `WorkflowResult.loops` under
+  `<forEachID>:<itemIndex>:<loopID>`.
+- Budgets and usage follow the normal sequential rules; the node does not add a
+  separate budget dimension.
+
 ## Budgets across control flow
 
 Budgets follow the node structure; the full shape is in
@@ -331,5 +379,6 @@ The three `review-*` branches run at once and each writes its own artifact; the
 
 - [API reference: `LoopDescriptor`](../api/interfaces/LoopDescriptor.md)
 - [API reference: `ParallelDescriptor`](../api/interfaces/ParallelDescriptor.md)
+- [API reference: `ForEachDescriptor`](../api/interfaces/ForEachDescriptor.md)
 - [API reference: `WorkflowNode`](../api/type-aliases/WorkflowNode.md)
 - [API reference: `StepDescriptor`](../api/interfaces/StepDescriptor.md)
