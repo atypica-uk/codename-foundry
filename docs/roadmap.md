@@ -17,13 +17,13 @@ L ≈ needs its own spec first.
 
 ## Now
 
-Nothing queued — pick the next item from `Next`.
+| ID | Item | Closes / source | Depends on | Size |
+|----|------|-----------------|------------|------|
+| F1 | Product and Security agents — [spec drafted](superpowers/specs/2026-12-06-product-security-agents-design.md); implementation next | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
 
 ## Next
 
-| ID | Item | Closes / source | Depends on | Size |
-|----|------|-----------------|------------|------|
-| F1 | Product and Security agents | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
+Nothing specced — pick the next item from `Later`.
 
 ## Later
 
