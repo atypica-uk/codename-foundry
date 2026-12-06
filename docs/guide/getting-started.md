@@ -16,6 +16,51 @@ model policy and tools into it, and exposes a small streaming API.
 npm install @atypica/foundry @opencode/sdk
 ```
 
+## Project config file
+
+Instead of building the config inline, a project can keep it in
+`foundry.config.ts` and load it with `loadFoundryConfig`:
+
+```ts
+// foundry.config.ts
+import { defineConfig } from "@atypica/foundry";
+
+export default defineConfig({
+  modelPolicy: {
+    tiers: {
+      fast: { providerID: "ollama", modelID: "llama3.2" },
+      balanced: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+      powerful: { providerID: "openrouter", modelID: "some/model" },
+    },
+    defaultTier: "balanced",
+  },
+  agents: "./agents",
+});
+```
+
+```ts
+import { createFoundry, loadFoundryConfig } from "@atypica/foundry";
+
+const foundry = await createFoundry(await loadFoundryConfig());
+```
+
+`loadFoundryConfig()` searches `process.cwd()` for `foundry.config.ts`,
+`foundry.config.mts`, `foundry.config.js` and `foundry.config.mjs`, in that
+order; parent directories are not searched. Pass `{ path }` or `{ cwd }` to
+override, or a string path directly. The file must default-export a
+`FoundryConfig`; a relative `agents` directory is resolved against the config
+file. The loader validates the model policy, inline agents and tools, runtime
+options, retry policy and `validateModels`; `createFoundry` still validates agent
+files and isolated runtime options.
+
+The config file uses ESM for `.ts`, `.mts` and `.mjs`; a `.js` config follows the
+package's module type. Node 24's built-in TypeScript support loads `.ts` configs,
+so keep them to plain TypeScript (no enums or namespaces) and use explicit
+extensions for relative imports. The nearest `package.json` must not declare
+`"type": "commonjs"` for a `.ts` config; use `.mts` there. Like any JavaScript config file, it runs with
+your privileges; only load configs you trust — a `foundry.config.*` in an
+untrusted checkout is repository-controlled code.
+
 ## A minimal agent
 
 An agent is a declarative descriptor: an identity, a system prompt, a model

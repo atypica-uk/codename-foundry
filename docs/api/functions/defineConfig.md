@@ -8,7 +8,7 @@
 
 > **defineConfig**(`config`): [`FoundryConfig`](../interfaces/FoundryConfig.md)
 
-Returns a typed `FoundryConfig` unchanged.
+Returns a typed `FoundryConfig` unchanged. Use it in `foundry.config.ts` with `loadFoundryConfig`.
 
 ## Parameters
 

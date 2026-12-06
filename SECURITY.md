@@ -41,7 +41,8 @@ otherwise.
 ## In scope
 
 - Foundry's own code: descriptors, the bridge plugin, runtime and orchestration,
-  loaders and default configurations.
+  loaders and default configurations, including project config loading
+  (`loadFoundryConfig`).
 - The isolated executor: configuration validation, container lifecycle and the
   orphan reaper, the guard plugin, the per-turn capability control channel and
   state, repository-state capture (the container module and CLI, the control

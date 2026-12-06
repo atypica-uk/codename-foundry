@@ -24,6 +24,7 @@
 - [FoundryErrorOptions](interfaces/FoundryErrorOptions.md)
 - [HostCaptureOptions](interfaces/HostCaptureOptions.md)
 - [IsolatedRuntimeOptions](interfaces/IsolatedRuntimeOptions.md)
+- [LoadFoundryConfigOptions](interfaces/LoadFoundryConfigOptions.md)
 - [LoopDescriptor](interfaces/LoopDescriptor.md)
 - [ParallelDescriptor](interfaces/ParallelDescriptor.md)
 - [RawEvent](interfaces/RawEvent.md)
@@ -75,6 +76,7 @@
 
 ## Variables
 
+- [DEFAULT\_FOUNDRY\_CONFIG\_FILES](variables/DEFAULT_FOUNDRY_CONFIG_FILES.md)
 - [DEFAULT\_GATE\_TIMEOUT\_MS](variables/DEFAULT_GATE_TIMEOUT_MS.md)
 - [DEFAULT\_RETRY](variables/DEFAULT_RETRY.md)
 - [FindingVerdict](variables/FindingVerdict.md)
@@ -104,6 +106,7 @@
 - [isFoundryError](functions/isFoundryError.md)
 - [isRepoState](functions/isRepoState.md)
 - [loadAgents](functions/loadAgents.md)
+- [loadFoundryConfig](functions/loadFoundryConfig.md)
 - [remainingBudget](functions/remainingBudget.md)
 - [resolveModel](functions/resolveModel.md)
 - [resolveModels](functions/resolveModels.md)

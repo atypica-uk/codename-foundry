@@ -51,7 +51,7 @@ export interface FoundryConfig {
   retry?: Partial<RetryConfig>;
 }
 
-/** Returns a typed `FoundryConfig` unchanged. */
+/** Returns a typed `FoundryConfig` unchanged. Use it in `foundry.config.ts` with `loadFoundryConfig`. */
 export function defineConfig(config: FoundryConfig): FoundryConfig {
   return config;
 }

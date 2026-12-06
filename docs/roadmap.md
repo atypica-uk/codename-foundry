@@ -29,7 +29,6 @@ Nothing queued — pick the next item from `Next`.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F2 | `foundry.config.ts` project config | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | S |
 | F3 | Agents-as-tools and dynamic delegation | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | F1 | L |
 | F4 | Human-in-the-loop checkpoints | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec) | — | L |
 | F5 | Run persistence, resumability and a workflow registry | [orchestration design §9](superpowers/specs/2026-11-29-foundry-orchestration-design.md#9-future-phases-out-of-scope-for-this-spec); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | — | L |
@@ -67,6 +66,11 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- F2: `foundry.config.ts` project config: `loadFoundryConfig` discovers
+  `foundry.config.ts`/`.mts`/`.js`/`.mjs`, validates the default export, model
+  policy, inline agents/tools, runtime and retry, resolves a relative agents
+  directory against the config file, and is exported with JSDoc and a
+  getting-started guide (#111).
 - Release: `@atypica/foundry@0.1.0` published to npm, `v0.1.0` tagged and
   released on GitHub, repository made public, private vulnerability reporting
   enabled, and npm trusted publishing configured for `release.yml` (#107,
