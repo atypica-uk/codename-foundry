@@ -23,7 +23,7 @@ Nothing queued — pick the next item from `Next`.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F10 | Project reference workflow: Planner task list, `forEach` per task with review/verify/fix, integration review | [forEach design](superpowers/specs/2026-12-06-for-each-project-workflow-design.md) | F9 | M |
+| F10 | Project reference workflow: Planner task list, `forEach` per task with review/verify/fix, integration review | [forEach design](superpowers/specs/2026-12-06-for-each-project-workflow-design.md) | F12 | M |
 
 ## Later
 
@@ -42,7 +42,7 @@ Nothing queued — pick the next item from `Next`.
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
 | R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | PR #108 review | — | S |
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
-| F11 | Parallel `forEach` items with bounded concurrency and H13 budget division; v1 runs items sequentially. | F9 spec §6 / PR #121 | F9 | M |
+| F11 | Parallel `forEach` items with bounded concurrency and H13 budget division; v1 runs items sequentially. | F9 spec §6 / PR #121 | F12 | M |
 
 ## Before going public
 
@@ -68,7 +68,7 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
-- F9: Core `forEach` node: iterates a runtime array artifact or resolver, exposes
+- F12: Core `forEach` node: iterates a runtime array artifact or resolver, exposes
   `item`/`index`/`total` to prompts and predicates, isolates body artifacts per
   item, collects ordered `{ index, item, artifacts }` results, tags body events,
   supports nested loops, and fails fast on body errors. Parallel/nested forEach
