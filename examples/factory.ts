@@ -1,7 +1,8 @@
 /**
- * Reference factory runner: runs Architect -> Engineer -> (Review -> Verify -> Fix)*
- * against a target directory, looping until verified findings are exhausted (or
- * maxIterations). Not part of the core package; manual smoke test.
+ * Reference factory runner: runs Product -> Architect -> Engineer ->
+ * (Review -> Verify, Security -> Verify -> Fix)* against a target directory,
+ * looping until verified findings are exhausted (or maxIterations). Not part of
+ * the core package; manual smoke test.
  *
  * Usage: mise run factory -- <targetDir> "<idea>" [--verbose]
  */

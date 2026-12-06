@@ -37,7 +37,7 @@ describeIntegration("factory workflow (integration)", () => {
   });
 
   it(
-    "runs architect -> engineer -> (review -> verify -> fix)* and writes files",
+    "runs product -> architect -> engineer -> (review -> verify, security -> verify -> fix)* and writes files",
     async () => {
       dir = await mkdtemp(join(tmpdir(), "foundry-factory-"));
       const agents = await loadAgents(agentsDir);
@@ -60,6 +60,16 @@ describeIntegration("factory workflow (integration)", () => {
         expect(verification.mode).toBe("verify");
         expect(Array.isArray(verification.confirmed)).toBe(true);
         expect(Array.isArray(verification.refuted)).toBe(true);
+        const security = result.artifacts.security as { verdict?: string };
+        expect(["clean", "changes_requested"]).toContain(security.verdict);
+        const securityVerification = result.artifacts["security-verification"] as {
+          mode?: string;
+          confirmed?: string[];
+          refuted?: string[];
+        };
+        expect(securityVerification.mode).toBe("verify");
+        expect(Array.isArray(securityVerification.confirmed)).toBe(true);
+        expect(Array.isArray(securityVerification.refuted)).toBe(true);
         expect(result.loops?.review?.iterations ?? 0).toBeGreaterThanOrEqual(1);
         const content = await readFile(join(dir, "hello.txt"), "utf8");
         expect(content.toLowerCase()).toContain("hello");

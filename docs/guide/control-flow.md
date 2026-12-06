@@ -41,9 +41,10 @@ runs normally.
 }
 ```
 
-The reference factory verifies the review's findings first and gates the fix
-step on the confirmed survivors; see [Verify nodes in loops](#verify-nodes-in-loops)
-below. No gate should match substrings of free text.
+The reference factory verifies both the review's and the security agent's findings
+first and gates the fix step on the confirmed survivors from either pool; see
+[Verify nodes in loops](#verify-nodes-in-loops) below. No gate should match
+substrings of free text.
 
 Conditions let one workflow branch without a separate orchestration primitive —
 the fix step above only runs when the review is blocking.
@@ -188,9 +189,10 @@ Conversely, a `changes_requested` review with no findings must not converge; the
 reference review schema rejects that shape, and the predicate above also requires
 a clean verdict or at least one verified finding.
 
-The reference factory uses this `reviewSchema` and stops when
-`verification.confirmed` is empty; use your own equivalents if you do not reuse
-them.
+The reference factory uses this `reviewSchema` for both review and security
+verdicts and stops when both `verification.confirmed` and
+`security-verification.confirmed` are empty; the fix step reads confirmed
+survivors from either pool. Use your own equivalents if you do not reuse them.
 
 - **Event order.** A skipped verify node emits only `verify.skipped`, with no
   `verify.started`. Otherwise `verify.started` is followed by one
