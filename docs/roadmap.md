@@ -17,9 +17,7 @@ L ≈ needs its own spec first.
 
 ## Now
 
-| ID | Item | Closes / source | Depends on | Size |
-|----|------|-----------------|------------|------|
-| F1 | Product and Security agents — [spec drafted](superpowers/specs/2026-12-06-product-security-agents-design.md); implementation next | [agent-library design §8](superpowers/specs/2026-11-29-foundry-agent-library-design.md#8-future-phases--open-questions) | — | M |
+Nothing queued — pick the next item from `Next`.
 
 ## Next
 
@@ -67,6 +65,12 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- F1: Product and Security reference agents. Product turns an idea into a brief
+  before the Architect; Security audits the plan and code with the same
+  structured verdict as the Reviewer; both finding pools are verified
+  independently and the factory converges only when both are clean. Includes
+  agent files, factory workflow, guides and tests
+  ([spec](superpowers/specs/2026-12-06-product-security-agents-design.md); #119).
 - Release `0.2.0`: published `@atypica/foundry@0.2.0` through Release Please and
   npm trusted publishing (OIDC) with a SLSA provenance attestation; `latest`
   points to `0.2.0`.

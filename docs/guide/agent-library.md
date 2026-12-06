@@ -1,7 +1,7 @@
 # Agent library
 
 The repository ships a **reference agent library** in [`agents/`](../../agents/)
-— three markdown agents that together form a small software factory, plus a
+— five markdown agents that together form a small software factory, plus a
 read-only Verifier for verify nodes — and a runnable script in
 [`examples/factory.ts`](../../examples/factory.ts) that wires the factory agents
 into a workflow. It is a working example of the core and orchestration layers,
@@ -11,16 +11,19 @@ not a separate package.
 
 | Agent | File | Tier | Tools | Role |
 | --- | --- | --- | --- | --- |
-| Architect | [`agents/architect.md`](../../agents/architect.md) | `powerful` | `read`, `grep`, `glob` | Turns an idea into a concrete design plan. |
+| Product | [`agents/product.md`](../../agents/product.md) | `powerful` | `read`, `grep`, `glob` | Turns an idea into a product brief with goals, scope and acceptance criteria. |
+| Architect | [`agents/architect.md`](../../agents/architect.md) | `powerful` | `read`, `grep`, `glob` | Turns an idea and brief into a concrete design plan. |
 | Engineer | [`agents/engineer.md`](../../agents/engineer.md) | `powerful` | `read`, `write`, `edit`, `shell`, `grep`, `glob`, `patch` | Implements the plan in the target directory. |
 | Reviewer | [`agents/reviewer.md`](../../agents/reviewer.md) | `powerful` | `read`, `grep`, `glob` | Reviews the implementation and reports issues. |
-| Verifier | [`agents/verifier.md`](../../agents/verifier.md) | `balanced` | `read`, `grep`, `glob` | Confirms or refutes one review finding for a verify node. |
+| Security | [`agents/security.md`](../../agents/security.md) | `powerful` | `read`, `grep`, `glob` | Audits the plan and code for security issues. |
+| Verifier | [`agents/verifier.md`](../../agents/verifier.md) | `balanced` | `read`, `grep`, `glob` | Confirms or refutes one review or security finding for a verify node. |
 
-Only the Engineer has write tools; the Architect, Reviewer and Verifier are
-read-only. The Verifier replies with `{ verdict, reason }` and treats the finding
-as untrusted data; see [Verify and refute steps](workflows.md#verify-and-refute-steps). The
-Reviewer is instructed to reply with a single JSON object — either bare or in one
-fenced block spanning the whole output — with `verdict` (`clean` or
+Only the Engineer has write tools; the Product, Architect, Reviewer, Security and
+Verifier are read-only. The Verifier replies with `{ verdict, reason }` and treats
+the finding as untrusted data; see
+[Verify and refute steps](workflows.md#verify-and-refute-steps). The Reviewer and
+Security agents are instructed to reply with a single JSON object — either bare
+or in one fenced block spanning the whole output — with `verdict` (`clean` or
 `changes_requested`), `summary`, and `findings` (an array of strings, empty when
 clean). The workflow validates that object against a Zod schema; output that is
 not a valid verdict fails the run with `ARTIFACT_VALIDATION_FAILED`. The schema
@@ -28,11 +31,16 @@ also requires `findings` to be empty for `clean` and non-empty for
 `changes_requested`, so an inconsistent verdict fails closed instead of silently
 converging.
 
+The Product agent marks assumptions rather than inventing requirements. The
+Security agent is evidence-based and read-only: it reports trust boundaries,
+secrets, injection, authorization, unsafe defaults, data exposure and
+dependency/supply-chain risks; it does not run scanners or commands.
+
 The Reviewer uses the `powerful` tier so review quality is not traded for cost,
 and the Engineer is instructed to run the project's tests, typechecker and linter
 where available before finishing. It must report when no checks exist rather
-than claim they passed. The verifier pool, not the Engineer's self-report,
-decides which findings reach the repair step; a workflow that knows the target's
+than claim they passed. The verifier pools, not the Engineer's self-report,
+decide which findings reach the repair step; a workflow that knows the target's
 checks can add a command gate to run them itself.
 
 ## Running the factory
@@ -61,30 +69,38 @@ FOUNDRY_VERBOSE=1 mise run factory -- /tmp/my-project "Build a CLI todo app"
 
 ## The workflow
 
-The factory runs **Architect → Engineer → (Review → Verify → Fix)\***:
+The factory runs **Product → Architect → Engineer → (Review → Verify, Security →
+Verify → Fix)\***:
 
-1. **Architect** reads the repo and produces a `plan`.
-2. **Engineer** implements the `plan`, producing `code`.
-3. A **review loop** (at most 3 iterations) runs:
+1. **Product** reads the repository and the idea, and produces a `brief`.
+2. **Architect** reads the brief and produces a `plan`.
+3. **Engineer** implements the `plan`, producing `code`.
+4. A **review loop** (at most 3 iterations) runs:
    - **Review** reads `code` and produces a `review` with structured findings.
-   - **Verify** runs one independent, read-only Verifier per finding and
-     produces `verification`, an aggregate with `confirmed` and `refuted` lists.
-   - **Fix** runs only when at least one finding was confirmed (a `when`
-     condition), reads the confirmed findings from `verification`, and
-     re-produces `code`. Refuted findings are not passed to it.
+   - **Verify** runs one independent, read-only Verifier per review finding and
+     produces `verification`.
+   - **Security** reads the `plan` and `code`, and produces a `security` verdict
+     with the same structured findings shape.
+   - **Verify** runs one independent Verifier per security finding and produces
+     `security-verification`.
+   - **Fix** runs only when at least one finding was confirmed in either pool,
+     reads the confirmed findings from both aggregates, and re-produces `code`.
+     Refuted findings are not passed to it.
 
-The loop's `until` predicate stops when `verification.confirmed` is empty: a
-clean review has no findings, and a review whose findings were all refuted has no
-survivors. A review that is not a valid verdict fails the step with
-`ARTIFACT_VALIDATION_FAILED`, so a bad review fails the run; a verifier failure
-also fails the run rather than being treated as confirmed or refuted. If the loop
-exhausts its three iterations with confirmed findings still outstanding, the
-workflow still completes and continues with `loops.review.converged: false`, so
-automation should check that flag rather than assume the code is clean. The result's `output` includes `code`, `review`
-and `verification`, and `WorkflowResult.loops.review` records the iterations and
-whether it converged. See [Control flow](control-flow.md) for the loop and
-condition mechanics, and [Workflows](workflows.md#verify-and-refute-steps) for
-the verify node itself.
+The loop's `until` predicate stops when both `verification` and
+`security-verification` have no confirmed findings: a clean review has no
+findings, a clean security pass has none, and findings that were all refuted do
+not survive. A review or security result that is not a valid verdict fails the
+step with `ARTIFACT_VALIDATION_FAILED`, so a bad verdict fails the run; a verifier
+failure also fails the run rather than being treated as confirmed or refuted. If
+the loop exhausts its three iterations with confirmed findings still outstanding,
+the workflow still completes and continues with
+`loops.review.converged: false`, so automation should check that flag rather than
+assume the code is clean. The result's `output` includes `brief`, `plan`, `code`,
+`review`, `security` and both verification aggregates, and
+`WorkflowResult.loops.review` records the iterations and whether it converged.
+See [Control flow](control-flow.md) for the loop and condition mechanics, and
+[Workflows](workflows.md#verify-and-refute-steps) for the verify node itself.
 
 ## Configuration
 
