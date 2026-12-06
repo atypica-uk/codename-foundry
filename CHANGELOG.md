@@ -2,6 +2,20 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.1](https://github.com/atypica-uk/codename-foundry/compare/v0.2.0...v0.2.1) (2026-12-06)
+
+
+### Features
+
+* add forEach orchestration ([#121](https://github.com/atypica-uk/codename-foundry/issues/121)) ([dc9bfc4](https://github.com/atypica-uk/codename-foundry/commit/dc9bfc47d7a6b8189c1aca9b64ef9d8d6b0892d5))
+* add product and security reference agents ([#119](https://github.com/atypica-uk/codename-foundry/issues/119)) ([7779658](https://github.com/atypica-uk/codename-foundry/commit/77796589689678485a93a172637e64b17b939591))
+* add the project workflow ([#123](https://github.com/atypica-uk/codename-foundry/issues/123)) ([73a6ce2](https://github.com/atypica-uk/codename-foundry/commit/73a6ce2b73c5a91a4f6fea36b3c7f9437644df5f))
+
+
+### Bug Fixes
+
+* require Node 26.4 for the SDK dependency tree ([#116](https://github.com/atypica-uk/codename-foundry/issues/116)) ([f5efab9](https://github.com/atypica-uk/codename-foundry/commit/f5efab93224a6314563589204286a0beeb61cce8))
+
 ## [0.2.0](https://github.com/atypica-uk/codename-foundry/compare/v0.1.0...v0.2.0) (2026-12-06)
 
 
