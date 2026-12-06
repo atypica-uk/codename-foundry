@@ -97,6 +97,16 @@ One-time setup, immediately before the first automated release:
 To recover a failed publish, run the `Release` workflow manually with the
 existing `vX.Y.Z` tag as its input.
 
+If the workflow reports `There are untagged, merged release PRs outstanding`,
+the release PR was merged but its tag was not created (for example after an
+earlier permission failure). Recover in this order:
+
+1. Create and push the tag at the release PR's merge commit.
+2. Create the GitHub release for that tag.
+3. Change the merged PR's label from `autorelease: pending` to
+   `autorelease: tagged`.
+4. Run the `Release` workflow manually with the tag.
+
 For a manual release (or the first publish):
 
 1. Confirm npm access with `npm whoami` and `npm owner ls @atypica/foundry`.
