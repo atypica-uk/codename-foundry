@@ -38,7 +38,7 @@ Nothing specced — pick the next item from `Later`.
 | S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
-| R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | PR #108 review | — | S |
+| R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | GitHub App support is wired in `release.yml`; add the `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY` secrets. | — | S |
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | F11 | Parallel `forEach` items with bounded concurrency and H13 budget division; v1 runs items sequentially. | F9 spec §6 / PR #121 | F12 | M |
 | F13 | Project task dependencies and topological ordering; v1 tasks are sequential and independent. | [forEach design §7](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | M |
@@ -54,6 +54,7 @@ Nothing specced — pick the next item from `Later`.
 - [x] Isolated-mode platform support decided for 0.1.0: Linux-only. Docker Desktop/Podman VMs do not forward container-created Unix sockets to the host (FUP-22, closed); documented in the README and runtime guide.
 - [x] Gated isolated security suite runs on Linux CI on every push and pull request (#106)
 - [x] GitHub private vulnerability reporting enabled
+- [ ] Release GitHub App configured (`RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY`) so Actions can create tags and releases
 - [x] Threat model updated for every implemented executor mode and host/container execution surface (H7a, H8a)
 - [x] Per-turn capabilities shipped (H7b)
 - [x] Safe defaults shipped (H4)
