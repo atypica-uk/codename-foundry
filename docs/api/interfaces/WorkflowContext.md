@@ -20,6 +20,30 @@ Context passed to step prompts and predicates: the workflow input and latest art
 
 ***
 
+### index?
+
+> `optional` **index?**: `number`
+
+The zero-based `forEach` item index; undefined outside a `forEach` body.
+
+***
+
 ### input
 
 > **input**: [`WorkflowInput`](WorkflowInput.md)
+
+***
+
+### item?
+
+> `optional` **item?**: `unknown`
+
+The current `forEach` item; undefined outside a `forEach` body.
+
+***
+
+### total?
+
+> `optional` **total?**: `number`
+
+The total `forEach` item count; undefined outside a `forEach` body.

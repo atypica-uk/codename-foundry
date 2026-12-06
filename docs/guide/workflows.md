@@ -2,8 +2,8 @@
 
 A **workflow** chains agents into a repeatable pipeline. Steps run in order, each
 one producing a **named artifact** that later steps consume. Orchestration —
-conditions, loops, parallel groups — builds on this same shape; see
-[Control flow](control-flow.md) for those.
+conditions, loops, parallel groups and `forEach` iteration — builds on this same
+shape; see [Control flow](control-flow.md) for those.
 
 ## `defineWorkflow`
 
@@ -20,7 +20,7 @@ interface WorkflowDescriptor {
 steps, unique node ids, non-empty `produces.name`, and that every `consumes` name
 is visible when the step runs, among others) and throws a `FoundryError` with
 code `INVALID_DESCRIPTOR` on invalid input. A `WorkflowNode` is a step, a loop,
-a parallel group, a command gate, or a verify node.
+a parallel group, a `forEach`, a command gate, or a verify node.
 
 ## Steps
 
@@ -491,8 +491,8 @@ A skipped verify node emits only `verify.skipped`; it does not emit
 `verify.finding.completed` as each verifier finishes, then exactly one of
 `verify.completed` (with the aggregate artifact) or `verify.failed` (with a
 `WorkflowError` whose `stepID` is the verify id). Loop tags
-(`loopID`/`iteration`) are included inside a loop. A caller abort emits no
-terminal verify event.
+(`loopID`/`iteration`) and `forEach` tags (`forEachID`/`itemIndex`) are included
+inside those bodies. A caller abort emits no terminal verify event.
 
 > **Security:** findings are untrusted text from another agent, and `confirmed`
 > and `reason` are untrusted too — they are fed into a repair prompt. Treat them

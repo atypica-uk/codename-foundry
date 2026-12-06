@@ -34,6 +34,12 @@ The context a verify prompt receives for one finding.
 
 > **index**: `number`
 
+The finding index within the findings artifact, not the `forEach` item index.
+
+#### Overrides
+
+[`WorkflowContext`](WorkflowContext.md).[`index`](WorkflowContext.md#index)
+
 ***
 
 ### input
@@ -46,6 +52,38 @@ The context a verify prompt receives for one finding.
 
 ***
 
+### item?
+
+> `optional` **item?**: `unknown`
+
+The current `forEach` item; undefined outside a `forEach` body.
+
+#### Inherited from
+
+[`WorkflowContext`](WorkflowContext.md).[`item`](WorkflowContext.md#item)
+
+***
+
+### itemIndex?
+
+> `optional` **itemIndex?**: `number`
+
+The `forEach` item index when this verify node runs inside a `forEach` body.
+
+***
+
 ### mode
 
 > **mode**: `"verify"` \| `"refute"`
+
+***
+
+### total?
+
+> `optional` **total?**: `number`
+
+The total `forEach` item count; undefined outside a `forEach` body.
+
+#### Inherited from
+
+[`WorkflowContext`](WorkflowContext.md).[`total`](WorkflowContext.md#total)

@@ -20,6 +20,8 @@ The result of a workflow run.
 
 > `optional` **loops?**: `Record`\<`string`, \{ `converged`: `boolean`; `iterations`: `number`; \}\>
 
+Per-loop status; a loop inside `forEach` is keyed `<forEachID>:<itemIndex>:<loopID>`.
+
 ***
 
 ### output

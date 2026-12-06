@@ -11,6 +11,7 @@ export interface WorkflowResult {
   status: "completed" | "aborted";
   artifacts: Record<string, unknown>;
   output: unknown;
+  /** Per-loop status; a loop inside `forEach` is keyed `<forEachID>:<itemIndex>:<loopID>`. */
   loops?: Record<string, { iterations: number; converged: boolean }>;
   /** Aggregate usage for the workflow; always populated, optional so existing literals keep compiling. */
   usage?: RunUsage;
@@ -19,25 +20,31 @@ export interface WorkflowResult {
 /** The canonical stream of workflow events (steps, loops, parallel groups, terminal result). */
 export type WorkflowEvent =
   | { type: "workflow.started"; workflowID: string; runID: string }
-  | { type: "step.started"; workflowID: string; stepID: string; agentID: string; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "step.event"; workflowID: string; stepID: string; event: FoundryEvent; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "step.completed"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "artifact.captured"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number }
-  | { type: "step.skipped"; workflowID: string; stepID: string; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "step.failed"; workflowID: string; stepID: string; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "command.started"; workflowID: string; commandID: string; loopID?: string; iteration?: number }
-  | { type: "command.completed"; workflowID: string; commandID: string; artifact: { name: string; value: CommandResult }; failed: boolean; loopID?: string; iteration?: number }
-  | { type: "command.failed"; workflowID: string; commandID: string; error: WorkflowError; loopID?: string; iteration?: number }
-  | { type: "command.skipped"; workflowID: string; commandID: string; loopID?: string; iteration?: number }
-  | { type: "verify.started"; workflowID: string; verifyID: string; findings: number; mode: "verify" | "refute"; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "verify.finding.completed"; workflowID: string; verifyID: string; index: number; verdict: "confirmed" | "refuted"; model?: RunUsage["model"]; usage?: RunUsage; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "verify.completed"; workflowID: string; verifyID: string; artifact: { name: string; value: VerifyResult }; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "verify.failed"; workflowID: string; verifyID: string; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "verify.skipped"; workflowID: string; verifyID: string; loopID?: string; iteration?: number; parallelID?: string }
-  | { type: "loop.started"; workflowID: string; loopID: string }
-  | { type: "loop.iteration"; workflowID: string; loopID: string; iteration: number }
-  | { type: "loop.completed"; workflowID: string; loopID: string; iterations: number; converged: boolean }
-  | { type: "parallel.started"; workflowID: string; parallelID: string }
-  | { type: "parallel.completed"; workflowID: string; parallelID: string; branches: number; failed: number }
+  | { type: "step.started"; workflowID: string; stepID: string; agentID: string; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "step.event"; workflowID: string; stepID: string; event: FoundryEvent; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "step.completed"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "artifact.captured"; workflowID: string; stepID: string; artifact: { name: string; value: unknown }; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "step.skipped"; workflowID: string; stepID: string; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "step.failed"; workflowID: string; stepID: string; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "command.started"; workflowID: string; commandID: string; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "command.completed"; workflowID: string; commandID: string; artifact: { name: string; value: CommandResult }; failed: boolean; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "command.failed"; workflowID: string; commandID: string; error: WorkflowError; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "command.skipped"; workflowID: string; commandID: string; loopID?: string; iteration?: number; forEachID?: string; itemIndex?: number }
+  | { type: "verify.started"; workflowID: string; verifyID: string; findings: number; mode: "verify" | "refute"; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "verify.finding.completed"; workflowID: string; verifyID: string; index: number; verdict: "confirmed" | "refuted"; model?: RunUsage["model"]; usage?: RunUsage; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "verify.completed"; workflowID: string; verifyID: string; artifact: { name: string; value: VerifyResult }; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "verify.failed"; workflowID: string; verifyID: string; error: WorkflowError; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "verify.skipped"; workflowID: string; verifyID: string; loopID?: string; iteration?: number; parallelID?: string; forEachID?: string; itemIndex?: number }
+  | { type: "forEach.started"; workflowID: string; forEachID: string; items: number }
+  | { type: "forEach.item.started"; workflowID: string; forEachID: string; index: number; total: number }
+  | { type: "forEach.item.completed"; workflowID: string; forEachID: string; index: number; artifacts: number }
+  | { type: "forEach.item.failed"; workflowID: string; forEachID: string; index: number; error: WorkflowError }
+  | { type: "forEach.completed"; workflowID: string; forEachID: string; items: number; failed: number }
+  | { type: "forEach.failed"; workflowID: string; forEachID: string; index?: number; error: WorkflowError }
+  | { type: "loop.started"; workflowID: string; loopID: string; forEachID?: string; itemIndex?: number }
+  | { type: "loop.iteration"; workflowID: string; loopID: string; iteration: number; forEachID?: string; itemIndex?: number }
+  | { type: "loop.completed"; workflowID: string; loopID: string; iterations: number; converged: boolean; forEachID?: string; itemIndex?: number }
+  | { type: "parallel.started"; workflowID: string; parallelID: string; forEachID?: string; itemIndex?: number }
+  | { type: "parallel.completed"; workflowID: string; parallelID: string; branches: number; failed: number; forEachID?: string; itemIndex?: number }
   | { type: "workflow.completed"; workflowID: string; result: WorkflowResult }
   | { type: "workflow.failed"; workflowID: string; error: WorkflowError };

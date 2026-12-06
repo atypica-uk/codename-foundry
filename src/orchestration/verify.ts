@@ -54,7 +54,10 @@ export interface VerifyResult {
 /** The context a verify prompt receives for one finding. */
 export interface VerifyPromptContext extends WorkflowContext {
   finding: string;
+  /** The finding index within the findings artifact, not the `forEach` item index. */
   index: number;
+  /** The `forEach` item index when this verify node runs inside a `forEach` body. */
+  itemIndex?: number;
   mode: "verify" | "refute";
 }
 
@@ -382,6 +385,9 @@ async function runPool(
       finding,
       index,
       mode: input.mode,
+      ...(input.context.item !== undefined ? { item: input.context.item } : {}),
+      ...(input.context.index !== undefined ? { itemIndex: input.context.index } : {}),
+      ...(input.context.total !== undefined ? { total: input.context.total } : {}),
     };
 
     let scenario: string;

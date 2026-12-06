@@ -5,11 +5,11 @@ Fundamental primitives for defining and running LLM agents on top of the
 
 The shared core of the foundry software factory: provider-agnostic **agents**, a
 **model policy** that maps capability tiers to concrete provider/models, a
-declarative **workflow** layer (conditions, loops, and parallel groups), and a
-thin runtime that boots an embedded OpenCode host and streams results. It is the
-common foundation reused by every agent we build — and it ships a reference
-Product/Architect/Engineer/Reviewer/Security agent library plus a read-only
-Verifier as a working example.
+declarative **workflow** layer (conditions, loops, parallel groups and `forEach`
+iteration), and a thin runtime that boots an embedded OpenCode host and streams
+results. It is the common foundation reused by every agent we build — and it
+ships a reference Product/Architect/Engineer/Reviewer/Security agent library
+plus a read-only Verifier as a working example.
 
 > **Status: pre-1.0.** The core APIs are usable, but may change before 1.0.
 > See the

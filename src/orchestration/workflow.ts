@@ -25,6 +25,12 @@ export interface WorkflowInput {
 export interface WorkflowContext {
   input: WorkflowInput;
   artifacts: Readonly<Record<string, unknown>>;
+  /** The current `forEach` item; undefined outside a `forEach` body. */
+  item?: unknown;
+  /** The zero-based `forEach` item index; undefined outside a `forEach` body. */
+  index?: number;
+  /** The total `forEach` item count; undefined outside a `forEach` body. */
+  total?: number;
 }
 
 /** Alias of `WorkflowContext`. */
@@ -135,11 +141,34 @@ export interface ParallelDescriptor {
   steps: ParallelStep[];
 }
 
-/** A workflow node: a step, a loop, a parallel group, a command or a verify node. */
+/** A body node inside a `forEach`: an agent step, command, verify or loop. */
+export type ForEachStep = StepDescriptor | CommandDescriptor | VerifyDescriptor | LoopDescriptor;
+
+/** One item's collected result from a `forEach` node. */
+export interface ForEachItemResult {
+  index: number;
+  item: unknown;
+  artifacts: Record<string, unknown>;
+}
+
+/** A `forEach` node: runs its body once per item in a runtime array artifact. */
+export interface ForEachDescriptor {
+  type: "forEach";
+  id: string;
+  /** An artifact name or resolver returning the array to iterate. */
+  items: string | ((ctx: WorkflowContext) => unknown);
+  /** The collected results, in input order. */
+  produces: ArtifactSpec;
+  /** Body nodes; loops are allowed, parallel groups and nested `forEach` are not. */
+  steps: ForEachStep[];
+}
+
+/** A workflow node: a step, a loop, a parallel group, a forEach, a command or a verify node. */
 export type WorkflowNode =
   | StepDescriptor
   | LoopDescriptor
   | ParallelDescriptor
+  | ForEachDescriptor
   | CommandDescriptor
   | VerifyDescriptor;
 
@@ -161,6 +190,10 @@ function isLoop(node: WorkflowNode): node is LoopDescriptor {
 
 function isParallel(node: WorkflowNode): node is ParallelDescriptor {
   return (node as ParallelDescriptor).type === "parallel";
+}
+
+function isForEach(node: WorkflowNode): node is ForEachDescriptor {
+  return (node as ForEachDescriptor).type === "forEach";
 }
 
 function isCommand(node: WorkflowNode): node is CommandDescriptor {
@@ -426,56 +459,157 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
   };
 
+  interface BodyValidation {
+    allowLoop?: boolean;
+    rejectShadowing?: boolean;
+    rejectCapture?: boolean;
+    forbidden?: ReadonlySet<string>;
+    /** Names that body artifacts may not shadow; defaults to `available` when rejecting. */
+    shadowBase?: ReadonlySet<string>;
+  }
+
+  const validateBody = (
+    nodes: readonly unknown[],
+    available: Set<string>,
+    options: BodyValidation,
+    scope: Set<string>,
+  ): void => {
+    if (!Array.isArray(nodes) || nodes.length === 0) {
+      invalid("A workflow body must have at least one step");
+    }
+    for (const raw of nodes) {
+      if (!raw || typeof raw !== "object") invalid("Workflow entry must be an object");
+      const node = raw as WorkflowNode;
+      if (isParallel(node) || isForEach(node)) {
+        invalid("A workflow body must not contain nested parallel or forEach nodes");
+      }
+      if (isLoop(node)) {
+        if (options.allowLoop === false) {
+          invalid("A loop body must not contain nested nodes");
+        }
+        validateLoopShape(node, available, options, scope);
+        continue;
+      }
+      let produced: string;
+      if (isVerify(node)) {
+        validateVerifyShape(node, available);
+        produced = node.produces.name;
+      } else if (isCommand(node)) {
+        validateCommandShape(node);
+        produced = node.produces.name;
+      } else {
+        const step = node as StepDescriptor;
+        validateStepShape(step);
+        checkConsumes(step, available);
+        if (step.capture !== undefined) {
+          if (options.rejectCapture) {
+            invalid(`Step "${step.id}" cannot capture repository state inside a forEach`);
+          }
+          available.add(`${step.id}.repo`);
+        }
+        produced = step.produces.name;
+      }
+      if (scope.has(produced)) {
+        invalid(`Duplicate artifact "${produced}" in the same scope`);
+      }
+      if (
+        options.rejectShadowing &&
+        ((options.shadowBase ?? available).has(produced) ||
+          options.forbidden?.has(produced))
+      ) {
+        invalid(`Artifact "${produced}" shadows an outer artifact or the forEach result`);
+      }
+      scope.add(produced);
+      available.add(produced);
+    }
+  };
+
+  const validateLoopShape = (
+    loop: LoopDescriptor,
+    available: Set<string>,
+    options: BodyValidation = {},
+    scope: Set<string> = new Set<string>(),
+  ): void => {
+    if (typeof loop.id !== "string" || loop.id.length === 0) invalid("Loop id is required");
+    if (ids.has(loop.id)) invalid(`Duplicate id "${loop.id}"`);
+    ids.add(loop.id);
+    if ((loop as { capture?: unknown }).capture !== undefined) {
+      invalid(`Loop "${loop.id}" cannot capture repository state`);
+    }
+    if (typeof loop.until !== "function") invalid(`Loop "${loop.id}" requires an until function`);
+    if (!Number.isInteger(loop.maxIterations) || loop.maxIterations < 1) {
+      invalid(`Loop "${loop.id}" requires maxIterations to be a positive integer`);
+    }
+    const loopScope = new Set<string>();
+    validateBody(loop.steps, available, { ...options, allowLoop: false }, loopScope);
+    for (const name of loopScope) scope.add(name);
+  };
+
   const topScope = new Set<string>();
   for (const node of workflow.steps) {
     if (!node || typeof node !== "object") invalid("Workflow entry must be an object");
 
     if (isLoop(node)) {
-      if (typeof node.id !== "string" || node.id.length === 0) invalid("Loop id is required");
+      validateLoopShape(node, known);
+      continue;
+    }
+
+    if (isForEach(node)) {
+      if (typeof node.id !== "string" || node.id.length === 0) {
+        invalid("ForEach id is required");
+      }
       if (ids.has(node.id)) invalid(`Duplicate id "${node.id}"`);
       ids.add(node.id);
-      if ((node as { capture?: unknown }).capture !== undefined) {
-        invalid(`Loop "${node.id}" cannot capture repository state`);
+      if (typeof node.items !== "string" && typeof node.items !== "function") {
+        invalid(`ForEach "${node.id}" items must be an artifact name or a function`);
       }
-      if (typeof node.until !== "function") invalid(`Loop "${node.id}" requires an until function`);
-      if (!Number.isInteger(node.maxIterations) || node.maxIterations < 1) {
-        invalid(`Loop "${node.id}" requires maxIterations to be a positive integer`);
+      if (typeof node.items === "string") {
+        if (node.items.length === 0) {
+          invalid(`ForEach "${node.id}" items must not be empty`);
+        }
+        if (!known.has(node.items)) {
+          invalid(
+            `ForEach "${node.id}" reads items artifact "${node.items}" which is not available`,
+          );
+        }
       }
-      if (!Array.isArray(node.steps) || node.steps.length === 0) {
-        invalid(`Loop "${node.id}" must have at least one step`);
+      if (
+        !node.produces ||
+        typeof node.produces.name !== "string" ||
+        node.produces.name.length === 0
+      ) {
+        invalid(`ForEach "${node.id}" requires produces.name`);
       }
-      const bodyScope = new Set<string>();
-      for (const bodyStep of node.steps) {
-        if (isLoop(bodyStep as unknown as WorkflowNode) || isParallel(bodyStep as unknown as WorkflowNode)) {
-          invalid(`Loop "${node.id}" must not contain nested nodes`);
-        }
-        if (isVerify(bodyStep)) {
-          validateVerifyShape(bodyStep, known);
-          if (bodyScope.has(bodyStep.produces.name)) {
-            invalid(`Duplicate artifact "${bodyStep.produces.name}" in the same scope`);
-          }
-          bodyScope.add(bodyStep.produces.name);
-          known.add(bodyStep.produces.name);
-          continue;
-        }
-        if (isCommand(bodyStep)) {
-          validateCommandShape(bodyStep);
-          if (bodyScope.has(bodyStep.produces.name)) {
-            invalid(`Duplicate artifact "${bodyStep.produces.name}" in the same scope`);
-          }
-          bodyScope.add(bodyStep.produces.name);
-          known.add(bodyStep.produces.name);
-          continue;
-        }
-        validateStepShape(bodyStep);
-        if (bodyScope.has(bodyStep.produces.name)) {
-          invalid(`Duplicate artifact "${bodyStep.produces.name}" in the same scope`);
-        }
-        checkConsumes(bodyStep, known);
-        bodyScope.add(bodyStep.produces.name);
-        known.add(bodyStep.produces.name);
-        if (bodyStep.capture !== undefined) known.add(`${bodyStep.id}.repo`);
+      if (reserved.has(node.produces.name)) {
+        invalid(
+          `ForEach "${node.id}" produces artifact "${node.produces.name}" which is reserved for repository state`,
+        );
       }
+      if (topScope.has(node.produces.name)) {
+        invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
+      }
+      const forEachAllowed = new Set(["type", "id", "items", "produces", "steps"]);
+      const forEachUnknown = Object.keys(node as unknown as Record<string, unknown>).filter(
+        (key) => !forEachAllowed.has(key),
+      );
+      if (forEachUnknown.length > 0) {
+        invalid(`ForEach "${node.id}" cannot define ${forEachUnknown[0]}`);
+      }
+      const bodyKnown = new Set(known);
+      validateBody(
+        node.steps,
+        bodyKnown,
+        {
+          allowLoop: true,
+          rejectShadowing: true,
+          rejectCapture: true,
+          forbidden: new Set([node.produces.name]),
+          shadowBase: new Set(known),
+        },
+        new Set<string>(),
+      );
+      topScope.add(node.produces.name);
+      known.add(node.produces.name);
       continue;
     }
 
@@ -491,7 +625,11 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       }
       const groupScope = new Set<string>();
       for (const branch of node.steps) {
-        if (isLoop(branch as unknown as WorkflowNode) || isParallel(branch as unknown as WorkflowNode)) {
+        if (
+          isLoop(branch as unknown as WorkflowNode) ||
+          isParallel(branch as unknown as WorkflowNode) ||
+          isForEach(branch as unknown as WorkflowNode)
+        ) {
           invalid(`Parallel "${node.id}" must not contain nested nodes`);
         }
         if (isCommand(branch as unknown as WorkflowNode)) {
