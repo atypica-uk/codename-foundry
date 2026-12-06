@@ -34,6 +34,11 @@ export {
 } from "./config/config";
 
 export { loadAgents } from "./loader/loadAgents";
+export {
+  DEFAULT_FOUNDRY_CONFIG_FILES,
+  loadFoundryConfig,
+  type LoadFoundryConfigOptions,
+} from "./loader/loadConfig";
 
 export { createFoundry, type Foundry } from "./runtime/foundry";
 export {

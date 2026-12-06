@@ -39,6 +39,7 @@ const CONSUMER_SOURCE = `import {
   defineAgent,
   defineModelPolicy,
   defineWorkflow,
+  loadFoundryConfig,
   runWorkflow,
   type FoundryEvent,
   type ModelRef,
@@ -61,6 +62,7 @@ void policy;
 void agent;
 void workflow;
 void createFoundry;
+void loadFoundryConfig;
 void runWorkflow;
 `;
 
@@ -188,6 +190,39 @@ if (m.VERSION !== p.default.version) {
   );
 }
 
+const MODEL_POLICY = `{
+  tiers: {
+    fast: { providerID: "ollama", modelID: "llama3.2" },
+    balanced: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+    powerful: { providerID: "openrouter", modelID: "big" },
+  },
+  defaultTier: "balanced",
+}`;
+
+function loadProjectConfig(directory, filename) {
+  mkdirSync(join(directory, "agents"), { recursive: true });
+  writeFileSync(
+    join(directory, filename),
+    `import { defineConfig } from "@atypica/foundry";\nexport default defineConfig({ modelPolicy: ${MODEL_POLICY}, agents: "./agents" });\n`,
+  );
+  run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const { loadFoundryConfig } = await import("@atypica/foundry");
+const config = await loadFoundryConfig({ cwd: process.cwd() });
+if (config.modelPolicy.defaultTier !== "balanced") {
+  throw new Error("config model policy was not loaded");
+}
+if (!String(config.agents).endsWith("/agents")) {
+  throw new Error(\`relative agents path was not resolved: \${config.agents}\`);
+}`,
+    ],
+    directory,
+  );
+}
+
 try {
   assertFixtureMatchesRoot();
   mkdirSync(packDir);
@@ -219,6 +254,7 @@ try {
   run("npm", ["install", "--omit=peer", "--no-audit", "--no-fund"], soloDir);
   typecheck(soloDir);
   importRuntime(soloDir);
+  loadProjectConfig(soloDir, "foundry.config.ts");
 
   const peerDir = join(consumer, "peers");
   writePinnedConsumer(peerDir);
@@ -237,6 +273,7 @@ try {
   assertPinnedTree(peerDir);
   typecheck(peerDir);
   importRuntime(peerDir);
+  loadProjectConfig(peerDir, "foundry.config.mjs");
 
   console.log("pack smoke passed");
 } finally {

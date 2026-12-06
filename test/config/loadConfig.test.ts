@@ -1,0 +1,300 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  DEFAULT_FOUNDRY_CONFIG_FILES,
+  loadFoundryConfig,
+} from "../../src/loader/loadConfig";
+
+const policy = `{
+  tiers: {
+    fast: { providerID: "ollama", modelID: "llama3.2" },
+    balanced: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+    powerful: { providerID: "openrouter", modelID: "big" },
+  },
+  defaultTier: "balanced",
+}`;
+
+const directories: string[] = [];
+
+function tempDir(): string {
+  const directory = mkdtempSync(join(tmpdir(), "foundry-config-"));
+  directories.push(directory);
+  return directory;
+}
+
+afterEach(() => {
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe("loadFoundryConfig", () => {
+  it("loads a TypeScript config and resolves a relative agents directory", async () => {
+    const directory = tempDir();
+    mkdirSync(join(directory, "agents"));
+    writeFileSync(
+      join(directory, "foundry.config.ts"),
+      `export default { modelPolicy: ${policy}, agents: "./agents" };\n`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+
+    expect(config.modelPolicy.defaultTier).toBe("balanced");
+    expect(config.agents).toBe(join(directory, "agents"));
+  });
+
+  it("loads an explicit path relative to cwd", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "custom.mjs"),
+      `export default { modelPolicy: ${policy}, validateModels: false };\n`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory, path: "custom.mjs" });
+
+    expect(config.validateModels).toBe(false);
+    expect(config.agents).toBeUndefined();
+  });
+
+  it("prefers the documented discovery order", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.ts"),
+      `export default { modelPolicy: ${policy}, validateModels: true };\n`,
+    );
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, validateModels: false };\n`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+
+    expect(config.validateModels).toBe(true);
+    expect(DEFAULT_FOUNDRY_CONFIG_FILES[0]).toBe("foundry.config.ts");
+  });
+
+  it("loads a .mts config", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mts"),
+      `export default { modelPolicy: ${policy} };\n`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+
+    expect(config.modelPolicy.defaultTier).toBe("balanced");
+  });
+
+  it("accepts the string path shorthand and an absolute path", async () => {
+    const directory = tempDir();
+    const file = join(directory, "config.mjs");
+    writeFileSync(file, `export default { modelPolicy: ${policy} };\n`);
+
+    const relative = await loadFoundryConfig({ cwd: directory, path: "config.mjs" });
+    const absolute = await loadFoundryConfig(file);
+
+    expect(relative.modelPolicy.defaultTier).toBe("balanced");
+    expect(absolute.modelPolicy.defaultTier).toBe("balanced");
+  });
+
+  it("loads a CommonJS .js config", async () => {
+    const directory = tempDir();
+    writeFileSync(join(directory, "package.json"), '{"type":"commonjs"}\n');
+    writeFileSync(
+      join(directory, "foundry.config.js"),
+      `module.exports = { modelPolicy: ${policy} };\n`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+
+    expect(config.modelPolicy.defaultTier).toBe("balanced");
+  });
+
+  it("preserves a valid inline config", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  agents: [{ id: "a", description: "d", system: "s" }],
+  tools: [{ name: "t", description: "d", input: {}, execute: () => "ok" }],
+  runtime: { mode: "embedded" },
+  retry: { attempts: 2 },
+  validateModels: false,
+};
+`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+
+    const agents = config.agents;
+    if (!Array.isArray(agents)) throw new Error("expected inline agents");
+    expect(agents[0]?.id).toBe("a");
+    expect(config.tools?.[0]?.name).toBe("t");
+    expect(typeof config.tools?.[0]?.execute).toBe("function");
+    expect(config.runtime).toEqual({ mode: "embedded" });
+    expect(config.retry).toEqual({ attempts: 2, baseDelayMs: 250, maxDelayMs: 5000 });
+    expect(config.validateModels).toBe(false);
+  });
+
+  it("fails when no config exists", async () => {
+    const directory = tempDir();
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("No Foundry config found"),
+      details: { cwd: directory, candidates: expect.any(Array) },
+    });
+  });
+
+  it("fails when an explicit path is missing", async () => {
+    const directory = tempDir();
+
+    await expect(
+      loadFoundryConfig({ cwd: directory, path: "missing.ts" }),
+    ).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("Foundry config not found"),
+    });
+  });
+
+  it("rejects unknown keys", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, extra: true };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining('unknown key "extra"'),
+    });
+  });
+
+  it("rejects an invalid inline agent", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, agents: [{ id: "a" }] };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining('"agents" entry'),
+    });
+  });
+
+  it("rejects an invalid inline tool", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, tools: [{ name: "x" }] };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining('"tools" entry'),
+    });
+  });
+
+  it("rejects a client runtime without a baseURL", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, runtime: { mode: "client" } };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("runtime.baseURL"),
+    });
+  });
+
+  it("rejects an unknown runtime key for the mode", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, runtime: { mode: "embedded", baseURL: "x" } };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("unknown key \"baseURL\""),
+    });
+  });
+
+  it("rejects an invalid retry policy", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, retry: { attempts: 0 } };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("retry"),
+    });
+  });
+
+  it("rejects a non-boolean validateModels", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, validateModels: "yes" };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("validateModels"),
+    });
+  });
+
+  it("requires a model policy", async () => {
+    const directory = tempDir();
+    writeFileSync(join(directory, "foundry.config.mjs"), "export default {};\n");
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining('missing "modelPolicy"'),
+    });
+  });
+
+  it("wraps an invalid model policy with the config path", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      "export default { modelPolicy: { tiers: {}, defaultTier: 'nope' } };\n",
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("invalid modelPolicy"),
+      details: { issues: expect.any(Array) },
+    });
+  });
+
+  it("requires a default export", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export const config = { modelPolicy: ${policy} };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("must default-export"),
+    });
+  });
+
+  it("wraps an import failure", async () => {
+    const directory = tempDir();
+    writeFileSync(join(directory, "foundry.config.mjs"), "export default {;\n");
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("Failed to load Foundry config"),
+    });
+  });
+});

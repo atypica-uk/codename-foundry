@@ -30,7 +30,7 @@ The result of a workflow run.
 
 ### status
 
-> **status**: `"completed"` \| `"aborted"`
+> **status**: `"aborted"` \| `"completed"`
 
 ***
 

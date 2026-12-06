@@ -215,10 +215,13 @@ injection involved.
 **Today:** not prevented in embedded/client mode. A disposable checkout does not
 help: the malicious configuration is inside it. Inspect or remove
 `opencode.json(c)` and `.opencode/` in the run directory **and every ancestor up
-to the checkout root** before running against an untrusted repository. Isolated
-mode suppresses project configuration, plugins, MCP definitions and Claude
-instruction loading; the agent only sees its generated config and curated global
-directory.
+to the checkout root** before running against an untrusted repository. A
+`foundry.config.*` discovered in the working directory is also repository-
+controlled code and runs with caller privileges; pass an explicit trusted path
+(or do not load a project config) when running against an untrusted checkout.
+Isolated mode suppresses project configuration, plugins, MCP definitions and
+Claude instruction loading; the agent only sees its generated config and curated
+global directory.
 
 ### T4. Permission prompts are not answerable
 
