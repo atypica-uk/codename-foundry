@@ -46,10 +46,11 @@ Nothing queued — pick the next item from `Next`.
 ## Before going public
 
 - [x] npm scope and package name confirmed: `@atypica/foundry` under the `atypica` npm organisation ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
-- [ ] First `0.1.0` published, `v0.1.0` tagged, and npm trusted publishing configured for the automated workflow
+- [x] Repository is public
+- [x] First `0.1.0` published, `v0.1.0` tagged, and npm trusted publishing configured for the automated workflow
 - [x] Isolated-mode platform support decided for 0.1.0: Linux-only. Docker Desktop/Podman VMs do not forward container-created Unix sockets to the host (FUP-22, closed); documented in the README and runtime guide.
 - [x] Gated isolated security suite runs on Linux CI on every push and pull request (#106)
-- [ ] GitHub private vulnerability reporting enabled
+- [x] GitHub private vulnerability reporting enabled
 - [x] Threat model updated for every implemented executor mode and host/container execution surface (H7a, H8a)
 - [x] Per-turn capabilities shipped (H7b)
 - [x] Safe defaults shipped (H4)
@@ -66,6 +67,10 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- Release: `@atypica/foundry@0.1.0` published to npm, `v0.1.0` tagged and
+  released on GitHub, repository made public, private vulnerability reporting
+  enabled, and npm trusted publishing configured for `release.yml` (#107,
+  #108).
 - CI: the gated isolated security suite (container boundary, capabilities,
   capture, command gates and the host capture sandbox) runs on Linux on every
   push and pull request (#106).
