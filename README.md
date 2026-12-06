@@ -22,7 +22,7 @@ Architect/Engineer/Reviewer library as a working example.
 npm install @atypica/foundry @opencode/sdk
 ```
 
-Requires Node ≥ 24 and a provider supported by OpenCode. The package is ESM-only.
+Requires Node ≥ 26.4 and a provider supported by OpenCode. The package is ESM-only.
 Client mode also needs `@opencode/client`. Isolated mode needs a Linux host with
 Docker 20.10+ (the tested path); `containerCommand` can point at Podman.
 Docker Desktop and Podman VMs on macOS cannot bridge the container-created Unix

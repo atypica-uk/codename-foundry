@@ -41,6 +41,7 @@ Nothing queued — pick the next item from `Next`.
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
 | R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | PR #108 review | — | S |
+| R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 
 ## Before going public
 

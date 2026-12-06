@@ -128,7 +128,7 @@ const foundry = await createFoundry({
   longer matches `isolated/` or the host `src/runtime/isolated/` code; `mise run
   isolated-image` always rebuilds. A custom
   `image` is trusted exactly as supplied.
-- The image is a non-root Node 24 Debian slim with `git`, `ca-certificates`,
+- The image is a non-root Node 26.4+ Debian slim with `git`, `ca-certificates`,
   `ripgrep` and `pnpm`. It does not include `mise`; use the project's npm/pnpm
   scripts against dependencies already present in the workspace, or a custom
   image for a repository that needs mise or a network install.
@@ -600,7 +600,9 @@ Smaller known gaps are tracked in
 
 ## Requirements and providers
 
-- **Node ≥ 24.** The embedded host uses the SDK's `await using` support.
+- **Node ≥ 26.4.** `@opencode/sdk` resolves `@opentui/core`, which declares
+  `engines.node >= 26.4`; Foundry's own code runs on Node 24, but the declared
+  dependency tree requires 26.4.
 - Provider connectivity is owned by OpenCode; the foundation never talks to
   providers directly. Providers such as OpenAI, Anthropic, OpenRouter, and
   Ollama are configured through OpenCode, and you select one per tier by its

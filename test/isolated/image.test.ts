@@ -241,18 +241,44 @@ function roundTrip(socket: import("node:net").Socket, payload: string): Promise<
   });
 }
 
+function parseNodeVersion(value: string): [number, number] {
+  const match = /^(\d+)\.(\d+)/.exec(value);
+  if (match === null) throw new Error(`Invalid Node version: ${value}`);
+  return [Number(match[1]), Number(match[2])];
+}
+
+function compareVersions(left: [number, number], right: [number, number]): number {
+  return left[0] === right[0] ? left[1] - right[1] : left[0] - right[0];
+}
+
 describe("isolated image", () => {
   it("pins the server, effect and npm build", () => {
     const pkg = JSON.parse(readFileSync(join(isolatedRoot, "package.json"), "utf8")) as {
       dependencies: Record<string, string>;
       scripts: Record<string, string>;
     };
+    const rootPkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
+      engines: { node: string };
+    };
     const dockerfile = readFileSync(join(isolatedRoot, "Dockerfile"), "utf8");
+    const mise = readFileSync(join(repoRoot, "mise.toml"), "utf8");
 
     expect(pkg.dependencies["@opencode/server"]).toBe("2.4.3");
     expect(pkg.dependencies.effect).toBe("4.1.0");
     expect(pkg.scripts.build).toContain("tsc -p tsconfig.json");
-    expect(dockerfile).toContain("FROM node:24-bookworm-slim");
+
+    const floor = parseNodeVersion(rootPkg.engines.node.replace(/^>=/, ""));
+    const imageVersions = [...dockerfile.matchAll(/^FROM node:(\d+\.\d+)(?:\.\d+)?/gm)].map(
+      (match) => parseNodeVersion(match[1]!),
+    );
+    expect(imageVersions).toHaveLength(2);
+    for (const version of imageVersions) {
+      expect(compareVersions(version, floor)).toBeGreaterThanOrEqual(0);
+    }
+    const miseNode = /^node = "([^"]+)"/m.exec(mise)?.[1];
+    expect(miseNode).toBeDefined();
+    expect(compareVersions(parseNodeVersion(miseNode!), floor)).toBeGreaterThanOrEqual(0);
+
     expect(dockerfile).toMatch(/npm ci|npm install/);
     expect(dockerfile).toContain("git");
     expect(dockerfile).toContain("ripgrep");

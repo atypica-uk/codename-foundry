@@ -11,7 +11,7 @@ write prose but cannot use Foundry's tools (write, read, shell, and so on).
 
 ## Requirements
 
-- **Node ≥ 24**, as for any Foundry project.
+- **Node ≥ 26.4**, as for any Foundry project.
 - **Ollama** installed and running (`ollama serve`, or the desktop app).
 - A tool-capable model pulled locally, for example:
 

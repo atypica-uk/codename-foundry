@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim AS build
+FROM node:26.14-bookworm-slim AS build
 
 WORKDIR /build
 
@@ -24,7 +24,7 @@ RUN npm run build \
   && test -f dist/repoCapture.js
 RUN npm prune --omit=dev --no-audit --no-fund
 
-FROM node:24-bookworm-slim
+FROM node:26.14-bookworm-slim
 
 ARG FOUNDRY_UID=1000
 ARG FOUNDRY_GID=1000
