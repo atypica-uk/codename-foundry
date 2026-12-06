@@ -1,11 +1,13 @@
 {
   "name": "@atypica/foundry",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fundamental primitives for defining and running LLM agents on the OpenCode SDK",
   "author": "Luke Smith",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "packageManager": "pnpm@9.15.9",
   "repository": {
     "type": "git",
@@ -34,7 +36,10 @@
     },
     "./package.json": "./package.json"
   },
-  "files": ["dist", "CHANGELOG.md"],
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
   "publishConfig": {
     "access": "public"
   },
@@ -58,7 +63,9 @@
     "@opencode/sdk": ">=2.4.2 <3"
   },
   "peerDependenciesMeta": {
-    "@opencode/client": { "optional": true }
+    "@opencode/client": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@opencode/client": "latest",
