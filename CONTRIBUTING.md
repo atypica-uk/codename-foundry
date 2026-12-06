@@ -5,7 +5,7 @@ the checks a change must pass, and how changes land.
 
 ## Dev setup
 
-Node ≥ 24 and pnpm are managed by [mise](https://mise.jdx.dev/):
+Node ≥ 26.4 and pnpm are managed by [mise](https://mise.jdx.dev/):
 
 ```sh
 mise install          # install the pinned node + pnpm versions

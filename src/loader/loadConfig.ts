@@ -303,7 +303,7 @@ function validateConfig(value: unknown, path: string): FoundryConfig {
  * cache.
  *
  * `.ts`/`.mts`/`.mjs` configs are ESM; a `.js` config follows the nearest
- * package's module type. Node 24's built-in TypeScript stripping loads `.ts`
+ * package's module type. Node's built-in TypeScript stripping loads `.ts`
  * configs, so use plain TypeScript (no enums or namespaces) and explicit
  * extensions for relative imports. The nearest `package.json` must not declare
  * `"type": "commonjs"` for a `.ts` config; use `.mts` there.

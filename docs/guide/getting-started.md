@@ -7,8 +7,9 @@ model policy and tools into it, and exposes a small streaming API.
 
 ## Requirements
 
-- **Node ≥ 24.** The runtime uses the SDK's `await using` support, so older Node
-  releases are not supported.
+- **Node ≥ 26.4.** `@opencode/sdk` resolves `@opentui/core`, which declares
+  `engines.node >= 26.4`; Foundry's own code runs on Node 24, but the declared
+  dependency tree requires 26.4.
 
 ## Install
 
@@ -54,7 +55,7 @@ options, retry policy and `validateModels`; `createFoundry` still validates agen
 files and isolated runtime options.
 
 The config file uses ESM for `.ts`, `.mts` and `.mjs`; a `.js` config follows the
-package's module type. Node 24's built-in TypeScript support loads `.ts` configs,
+package's module type. Node's built-in TypeScript support loads `.ts` configs,
 so keep them to plain TypeScript (no enums or namespaces) and use explicit
 extensions for relative imports. The nearest `package.json` must not declare
 `"type": "commonjs"` for a `.ts` config; use `.mts` there. Like any JavaScript config file, it runs with
