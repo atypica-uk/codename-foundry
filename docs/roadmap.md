@@ -66,6 +66,9 @@ Nothing queued — pick the next item from `Next`.
 
 ## Done
 
+- Release `0.2.0`: published `@atypica/foundry@0.2.0` through Release Please and
+  npm trusted publishing (OIDC) with a SLSA provenance attestation; `latest`
+  points to `0.2.0`.
 - F2: `foundry.config.ts` project config: `loadFoundryConfig` discovers
   `foundry.config.ts`/`.mts`/`.js`/`.mjs`, validates the default export, model
   policy, inline agents/tools, runtime and retry, resolves a relative agents
