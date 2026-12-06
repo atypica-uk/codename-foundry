@@ -28,9 +28,10 @@ Run tasks with `mise run <task>`:
 | `pack-smoke-fixture` | Sync the pinned pack-smoke fixture with `package.json`.        |
 | `test-integration` | Opt-in integration tests that call a real model.          |
 | `factory`          | Manual smoke test: build, then run the reference factory. |
+| `project`          | Manual smoke test: build, then run the reference project workflow. |
 | `example`          | Manual smoke test: build, then run `examples/run.ts`.     |
 
-`test-integration` and `factory` are opt-in (they call a real model) and are not
+`test-integration`, `factory` and `project` are opt-in (they call a real model) and are not
 part of the default checks. See the README for API-key setup. CI runs the gated
 isolated suite (`test-isolated-integration`) on Linux, where container-created
 Unix sockets can be reached from the host.
