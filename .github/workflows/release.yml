@@ -23,14 +23,49 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
+      release_created: ${{ steps.release.outputs.release_created == 'true' && 'true' || steps.fallback.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.release_created == 'true' && steps.release.outputs.tag_name || steps.fallback.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@v5
         id: release
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - name: Recover an untagged merged release PR
+        id: fallback
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          number=$(gh pr list --repo "$REPO" --state merged \
+            --label "autorelease: pending" --limit 1 --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            exit 0
+          fi
+          sha=$(gh pr view "$number" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid')
+          version=$(gh api "repos/$REPO/contents/package.json?ref=$sha" --jq .content \
+            | base64 -d | jq -r .version)
+          tag="v$version"
+          if ! gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            changelog=$(gh api "repos/$REPO/contents/CHANGELOG.md?ref=$sha" --jq .content \
+              | base64 -d)
+            notes=$(printf '%s\n' "$changelog" | awk -v ver="$version" '
+              index($0, "## [" ver "]") == 1 { found = 1; next }
+              /^## / { found = 0 }
+              found
+            ')
+            if [ -z "$notes" ]; then
+              notes="Release $tag"
+            fi
+            gh release create "$tag" --repo "$REPO" --target "$sha" \
+              --title "$tag" --notes "$notes"
+          fi
+          gh pr edit "$number" --repo "$REPO" \
+            --remove-label "autorelease: pending" --add-label "autorelease: tagged"
+          echo "release_created=true" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$tag" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: release-please

@@ -103,7 +103,14 @@ existing `vX.Y.Z` tag as its input.
 
 If the workflow reports `There are untagged, merged release PRs outstanding`,
 the release PR was merged but its tag was not created (for example after an
-earlier permission failure). Recover in this order:
+earlier permission failure). The Release workflow now recovers this
+automatically: it creates the tag and GitHub release at the merge commit, swaps
+the `autorelease: pending` label for `autorelease: tagged`, and continues to the
+publish job. This is a workaround for a
+[known release-please bug](https://github.com/googleapis/release-please-action/issues/1205)
+with single-package Node repos and `include-component-in-tag: false`.
+
+The manual recovery remains:
 
 1. Create and push the tag at the release PR's merge commit.
 2. Create the GitHub release for that tag.
