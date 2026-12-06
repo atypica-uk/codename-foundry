@@ -79,7 +79,7 @@ deferred item is persisted as above.
 
 - `src/` — the package; `src/runtime/isolated/` is the container executor.
 - `isolated/` — the runner image (server, relays, proxy, guard plugin).
-- `agents/` — reference markdown agents (product, architect, engineer, reviewer, security, verifier).
+- `agents/` — reference markdown agents (product, planner, architect, engineer, reviewer, security, verifier).
 - `examples/` — runnable examples and the factory runner.
 - `test/` — unit tests; `test/integration/` is gated and excluded from `mise run test`.
 - `docs/guide/` — hand-written guides; `docs/api/` is generated, never edit it.

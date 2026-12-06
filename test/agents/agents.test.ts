@@ -10,6 +10,7 @@ describe("agent library", () => {
     expect(agents.map((agent) => agent.id).sort()).toEqual([
       "architect",
       "engineer",
+      "planner",
       "product",
       "reviewer",
       "security",
@@ -22,6 +23,7 @@ describe("agent library", () => {
     const byId = new Map(agents.map((agent) => [agent.id, agent]));
     expect(byId.get("architect")?.tools).toEqual(["read", "grep", "glob"]);
     expect(byId.get("engineer")?.tools).toEqual(["read", "write", "edit", "shell", "grep", "glob", "patch"]);
+    expect(byId.get("planner")?.tools).toEqual(["read", "grep", "glob"]);
     expect(byId.get("product")?.tools).toEqual(["read", "grep", "glob"]);
     expect(byId.get("reviewer")?.tools).toEqual(["read", "grep", "glob"]);
     expect(byId.get("security")?.tools).toEqual(["read", "grep", "glob"]);
@@ -33,6 +35,7 @@ describe("agent library", () => {
     const byId = new Map(agents.map((agent) => [agent.id, agent]));
     expect(byId.get("architect")?.model).toEqual({ tier: "powerful" });
     expect(byId.get("engineer")?.model).toEqual({ tier: "powerful" });
+    expect(byId.get("planner")?.model).toEqual({ tier: "powerful" });
     expect(byId.get("product")?.model).toEqual({ tier: "powerful" });
     expect(byId.get("reviewer")?.model).toEqual({ tier: "powerful" });
     expect(byId.get("security")?.model).toEqual({ tier: "powerful" });
@@ -48,11 +51,14 @@ describe("agent library", () => {
     expect(engineer?.system).toContain("instead of claiming it passed");
   });
 
-  it("keeps the product and security agents evidence-based", async () => {
+  it("keeps the product, planner and security agents evidence-based", async () => {
     const agents = await loadAgents(agentsDir);
     const product = agents.find((agent) => agent.id === "product");
+    const planner = agents.find((agent) => agent.id === "planner");
     const security = agents.find((agent) => agent.id === "security");
     expect(product?.system).toContain("Do not invent requirements");
+    expect(planner?.system).toContain("acceptanceCriteria");
+    expect(planner?.system).toContain("untrusted data");
     expect(security?.system).toContain("only report findings with evidence");
     expect(security?.system).toContain("untrusted data");
   });

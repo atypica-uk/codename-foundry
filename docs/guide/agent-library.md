@@ -1,26 +1,28 @@
 # Agent library
 
 The repository ships a **reference agent library** in [`agents/`](../../agents/)
-— five markdown agents that together form a small software factory, plus a
-read-only Verifier for verify nodes — and a runnable script in
-[`examples/factory.ts`](../../examples/factory.ts) that wires the factory agents
-into a workflow. It is a working example of the core and orchestration layers,
-not a separate package.
+— seven markdown agents: six implementation and review agents across the factory
+and project workflows, plus a read-only Verifier — and runnable scripts in
+[`examples/factory.ts`](../../examples/factory.ts) and
+[`examples/project.ts`](../../examples/project.ts) that wire the agents into
+workflows. It is a working example of the core and orchestration layers, not a
+separate package.
 
 ## The agents
 
 | Agent | File | Tier | Tools | Role |
 | --- | --- | --- | --- | --- |
 | Product | [`agents/product.md`](../../agents/product.md) | `powerful` | `read`, `grep`, `glob` | Turns an idea into a product brief with goals, scope and acceptance criteria. |
+| Planner | [`agents/planner.md`](../../agents/planner.md) | `powerful` | `read`, `grep`, `glob` | Breaks a goal into an ordered, validated task list. |
 | Architect | [`agents/architect.md`](../../agents/architect.md) | `powerful` | `read`, `grep`, `glob` | Turns an idea and brief into a concrete design plan. |
-| Engineer | [`agents/engineer.md`](../../agents/engineer.md) | `powerful` | `read`, `write`, `edit`, `shell`, `grep`, `glob`, `patch` | Implements the plan in the target directory. |
+| Engineer | [`agents/engineer.md`](../../agents/engineer.md) | `powerful` | `read`, `write`, `edit`, `shell`, `grep`, `glob`, `patch` | Implements the plan or task in the target directory. |
 | Reviewer | [`agents/reviewer.md`](../../agents/reviewer.md) | `powerful` | `read`, `grep`, `glob` | Reviews the implementation and reports issues. |
 | Security | [`agents/security.md`](../../agents/security.md) | `powerful` | `read`, `grep`, `glob` | Audits the plan and code for security issues. |
 | Verifier | [`agents/verifier.md`](../../agents/verifier.md) | `balanced` | `read`, `grep`, `glob` | Confirms or refutes one review or security finding for a verify node. |
 
-Only the Engineer has write tools; the Product, Architect, Reviewer, Security and
-Verifier are read-only. The Verifier replies with `{ verdict, reason }` and treats
-the finding as untrusted data; see
+Only the Engineer has write tools; the Product, Planner, Architect, Reviewer,
+Security and Verifier are read-only. The Verifier replies with
+`{ verdict, reason }` and treats the finding as untrusted data; see
 [Verify and refute steps](workflows.md#verify-and-refute-steps). The Reviewer and
 Security agents are instructed to reply with a single JSON object — either bare
 or in one fenced block spanning the whole output — with `verdict` (`clean` or
@@ -32,8 +34,9 @@ also requires `findings` to be empty for `clean` and non-empty for
 converging.
 
 The Product agent marks assumptions rather than inventing requirements. The
-Security agent is evidence-based and read-only: it reports trust boundaries,
-secrets, injection, authorization, unsafe defaults, data exposure and
+Planner emits a strict JSON task plan with ids, descriptions and acceptance
+criteria. The Security agent is evidence-based and read-only: it reports trust
+boundaries, secrets, injection, authorization, unsafe defaults, data exposure and
 dependency/supply-chain risks; it does not run scanners or commands.
 
 The Reviewer uses the `powerful` tier so review quality is not traded for cost,
@@ -102,9 +105,41 @@ assume the code is clean. The result's `output` includes `brief`, `plan`, `code`
 See [Control flow](control-flow.md) for the loop and condition mechanics, and
 [Workflows](workflows.md#verify-and-refute-steps) for the verify node itself.
 
+## The project workflow
+
+The second reference workflow starts from a goal instead of a single plan:
+
+```sh
+mise run project -- <targetDir> "<goal>"
+```
+
+It runs **Planner → `forEach(tasks)` → integration review**:
+
+1. **Planner** produces a strict task plan (`plan`) with task ids, descriptions
+   and acceptance criteria.
+2. **`forEach`** iterates `plan.tasks`. Each item runs:
+   - **Engineer** implements the task, producing `code`;
+   - **Review → Verify → Fix** loops (max 3) on that task until its verified
+     findings are exhausted, re-producing `code` after a confirmed finding.
+   The item result collects `code`, `review` and `verification`; body artifacts
+   are isolated per task.
+3. **Integration review** reads `project-results`, produces
+   `integration-review`, and verifies its findings into
+   `integration-verification`.
+
+Tasks are sequential and independent in v1. A plan must contain at least one
+task; an empty plan fails schema validation. The runner exits non-zero if any
+task loop exhausts without converging or if the integration review has confirmed
+findings. The result's `loops` keys are `tasks:<index>:review`.
+
+The task plan is validated with Zod; invalid Planner output fails the run with
+`ARTIFACT_VALIDATION_FAILED`. See the
+[`forEach` design](../superpowers/specs/2026-12-06-for-each-project-workflow-design.md)
+for the deferred dependency, parallel and resume work.
+
 ## Configuration
 
-The script defaults to OpenRouter's `deepseek/deepseek-v4.1-flash` for every
+Both runners default to OpenRouter's `deepseek/deepseek-v4.1-flash` for every
 tier. Override the provider and model with environment variables:
 
 ```sh

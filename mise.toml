@@ -52,6 +52,9 @@ run = "pnpm exec tsup && node --env-file-if-exists=.env examples/ollama.ts"
 [tasks.factory]
 run = "pnpm exec tsup && node --env-file-if-exists=.env examples/factory.ts"
 
+[tasks.project]
+run = "pnpm exec tsup && node --env-file-if-exists=.env examples/project.ts"
+
 [tasks.docs]
 run = "pnpm exec typedoc"
 

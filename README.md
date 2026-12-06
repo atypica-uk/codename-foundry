@@ -8,8 +8,8 @@ The shared core of the foundry software factory: provider-agnostic **agents**, a
 declarative **workflow** layer (conditions, loops, parallel groups and `forEach`
 iteration), and a thin runtime that boots an embedded OpenCode host and streams
 results. It is the common foundation reused by every agent we build — and it
-ships a reference Product/Architect/Engineer/Reviewer/Security agent library
-plus a read-only Verifier as a working example.
+ships a reference Product/Planner/Architect/Engineer/Reviewer/Security agent
+library plus a read-only Verifier as a working example.
 
 > **Status: pre-1.0.** The core APIs are usable, but may change before 1.0.
 > See the
