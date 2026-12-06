@@ -60,6 +60,6 @@ jobs:
           esac
           test "${TAG#v}" = "$(node -p "require('./package.json').version")"
       - uses: jdx/mise-action@v5
-      - run: mise run install-root
+      - run: mise run install
       - run: mise run pack-smoke
       - run: npm publish --provenance --access public
