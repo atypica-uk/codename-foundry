@@ -82,6 +82,9 @@ Releases after the first one are automated with [Release Please](https://github.
    `package.json`, runs `mise run pack-smoke` and publishes to npm with trusted
    publishing and provenance.
 
+While pre-1.0, both features and fixes bump the patch version (`0.2.x`); use a
+`Release-As: 0.3.0` footer on a commit when you deliberately want a new minor.
+
 The publish job uses npm trusted publishing (OIDC), not an `NPM_TOKEN` secret.
 One-time setup, immediately before the first automated release:
 
