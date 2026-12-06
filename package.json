@@ -2,6 +2,7 @@
   "name": "@atypica/foundry",
   "version": "0.1.0",
   "description": "Fundamental primitives for defining and running LLM agents on the OpenCode SDK",
+  "author": "Luke Smith",
   "type": "module",
   "license": "MIT",
   "engines": { "node": ">=24" },
