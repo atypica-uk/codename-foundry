@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import * as api from "../src/index";
+
+function readJson(path: URL): { version: string } {
+  return JSON.parse(readFileSync(path, "utf8")) as { version: string };
+}
 
 describe("public API", () => {
   it("exposes a version string", () => {
     expect(api.VERSION).toBeTypeOf("string");
+  });
+
+  it("keeps the version sources in sync", () => {
+    const pkg = readJson(new URL("../package.json", import.meta.url));
+    const version = readJson(new URL("../src/version.json", import.meta.url));
+    expect(api.VERSION).toBe(pkg.version);
+    expect(version.version).toBe(pkg.version);
   });
 
   it("exposes the core functions", () => {

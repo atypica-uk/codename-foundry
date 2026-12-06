@@ -70,15 +70,46 @@ symbols (the API reference is generated from it).
 
 ## Release
 
-Releases are published from `main` after the default checks pass:
+Releases after the first one are automated with [Release Please](https://github.com/googleapis/release-please):
 
-1. Confirm npm access with `npm whoami` and `npm owner ls @foundry`, or rename
-   the package.
-2. Update `package.json` and `src/index.ts` versions, add a `CHANGELOG.md` entry,
-   run `mise run docs`, and commit the regenerated `docs/api` tree.
+1. Release Please opens a `release-please--branches--main` PR that bumps
+   `package.json`, `src/version.json` and `CHANGELOG.md` from conventional
+   commits since the last tag. It is created with `GITHUB_TOKEN`, so it does not
+   trigger CI; the `prepublishOnly` checks and `pack-smoke` run in the publish
+   job are the release gate.
+2. Merging that PR makes Release Please create the `vX.Y.Z` tag and GitHub
+   release. The same workflow checks out the tag, verifies it matches
+   `package.json`, runs `mise run pack-smoke` and publishes to npm with trusted
+   publishing and provenance.
+
+The publish job uses npm trusted publishing (OIDC), not an `NPM_TOKEN` secret.
+One-time setup, immediately before the first automated release:
+
+- In the npm package settings, add a Trusted Publisher for GitHub Actions with
+  organisation `atypica-uk`, repository `codename-foundry`, workflow
+  `release.yml` and environment `npm`. Trusted publishers created after
+  2026-09-03 default to stage-only publishing; tick **Allow npm publish**.
+- A new trusted publisher must complete its first publish within two days, so
+  configure it just before the release, not right after the manual `0.1.0`.
+- The repository must allow GitHub Actions to create pull requests (Release
+  Please needs it).
+
+To recover a failed publish, run the `Release` workflow manually with the
+existing `vX.Y.Z` tag as its input.
+
+For a manual release (or the first publish):
+
+1. Confirm npm access with `npm whoami` and `npm owner ls @atypica/foundry`.
+2. For a real API change, update `package.json` and `src/version.json`, add a
+   `CHANGELOG.md` entry, run `mise run docs`, and commit the regenerated
+   `docs/api` tree. A version bump alone does not change the generated API
+   reference.
 3. Run `mise run pack-smoke` to install the packed tarball in a clean temp
    project, typecheck a consumer and import the package.
 4. Run `npm pack --dry-run` and confirm the tarball contains only `dist`,
    `README.md`, `LICENSE`, `CHANGELOG.md` and `package.json`.
-5. Publish with `npm publish` (the scoped package is configured for public
-   access). The `prepublishOnly` script re-runs the checks first.
+5. Publish with `npm publish --access public` while the repository is public.
+   The `prepublishOnly` script re-runs the checks first. Provenance is generated
+   only by the GitHub Actions OIDC workflow; a local publish cannot attest.
+6. Create and push the matching `vX.Y.Z` tag (for the first release,
+   `v0.1.0`) so Release Please has a baseline.

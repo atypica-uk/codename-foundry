@@ -41,10 +41,12 @@ Nothing queued — pick the next item from `Next`.
 | S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
+| R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | PR #108 review | — | S |
 
 ## Before going public
 
 - [x] npm scope and package name confirmed: `@atypica/foundry` under the `atypica` npm organisation ([core design §10](superpowers/specs/2026-11-28-foundry-core-design.md#10-open-questions))
+- [ ] First `0.1.0` published, `v0.1.0` tagged, and npm trusted publishing configured for the automated workflow
 - [x] Isolated-mode platform support decided for 0.1.0: Linux-only. Docker Desktop/Podman VMs do not forward container-created Unix sockets to the host (FUP-22, closed); documented in the README and runtime guide.
 - [x] Gated isolated security suite runs on Linux CI on every push and pull request (#106)
 - [ ] GitHub private vulnerability reporting enabled
