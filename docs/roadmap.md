@@ -23,7 +23,15 @@ L ≈ needs its own spec first.
 
 ## Next
 
-Nothing specced — pick the next item from `Later`.
+Near-specced work queued after the remaining F16 plugins. The order is a
+suggestion; hardening items come first.
+
+| ID | Item | Closes / source | Depends on | Size |
+|----|------|-----------------|------------|------|
+| H21 | Optional read-only workspace mount for isolated review/audit runs: mount the workspace `readonly`, keep repository capture and read-only Git working, and reject agents that declare write/edit tools. Narrows the "workspace is writable" boundary from a guard convention to a filesystem one. | [#129](https://github.com/atypica-uk/foundry/issues/129) | — | M |
+| F22 | Expose the isolated executor instance ID and extra labels, and export a standalone `removeIsolatedResources` cleanup helper safe for a watchdog in another thread/process. | [#135](https://github.com/atypica-uk/foundry/issues/135) | — | S |
+| F23 | Budget wrap-up: at a soft threshold, interrupt the turn and ask the agent to finish within the hard budget; emit `run.wrapUp` and count it in usage. | [#136](https://github.com/atypica-uk/foundry/issues/136) | — | S |
+| F20 | Per-run system instructions on `RunInput` and steps (`append`, and decide on `replace`), for stage-specific prompts without defining one agent per stage. | [#132](https://github.com/atypica-uk/foundry/issues/132) | — | S |
 
 ## Later
 
@@ -50,6 +58,9 @@ Nothing specced — pick the next item from `Later`.
 | F17 | Move intra-plugin duplicate provider-route/brokered-tool and built-in shadowing checks into `definePlugin` so plugin authors catch them without `createFoundry`; v1 resolves them in `resolvePlugins`. | #142 review | — | S |
 | F18 | Assert the pack-smoke plugin fixture's `@types/node` against the root package (or drop its devDependency) to prevent drift. | #142 review | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
+| F21 | Schema-validated single-run output with bounded repair turns, sharing extraction/validation with workflow artifacts; return a typed `RunResult.value` and count repairs in usage. | [#133](https://github.com/atypica-uk/foundry/issues/133) | — | M |
+| R5 | Publish the isolated image to a registry per package version (multi-arch, provenance, digest pinned in the package); pull the default image by digest when absent, keeping local builds and custom images working. | [#130](https://github.com/atypica-uk/foundry/issues/130) | — | M |
+| S6 | Spike isolated mode against Docker-in-Docker and remote `DOCKER_HOST` daemons; document supported topologies and follow up with a transport design if the Unix-socket IPC directory cannot cross the boundary. | [#131](https://github.com/atypica-uk/foundry/issues/131) | — | S |
 
 ## Before going public
 
@@ -76,6 +87,9 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- F16 (#134): Model fallback and executor lifecycle events. Adds `run.fallback`,
+  executor boot-step events to plugin sinks and stable error labels
+  ([#134](https://github.com/atypica-uk/foundry/issues/134); #145).
 - F16 (#128): Brokered tools in isolated mode. Plugins declare host-executed
   tools; the executor starts an authenticated broker socket only when needed,
   mounts a read-only tool manifest and per-instance token, and keeps the agent
