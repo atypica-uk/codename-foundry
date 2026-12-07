@@ -18,6 +18,11 @@ import type { ResolvedIsolatedConfig } from "./config";
 import type { ExecutorEvent, ExecutorStep } from "../../plugins/contract";
 import { GUARD_PLUGIN_ID } from "./configFile";
 import { createControlClient } from "./controlClient";
+import {
+  resolveCredentialValues,
+  startCredentialRefresh,
+  type CredentialRefresher,
+} from "./credentials";
 import type {
   ExecInput,
   ExecOutput,
@@ -41,6 +46,11 @@ export const IPC_DIRECTORY_PREFIX = "foundry-ipc-";
 export const IPC_OWNER_FILE = "owner";
 
 const MAX_UNIX_SOCKET_PATH_BYTES = 100;
+
+/** The proxy-only credentials file inside the IPC directory and container. */
+const CREDENTIALS_SOCKET_DIR = "secrets";
+const CONTAINER_CREDENTIALS_FILE = "/run/foundry/secrets/credentials.json";
+const CREDENTIAL_RESOLUTION_TIMEOUT_MS = 30_000;
 
 /** The workspace mount and readiness directory inside the agent container. */
 export const CONTAINER_WORKSPACE = "/workspace";
@@ -725,6 +735,7 @@ function proxyRunArgs(
   gid: number,
   envFile: string,
   socketsDir: string,
+  secretsDir: string,
 ): string[] {
   return [
     "run",
@@ -749,6 +760,8 @@ function proxyRunArgs(
     "no-new-privileges",
     "--mount",
     `type=bind,source=${socketsDir},destination=${CONTAINER_IPC_DIR}`,
+    "--mount",
+    `type=bind,source=${secretsDir},destination=/run/foundry/secrets,readonly`,
     "--env-file",
     envFile,
     "-e",
@@ -878,12 +891,11 @@ async function ensureImage(runner: ContainerRunner, image: string): Promise<void
  */
 export function generateProxyEnvironment(resolved: ResolvedIsolatedConfig): string {
   const routes = Object.fromEntries(Object.entries(resolved.routes));
-  const credentials = Object.fromEntries(Object.entries(resolved.credentials));
   return [
     "FOUNDRY_ROLE=proxy",
     `FOUNDRY_PROXY_TOKEN=${resolved.proxyToken}`,
     `FOUNDRY_ROUTES=${JSON.stringify(routes)}`,
-    `FOUNDRY_CREDENTIALS=${JSON.stringify(credentials)}`,
+    `FOUNDRY_CREDENTIALS_FILE=${CONTAINER_CREDENTIALS_FILE}`,
   ]
     .map((line) => `${line}\n`)
     .join("");
@@ -1089,11 +1101,14 @@ export async function startContainerSet(
   const passwordFile = path.join(ipcDir, "server-password");
   const controlTokenFile = path.join(ipcDir, "control-token");
   const envFile = path.join(ipcDir, "proxy.env");
+  const secretsDir = path.join(ipcDir, CREDENTIALS_SOCKET_DIR);
+  const credentialsFile = path.join(secretsDir, "credentials.json");
   const controlSocketPath = path.join(socketsDir, CONTROL_SOCKET_NAME);
   const controlProbe = options.controlProbe ?? defaultControlProbe;
   const runStep = createStepRunner(resolved.instanceID, options.onEvent);
 
   let closed: Promise<void> | undefined;
+  let refresher: CredentialRefresher | undefined;
   let networkCreated = false;
   let removeSignals: (() => void) | undefined;
   let startupComplete = false;
@@ -1111,6 +1126,8 @@ export async function startContainerSet(
   const close = (): Promise<void> => {
     if (closed !== undefined) return closed;
     closed = (async () => {
+      refresher?.close();
+      refresher = undefined;
       await bestEffort(runner, ["rm", "-f", resolved.containerName]);
       await bestEffort(runner, ["rm", "-f", resolved.proxyName]);
       if (networkCreated) {
@@ -1143,11 +1160,33 @@ export async function startContainerSet(
   try {
     mkdirSync(socketsDir, { mode: 0o700 });
     chmodSync(socketsDir, 0o700);
+    mkdirSync(secretsDir, { mode: 0o700 });
+    chmodSync(secretsDir, 0o700);
     mkdirSync(curatedDir, { mode: 0o700 });
     writeFileSync(configFile, configContent, { mode: 0o600 });
     writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     writeFileSync(passwordFile, resolved.serverPassword, { mode: 0o600 });
     writeFileSync(controlTokenFile, resolved.controlToken, { mode: 0o600 });
+
+    const initialCredentials = await resolveCredentialValues(resolved.credentials, {
+      signal: AbortSignal.timeout(CREDENTIAL_RESOLUTION_TIMEOUT_MS),
+    });
+    const writeCredentials = (values: Record<string, string>): void => {
+      const temporary = path.join(
+        secretsDir,
+        `.credentials.${randomBytes(6).toString("hex")}.tmp`,
+      );
+      writeFileSync(temporary, JSON.stringify(values), { mode: 0o600, flag: "wx" });
+      renameSync(temporary, credentialsFile);
+    };
+    writeCredentials(initialCredentials.values);
+    refresher = startCredentialRefresh({
+      sources: resolved.credentials,
+      values: initialCredentials.values,
+      expiries: initialCredentials.expiries,
+      write: writeCredentials,
+    });
+
     writeFileSync(envFile, generateProxyEnvironment(resolved), { mode: 0o600 });
 
     await runStep("image", () => ensureImage(runner, resolved.image));
@@ -1162,7 +1201,7 @@ export async function startContainerSet(
     await runStep("proxy", async () => {
       await mustRun(
         runner,
-        proxyRunArgs(resolved, ownerPID, uid, gid, envFile, socketsDir),
+        proxyRunArgs(resolved, ownerPID, uid, gid, envFile, socketsDir, secretsDir),
         "start the proxy container",
       );
       const running = (

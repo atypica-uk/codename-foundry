@@ -314,6 +314,8 @@ describe("startContainerSet", () => {
       "no-new-privileges",
       "--mount",
       `type=bind,source=${socketsDir},destination=/run/foundry`,
+      "--mount",
+      `type=bind,source=${path.join(container.ipcDir, "secrets")},destination=/run/foundry/secrets,readonly`,
       "--env-file",
       envFile,
       "-e",
@@ -425,7 +427,7 @@ describe("startContainerSet", () => {
     await container.close();
   });
 
-  it("writes a mode-0600 proxy env-file with credentials and no secrets in argv or agent env", async () => {
+  it("writes a proxy-only credentials file and no secrets in argv or agent env", async () => {
     const runner = new RecordingRunner();
     const resolved = makeResolved();
     const configContent = '{"generated":true}';
@@ -452,7 +454,17 @@ describe("startContainerSet", () => {
     expect(envLines.FOUNDRY_ROLE).toBe("proxy");
     expect(envLines.FOUNDRY_PROXY_TOKEN).toBe(resolved.proxyToken);
     expect(JSON.parse(envLines.FOUNDRY_ROUTES!)).toEqual(resolved.routes);
-    expect(JSON.parse(envLines.FOUNDRY_CREDENTIALS!)).toEqual(resolved.credentials);
+    expect(envLines.FOUNDRY_CREDENTIALS).toBeUndefined();
+    expect(envLines.FOUNDRY_CREDENTIALS_FILE).toBe(
+      "/run/foundry/secrets/credentials.json",
+    );
+    const secretsDir = path.join(container.ipcDir, "secrets");
+    const credentialsFile = path.join(secretsDir, "credentials.json");
+    expect(statSync(secretsDir).mode & 0o777).toBe(0o700);
+    expect(statSync(credentialsFile).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(credentialsFile, "utf8"))).toEqual(
+      resolved.credentials,
+    );
 
     const agent = runner.runCall(resolved.containerName);
     const agentSockets = mountSource(agent.args, "/run/foundry");
@@ -465,6 +477,7 @@ describe("startContainerSet", () => {
     expect(path.dirname(envFile)).toBe(container.ipcDir);
     expect(envFile.startsWith(`${agentSockets}${path.sep}`)).toBe(false);
     expect(path.join(agentSockets, "proxy.env")).not.toBe(envFile);
+    expect(agent.args.join(" ")).not.toContain("secrets/credentials.json");
     expect(readFileSync(configFile, "utf8")).toBe(configContent);
     expect(statSync(configFile).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(manifestFile, "utf8"))).toEqual(makeManifest());
@@ -526,6 +539,10 @@ describe("startContainerSet", () => {
     expect(config.providers.openai!.settings.apiKey).toBe(resolved.proxyToken);
     expect(config.providers.openai!.settings.baseURL).toBe(
       "http://127.0.0.1:4097/openai",
+    );
+    expect(env.FOUNDRY_CREDENTIALS).toBeUndefined();
+    expect(env.FOUNDRY_CREDENTIALS_FILE).toBe(
+      "/run/foundry/secrets/credentials.json",
     );
   });
 
@@ -1443,7 +1460,7 @@ describe("createExecutor", () => {
     const executor = createExecutor(makeResolved(), makeManifest(), "{}", options(runner.run));
 
     const startPromise = executor.start();
-    expect(imageStarted).toBe(true);
+    await vi.waitFor(() => expect(imageStarted).toBe(true));
     const closePromise = executor.close();
     release();
 

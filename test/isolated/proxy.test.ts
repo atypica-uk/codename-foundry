@@ -1,5 +1,5 @@
 import { createServer as createHttpServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -510,6 +510,43 @@ describe("proxy bodies, upstream errors and startup validation", () => {
     delete current.credentials.openai;
 
     await expect(startProxy(current)).rejects.toThrow(/requires a credential/);
+  });
+
+  it("reads a credentials file per request and fails closed when it loses a credential", async () => {
+    const credentialsFile = join(root, "credentials.json");
+    const initial = {
+      openai: "first-key",
+      anthropic: "real-anthropic-key",
+      google: "real-google-key",
+      openrouter: "real-openrouter-key",
+      mistral: "real-mistral-key",
+    };
+    writeFileSync(credentialsFile, JSON.stringify(initial));
+    const current = await setup({ credentials: {}, credentialsFile });
+    const headers = { authorization: `Bearer ${TOKEN}` };
+
+    const first = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      headers,
+    });
+    expect(first.status).toBe(200);
+    expect(upstream!.requests.at(-1)?.headers.authorization).toBe("Bearer first-key");
+
+    writeFileSync(
+      credentialsFile,
+      JSON.stringify({ ...initial, openai: "second-key" }),
+    );
+    const second = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      headers,
+    });
+    expect(second.status).toBe(200);
+    expect(upstream!.requests.at(-1)?.headers.authorization).toBe("Bearer second-key");
+
+    writeFileSync(credentialsFile, "{}");
+    const third = await proxyRequest(current.socketPath!, "/openai/chat/completions", {
+      headers,
+    });
+    expect(third.status).toBe(400);
+    expect(third.body).toContain("model credential unavailable");
   });
 
   it("destroys the upstream request when the client closes", async () => {
