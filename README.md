@@ -13,9 +13,9 @@ library plus a read-only Verifier as a working example.
 
 > **Status: pre-1.0.** The core APIs are usable, but may change before 1.0.
 > See the
-> [changelog](https://github.com/atypica-uk/codename-foundry/blob/main/CHANGELOG.md)
+> [changelog](https://github.com/atypica-uk/foundry/blob/main/CHANGELOG.md)
 > and
-> [roadmap](https://github.com/atypica-uk/codename-foundry/blob/main/docs/roadmap.md).
+> [roadmap](https://github.com/atypica-uk/foundry/blob/main/docs/roadmap.md).
 
 ## Install
 
@@ -59,14 +59,14 @@ await foundry.close();
 
 ## Documentation
 
-- [Getting started](https://github.com/atypica-uk/codename-foundry/blob/main/docs/guide/getting-started.md)
-- [Local models with Ollama](https://github.com/atypica-uk/codename-foundry/blob/main/docs/guide/local-models.md)
-- [Agents](https://github.com/atypica-uk/codename-foundry/blob/main/docs/guide/agents.md)
-- [Workflows](https://github.com/atypica-uk/codename-foundry/blob/main/docs/guide/workflows.md)
-- [Control flow](https://github.com/atypica-uk/codename-foundry/blob/main/docs/guide/control-flow.md)
-- [Runtime](https://github.com/atypica-uk/codename-foundry/blob/main/docs/guide/runtime.md)
-- [Agent library](https://github.com/atypica-uk/codename-foundry/blob/main/docs/guide/agent-library.md)
-- [API reference](https://github.com/atypica-uk/codename-foundry/blob/main/docs/api/README.md)
+- [Getting started](https://github.com/atypica-uk/foundry/blob/main/docs/guide/getting-started.md)
+- [Local models with Ollama](https://github.com/atypica-uk/foundry/blob/main/docs/guide/local-models.md)
+- [Agents](https://github.com/atypica-uk/foundry/blob/main/docs/guide/agents.md)
+- [Workflows](https://github.com/atypica-uk/foundry/blob/main/docs/guide/workflows.md)
+- [Control flow](https://github.com/atypica-uk/foundry/blob/main/docs/guide/control-flow.md)
+- [Runtime](https://github.com/atypica-uk/foundry/blob/main/docs/guide/runtime.md)
+- [Agent library](https://github.com/atypica-uk/foundry/blob/main/docs/guide/agent-library.md)
+- [API reference](https://github.com/atypica-uk/foundry/blob/main/docs/api/README.md)
 
 ## Security
 
@@ -76,14 +76,14 @@ is a sandbox. For an untrusted repository, `runtime: { mode: "isolated" }` runs
 the agent in a credential-free container with no network, a proxy sidecar holding
 provider keys, repository configuration and instructions suppressed, and
 tool/path guards; see
-[Runtime](https://github.com/atypica-uk/codename-foundry/blob/main/docs/guide/runtime.md#isolated-executor).
+[Runtime](https://github.com/atypica-uk/foundry/blob/main/docs/guide/runtime.md#isolated-executor).
 It is still not a complete sandbox: the workspace is writable (including any
 secrets in it), shell is arbitrary inside the container, the local server API and
 proxy token are reachable, and budgets are operational guardrails rather than a
 security boundary. Per-turn capabilities are shipped. Read
-[SECURITY.md](https://github.com/atypica-uk/codename-foundry/blob/main/SECURITY.md)
+[SECURITY.md](https://github.com/atypica-uk/foundry/blob/main/SECURITY.md)
 and the
-[threat model](https://github.com/atypica-uk/codename-foundry/blob/main/docs/security/threat-model.md)
+[threat model](https://github.com/atypica-uk/foundry/blob/main/docs/security/threat-model.md)
 before pointing it at a repository you do not control.
 
 ## Development
@@ -120,12 +120,12 @@ logged or committed.
 ## Contributing
 
 See
-[CONTRIBUTING.md](https://github.com/atypica-uk/codename-foundry/blob/main/CONTRIBUTING.md)
+[CONTRIBUTING.md](https://github.com/atypica-uk/foundry/blob/main/CONTRIBUTING.md)
 for local setup, the checks a change must pass, and the PR flow. Security reports
 should follow
-[SECURITY.md](https://github.com/atypica-uk/codename-foundry/blob/main/SECURITY.md).
+[SECURITY.md](https://github.com/atypica-uk/foundry/blob/main/SECURITY.md).
 
 ## License
 
 MIT — see
-[LICENSE](https://github.com/atypica-uk/codename-foundry/blob/main/LICENSE).
+[LICENSE](https://github.com/atypica-uk/foundry/blob/main/LICENSE).

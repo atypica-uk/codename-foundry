@@ -90,7 +90,7 @@ The publish job uses npm trusted publishing (OIDC), not an `NPM_TOKEN` secret.
 One-time setup, immediately before the first automated release:
 
 - In the npm package settings, add a Trusted Publisher for GitHub Actions with
-  organisation `atypica-uk`, repository `codename-foundry`, workflow
+  organisation `atypica-uk`, repository `foundry`, workflow
   `release.yml` and environment `npm`. Trusted publishers created after
   2026-09-03 default to stage-only publishing; tick **Allow npm publish**.
 - A new trusted publisher must complete its first publish within two days, so
@@ -106,7 +106,7 @@ GitHub App for release automation:
 
 - Repository permissions: **Contents** read/write, **Issues** read/write,
   **Pull requests** read/write.
-- Install it on `codename-foundry`.
+- Install it on `foundry`.
 - Add `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as repository Actions
   secrets.
 
