@@ -79,6 +79,16 @@ export {
   type FoundryErrorOptions,
 } from "./runtime/errors";
 export {
+  DEFAULT_OUTPUT_REPAIRS,
+  MAX_OUTPUT_REPAIRS,
+  outputRepairCount,
+  parseStructuredOutput,
+  repairPrompt,
+  validateStructuredOutput,
+  type StructuredOutputSpec,
+  type StructuredParseResult,
+} from "./runtime/structured";
+export {
   validateRunSystem,
   type RunSystemInstruction,
 } from "./runtime/system";

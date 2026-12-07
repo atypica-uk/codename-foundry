@@ -4,6 +4,7 @@ import type { Budget, BudgetDimension } from "./budget";
 import type { CapabilitySet } from "./capabilities";
 import { FoundryError } from "./errors";
 import type { RepoCapture, RepoState } from "./repoState";
+import type { StructuredOutputSpec } from "./structured";
 import type { RunSystemInstruction } from "./system";
 
 /** A file attached to a run. */
@@ -39,6 +40,8 @@ export interface RunInput {
   capture?: RepoCapture[] | "all";
   /** Limits applied to the whole run, including retries and model fallback. */
   budget?: Budget;
+  /** Validate the final output and optionally send bounded repair turns. */
+  output?: StructuredOutputSpec;
 }
 
 /** Terminal status of a run. */
@@ -61,6 +64,8 @@ export interface RunUsage {
   reported?: boolean;
   /** True when the run sent a budget wrap-up prompt. */
   wrapUp?: boolean;
+  /** The number of structured-output repair turns sent. */
+  repairs?: number;
 }
 
 /** The result of a single agent run. */
@@ -73,6 +78,8 @@ export interface RunResult {
   error?: FoundryError;
   /** The repository state captured for the successful run, when requested. */
   repo?: RepoState;
+  /** The validated structured value when `RunInput.output` was provided. */
+  value?: unknown;
 }
 
 export type ToolResultLike = { content: string; isError?: boolean };
@@ -102,6 +109,14 @@ export type FoundryEvent =
       type: "run.wrapUp";
       runID: string;
       dimension: BudgetDimension;
+    }
+  /** The run's structured output failed validation and a repair turn was sent. */
+  | {
+      type: "run.repair";
+      runID: string;
+      attempt: number;
+      maxRepairs: number;
+      message: string;
     }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }

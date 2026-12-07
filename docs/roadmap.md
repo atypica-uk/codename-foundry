@@ -47,7 +47,6 @@ Nothing specced — pick the next item from `Later`.
 | F15 | Decide whether the Security agent joins the project integration review; v1 uses a single Reviewer. | [forEach design §11](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
-| F21 | Schema-validated single-run output with bounded repair turns, sharing extraction/validation with workflow artifacts; return a typed `RunResult.value` and count repairs in usage. | [#133](https://github.com/atypica-uk/foundry/issues/133) | — | M |
 | R5 | Publish the isolated image to a registry per package version (multi-arch, provenance, digest pinned in the package); pull the default image by digest when absent, keeping local builds and custom images working. | [#130](https://github.com/atypica-uk/foundry/issues/130) | — | M |
 | S6 | Spike isolated mode against Docker-in-Docker and remote `DOCKER_HOST` daemons; document supported topologies and follow up with a transport design if the Unix-socket IPC directory cannot cross the boundary. | [#131](https://github.com/atypica-uk/foundry/issues/131) | — | S |
 
@@ -76,6 +75,13 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- F21: Schema-validated single-run output with bounded repair turns.
+  `RunInput.output = { schema, repair? }` extracts plain or fenced JSON,
+  validates it, returns the parsed value on `RunResult.value`, and sends up to
+  five repair prompts in the same session. Exhausted repairs fail
+  `ARTIFACT_VALIDATION_FAILED`; repairs count in `RunUsage.repairs`.
+  `ArtifactSpec.repair` reuses the same validator for workflow step artifacts
+  ([#133](https://github.com/atypica-uk/foundry/issues/133)).
 - F17/F18/S5: Plugin validation and packaging/docs cleanup. `definePlugin` now
   rejects intra-plugin duplicate provider routes and brokered tool names plus
   built-in shadowing; pack-smoke checks the plugin fixture's `@types/node`

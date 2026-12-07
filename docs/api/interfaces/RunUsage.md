@@ -72,6 +72,14 @@ Token/cost usage for a run.
 
 ***
 
+### repairs?
+
+> `optional` **repairs?**: `number`
+
+The number of structured-output repair turns sent.
+
+***
+
 ### reported?
 
 > `optional` **reported?**: `boolean`

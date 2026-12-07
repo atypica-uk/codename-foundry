@@ -51,3 +51,11 @@ The repository state captured for the successful run, when requested.
 ### usage?
 
 > `optional` **usage?**: [`RunUsage`](RunUsage.md)
+
+***
+
+### value?
+
+> `optional` **value?**: `unknown`
+
+The validated structured value when `RunInput.output` was provided.

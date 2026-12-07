@@ -284,6 +284,56 @@ describe("streamWorkflow", () => {
     expect(result?.output).toBe("B");
   });
 
+  it("passes artifact schema repair to runs and uses the validated value", async () => {
+    const schema = z.object({ answer: z.string() });
+    const workflow = defineWorkflow({
+      id: "structured-step",
+      steps: [
+        {
+          id: "structured",
+          agent: "agent-a",
+          produces: { name: "structured", schema, repair: 2 },
+          prompt: () => "answer",
+        },
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({
+      "agent-a": [
+        {
+          type: "run.completed",
+          result: {
+            runID: "r",
+            sessionID: "ses",
+            output: '{"answer":"ok"}',
+            value: { answer: "ok" },
+            status: "completed",
+          },
+        },
+      ],
+    });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(calls[0]?.input.output).toMatchObject({ schema, repair: 2 });
+    expect(result.artifacts.structured).toEqual({ answer: "ok" });
+  });
+
+  it("rejects artifact repair without a schema", () => {
+    expect(() =>
+      defineWorkflow({
+        id: "bad-repair",
+        steps: [
+          {
+            id: "bad",
+            agent: "agent-a",
+            produces: { name: "one", repair: 1 },
+            prompt: () => "do",
+          },
+        ],
+      }),
+    ).toThrow(/repair requires/);
+  });
+
   it("passes constant and contextual step system instructions to runs", async () => {
     const workflow = defineWorkflow({
       id: "system",

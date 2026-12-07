@@ -869,6 +869,30 @@ agent override. In isolated mode the model must already be configured through th
 policy or an agent descriptor, because the container manifest is built at
 startup.
 
+A run can validate structured output with `RunInput.output`:
+
+```ts
+import { z } from "zod";
+
+const result = await foundry.run("extract", {
+  prompt: "Return the answer as JSON.",
+  output: {
+    schema: z.object({ answer: z.string() }),
+    repair: 1, // default; 0 disables repair, maximum 5
+  },
+});
+
+result.value; // typed by the schema (unknown here)
+```
+
+The runtime extracts plain or fenced JSON, validates it, and stores the parsed
+value on `RunResult.value`. On failure it emits `run.repair`, sends a repair
+prompt that quotes the validation error in the same session, and retries up to
+`repair` turns. Still-invalid output fails `ARTIFACT_VALIDATION_FAILED`
+(non-retryable). Repairs are counted in `RunUsage.repairs` and consume the run's
+budget like any other turn. Workflow step artifacts use the same validator and
+repair budget via `ArtifactSpec.schema`/`repair`.
+
 A run can append stage-specific system instructions with
 `RunInput.system: { append }`. The text is installed as a per-session
 instruction entry where the host exposes that API and removed afterward; older

@@ -3,6 +3,7 @@ import { FoundryError } from "../runtime/errors";
 import { validateBudget, type Budget } from "../runtime/budget";
 import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment } from "../runtime/events";
+import { validateStructuredOutput } from "../runtime/structured";
 import {
   validateRunSystem,
   type RunSystemInstruction,
@@ -289,6 +290,20 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     if (!step.produces || typeof step.produces.name !== "string" || step.produces.name.length === 0) {
       invalid(`Step "${step.id}" requires produces.name`);
     }
+    if (step.produces.repair !== undefined) {
+      if (step.produces.schema === undefined) {
+        invalid(`Step "${step.id}" produces.repair requires produces.schema`);
+      }
+      try {
+        validateStructuredOutput({
+          schema: step.produces.schema,
+          repair: step.produces.repair,
+        });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        invalid(`Step "${step.id}" has invalid produces.repair: ${detail}`);
+      }
+    }
     if (step.capture !== undefined) {
       try {
         validateRepoCapture(step.capture);
@@ -355,6 +370,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     ) {
       invalid(`Command "${command.id}" requires produces.name`);
     }
+    if (command.produces.repair !== undefined) {
+      invalid(`Command "${command.id}" cannot use produces.repair`);
+    }
     if (command.failOnError !== undefined && typeof command.failOnError !== "boolean") {
       invalid(`Command "${command.id}" failOnError must be a boolean`);
     }
@@ -401,6 +419,9 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
       verify.produces.name.length === 0
     ) {
       invalid(`Verify "${verify.id}" requires produces.name`);
+    }
+    if (verify.produces.repair !== undefined) {
+      invalid(`Verify "${verify.id}" cannot use produces.repair`);
     }
     if (typeof verify.findings === "string" && verify.produces.name === verify.findings) {
       invalid(

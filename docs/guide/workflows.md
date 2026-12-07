@@ -82,9 +82,14 @@ never an accidental collision at the same level.
 
 When a step's `produces` declares a `schema`, the run output must be either raw
 JSON or exactly one fenced block spanning the whole output. Prose around the
-block, raw JSON followed by a fence, or multiple fences fail. Malformed output
-fails the step with `ARTIFACT_VALIDATION_FAILED`: schema failures name the
-failing field, while unparseable output reports that it is not valid JSON.
+block, raw JSON followed by a fence, or multiple fences fail. The step sends up
+to `produces.repair` repair turns (default 1, maximum 5); each quotes the
+validation error and asks for corrected JSON in the same session. Repairs count
+in the step's `RunUsage.repairs` and consume the step budget. After the repair
+turns are exhausted, malformed output fails the step with
+`ARTIFACT_VALIDATION_FAILED`: schema failures name the failing field, while
+unparseable output reports that it is not valid JSON. Command and verify
+artifacts do not support `repair`.
 
 ## Repo-state artifacts
 

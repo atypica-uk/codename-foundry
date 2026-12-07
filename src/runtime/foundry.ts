@@ -44,6 +44,13 @@ import {
 } from "./usage";
 import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
 import {
+  outputRepairCount,
+  parseStructuredOutput,
+  repairPrompt,
+  validateStructuredOutput,
+  type StructuredOutputSpec,
+} from "./structured";
+import {
   systemPrompt,
   validateRunSystem,
   type RunSystemInstruction,
@@ -158,6 +165,7 @@ interface AttemptState {
   output: string;
   error?: FoundryError;
   repo?: RepoState;
+  value?: unknown;
 }
 
 type PrepareResult =
@@ -1183,11 +1191,13 @@ export async function createFoundry(
     let runUsage = emptyRunUsage();
     let runAttempts = 0;
     let wrapUpUsed = false;
+    let repairsUsed = 0;
     const terminalUsage = (): RunUsage => ({
       ...runUsage,
       attempts: runAttempts,
       durationMs: Date.now() - runStartedAt,
       ...(wrapUpUsed ? { wrapUp: true } : {}),
+      ...(repairsUsed > 0 ? { repairs: repairsUsed } : {}),
     });
     const runBudgetUsage = (): RunUsage => ({
       ...runUsage,
@@ -1203,6 +1213,19 @@ export async function createFoundry(
         yield {
           type: "run.failed",
           error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid system instruction"),
+          usage: terminalUsage(),
+        };
+        return;
+      }
+    }
+    let outputSpec: StructuredOutputSpec | undefined;
+    if (input.output !== undefined) {
+      try {
+        outputSpec = validateStructuredOutput(input.output);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid structured output"),
           usage: terminalUsage(),
         };
         return;
@@ -1671,56 +1694,81 @@ export async function createFoundry(
                   yield { type: "run.started", runID, agentID: descriptor.id, sessionID };
                 }
                 state = { status: "failed", progress: false, output: "" };
-                for await (const event of runAttempt(
-                  runtime,
-                  sessionID,
-                  input,
-                  state,
-                  tracker,
-                  runStartedAt,
-                  runDeadline,
-                  budgetState,
-                  promptText,
-                )) {
-                  yield event;
-                }
-
-                if (
-                  state.status === "wrapUp" &&
-                  budgetState?.wrapUpDimension !== undefined
-                ) {
-                  wrapUpUsed = true;
-                  yield {
-                    type: "run.wrapUp",
-                    runID,
-                    dimension: budgetState.wrapUpDimension,
-                  };
-                  const settled = await raceRunStop(
-                    runtime.sessions.wait({ sessionID }).catch(() => undefined),
-                    input.signal,
+                const maxRepairs =
+                  outputSpec === undefined ? 0 : outputRepairCount(outputSpec);
+                for (;;) {
+                  for await (const event of runAttempt(
+                    runtime,
+                    sessionID,
+                    input,
+                    state,
+                    tracker,
+                    runStartedAt,
                     runDeadline,
-                  );
-                  if (settled === RUN_ABORTED) {
-                    state.status = "aborted";
-                  } else if (settled === RUN_DEADLINE) {
-                    budgetState.tripped = true;
-                    budgetState.tripUsage = runBudgetUsage();
-                    state.status = "failed";
-                  } else {
-                    for await (const event of runAttempt(
-                      runtime,
-                      sessionID,
-                      input,
-                      state,
-                      tracker,
-                      runStartedAt,
+                    budgetState,
+                    promptText,
+                  )) {
+                    yield event;
+                  }
+
+                  if (
+                    state.status === "wrapUp" &&
+                    budgetState?.wrapUpDimension !== undefined
+                  ) {
+                    wrapUpUsed = true;
+                    yield {
+                      type: "run.wrapUp",
+                      runID,
+                      dimension: budgetState.wrapUpDimension,
+                    };
+                    const settled = await raceRunStop(
+                      runtime.sessions.wait({ sessionID }).catch(() => undefined),
+                      input.signal,
                       runDeadline,
-                      budgetState,
-                      budgetState.wrapUp?.prompt ?? DEFAULT_WRAP_UP_PROMPT,
-                    )) {
-                      yield event;
+                    );
+                    if (settled === RUN_ABORTED) {
+                      state.status = "aborted";
+                      break;
+                    }
+                    if (settled === RUN_DEADLINE) {
+                      budgetState.tripped = true;
+                      budgetState.tripUsage = runBudgetUsage();
+                      state.status = "failed";
+                      break;
+                    }
+                    promptText = budgetState.wrapUp?.prompt ?? DEFAULT_WRAP_UP_PROMPT;
+                    state.status = "failed";
+                    continue;
+                  }
+
+                  if (state.status === "completed" && outputSpec !== undefined) {
+                    const parsed = parseStructuredOutput(outputSpec, state.output);
+                    if (!parsed.ok) {
+                      if (repairsUsed < maxRepairs) {
+                        repairsUsed += 1;
+                        yield {
+                          type: "run.repair",
+                          runID,
+                          attempt: repairsUsed,
+                          maxRepairs,
+                          message: parsed.message,
+                        };
+                        promptText = repairPrompt(parsed.message);
+                        state.status = "failed";
+                        continue;
+                      }
+                      state.status = "failed";
+                      state.error = new FoundryError({
+                        code: "ARTIFACT_VALIDATION_FAILED",
+                        kind: "environment",
+                        retryable: false,
+                        message: parsed.message,
+                      });
+                    } else {
+                      state.value = parsed.value;
                     }
                   }
+                  break;
                 }
               }
             }
@@ -1911,6 +1959,7 @@ export async function createFoundry(
               usage: terminalUsage(),
             };
             if (attemptState.repo !== undefined) result.repo = attemptState.repo;
+            if (Object.hasOwn(attemptState, "value")) result.value = attemptState.value;
             yield { type: "run.completed", result };
             return;
           }
