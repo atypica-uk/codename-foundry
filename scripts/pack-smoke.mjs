@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const fixture = join(root, "scripts/pack-smoke/fixture");
+const pluginFixture = join(root, "scripts/pack-smoke/plugin");
 const fixturePkg = JSON.parse(readFileSync(join(fixture, "package.json"), "utf8"));
 const fixtureLock = JSON.parse(
   readFileSync(join(fixture, "package-lock.json"), "utf8"),
@@ -122,6 +123,13 @@ function writeSoloConsumer(directory, dependencies) {
   );
 }
 
+function writePluginFixture(directory) {
+  mkdirSync(directory, { recursive: true });
+  for (const file of ["package.json", "index.ts", "tsconfig.json"]) {
+    copyFileSync(join(pluginFixture, file), join(directory, file));
+  }
+}
+
 function writePinnedConsumer(directory) {
   writeConsumerFiles(directory);
   copyFileSync(join(fixture, "package.json"), join(directory, "package.json"));
@@ -190,6 +198,30 @@ if (m.VERSION !== p.default.version) {
   );
 }
 
+function importPlugin(directory) {
+  run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const [foundry, plugin] = await Promise.all([
+  import("@atypica/foundry"),
+  import("foundry-plugin-smoke"),
+]);
+if (typeof foundry.definePlugin !== "function") {
+  throw new Error("definePlugin is not exported");
+}
+if (plugin.plugin.id !== "atypica.pack-smoke") {
+  throw new Error(\`unexpected plugin id: \${plugin.plugin.id}\`);
+}
+if (plugin.plugin.sinks?.[0]?.id !== "sink") {
+  throw new Error("plugin sink was not defined");
+}`,
+    ],
+    directory,
+  );
+}
+
 const MODEL_POLICY = `{
   tiers: {
     fast: { providerID: "ollama", modelID: "llama3.2" },
@@ -250,10 +282,16 @@ try {
   const tarballPath = join(packDir, tarball);
 
   const soloDir = join(consumer, "solo");
-  writeSoloConsumer(soloDir, { "@atypica/foundry": `file:${tarballPath}` });
+  writePluginFixture(join(soloDir, "plugin"));
+  writeSoloConsumer(soloDir, {
+    "@atypica/foundry": `file:${tarballPath}`,
+    "foundry-plugin-smoke": "file:./plugin",
+  });
   run("npm", ["install", "--omit=peer", "--no-audit", "--no-fund"], soloDir);
   typecheck(soloDir);
+  typecheck(join(soloDir, "plugin"));
   importRuntime(soloDir);
+  importPlugin(soloDir);
   loadProjectConfig(soloDir, "foundry.config.ts");
 
   const peerDir = join(consumer, "peers");
