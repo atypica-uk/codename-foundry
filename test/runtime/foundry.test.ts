@@ -2685,3 +2685,89 @@ describe("plugin run sinks", () => {
     });
   });
 });
+
+describe("plugin sink close", () => {
+  function closePlugin(closed: string[], thrower = false) {
+    return definePlugin({
+      id: "atypica.close",
+      apiVersion: 1,
+      sinks: [
+        {
+          id: "a",
+          onEvent: () => {},
+          close: () => {
+            closed.push("a");
+            if (thrower) throw new Error("close boom");
+          },
+        },
+        {
+          id: "b",
+          onEvent: () => {},
+          close: () => {
+            closed.push("b");
+          },
+        },
+      ],
+    });
+  }
+
+  it("closes sinks in config order even when no run happened", async () => {
+    const closed: string[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [closePlugin(closed)] });
+
+    await foundry.close();
+
+    expect(closed).toEqual(["a", "b"]);
+  });
+
+  it("closes sinks once when close is called twice", async () => {
+    const closed: string[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [closePlugin(closed)] });
+
+    await foundry.close();
+    await foundry.close();
+
+    expect(closed).toEqual(["a", "b"]);
+  });
+
+  it("closes sinks when the host close throws", async () => {
+    const closed: string[] = [];
+    const { host } = fakeHost();
+    host.close = async () => {
+      throw new Error("host boom");
+    };
+    const foundry = await makeFoundry(host, { plugins: [closePlugin(closed)] });
+
+    await expect(foundry.close()).rejects.toThrow("host boom");
+
+    expect(closed).toEqual(["a", "b"]);
+  });
+
+  it("isolates a sink close error and still closes later sinks", async () => {
+    const closed: string[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [closePlugin(closed, true)] });
+
+    await expect(foundry.close()).resolves.toBeUndefined();
+
+    expect(closed).toEqual(["a", "b"]);
+  });
+
+  it("delivers no sink events after close", async () => {
+    const seen: SinkEvent[] = [];
+    const { host } = fakeHost();
+    const plugin = definePlugin({
+      id: "atypica.after",
+      apiVersion: 1,
+      sinks: [{ id: "s", onEvent: (event) => seen.push(event) }],
+    });
+    const foundry = await makeFoundry(host, { plugins: [plugin] });
+
+    await foundry.close();
+    await foundry.run("architect", { prompt: "x" });
+
+    expect(seen).toHaveLength(0);
+  });
+});

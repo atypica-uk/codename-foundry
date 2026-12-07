@@ -1800,24 +1800,28 @@ export async function createFoundry(
     async close() {
       if (closed) return;
       closed = true;
-      if (isolatedDeps) {
-        const pendingExecutor = executorPromise;
-        if (pendingExecutor) {
-          try {
-            await pendingExecutor;
-          } catch {}
-        }
-        if (hostPromise) {
-          try {
-            await hostPromise;
-          } catch {
-            hostPromise = undefined;
+      try {
+        if (isolatedDeps) {
+          const pendingExecutor = executorPromise;
+          if (pendingExecutor) {
+            try {
+              await pendingExecutor;
+            } catch {}
           }
+          if (hostPromise) {
+            try {
+              await hostPromise;
+            } catch {
+              hostPromise = undefined;
+            }
+          }
+          await closeExecutor();
+          return;
         }
-        await closeExecutor();
-        return;
+        if (host) await host.close();
+      } finally {
+        await sinkDispatcher.close();
       }
-      if (host) await host.close();
     },
     [SINK_DISPATCH]: (event: SinkEvent) => sinkDispatcher.emit(event),
     [BROKERED_TOOL_NAMES]: brokeredToolNames,
