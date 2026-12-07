@@ -30,7 +30,15 @@ export const KNOWN_TOOLS: readonly string[] = Object.freeze([
   "cd",
 ]);
 
-const knownTools = new Set(KNOWN_TOOLS);
+/** Options for {@link validateCapabilities}. */
+export interface ValidateCapabilitiesOptions {
+  /**
+   * Additional tool names a capability set may reference, such as configured
+   * brokered tools. The built-in `KNOWN_TOOLS` remain the default; this only
+   * adds names, it never widens a manifest.
+   */
+  knownTools?: readonly string[];
+}
 
 const capabilityPathSchema = z
   .string()
@@ -49,19 +57,21 @@ const capabilityPathSchema = z
     }
   });
 
-const capabilitySetSchema = z.strictObject({
-  tools: z
-    .array(
-      z.string().min(1, "Capability tools must be non-empty").superRefine((tool, ctx) => {
-        if (!knownTools.has(tool)) {
-          ctx.addIssue({ code: "custom", message: `Unknown capability tool "${tool}"` });
-        }
-      }),
-    )
-    .optional(),
-  paths: z.array(capabilityPathSchema).optional(),
-  allowShell: z.boolean().optional(),
-});
+function capabilitySetSchema(knownTools: ReadonlySet<string>) {
+  return z.strictObject({
+    tools: z
+      .array(
+        z.string().min(1, "Capability tools must be non-empty").superRefine((tool, ctx) => {
+          if (!knownTools.has(tool)) {
+            ctx.addIssue({ code: "custom", message: `Unknown capability tool "${tool}"` });
+          }
+        }),
+      )
+      .optional(),
+    paths: z.array(capabilityPathSchema).optional(),
+    allowShell: z.boolean().optional(),
+  });
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -74,13 +84,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *
  * Throws `FoundryError("INVALID_DESCRIPTOR")` for unknown keys, unknown tool
  * names, non-string or empty entries, relative or traversal paths, null bytes,
- * and a non-boolean `allowShell`.
+ * and a non-boolean `allowShell`. `options.knownTools` adds configured tool
+ * names (for example brokered tools) to the built-in allowlist.
  */
-export function validateCapabilities(input: unknown): CapabilitySet {
+export function validateCapabilities(
+  input: unknown,
+  options: ValidateCapabilitiesOptions = {},
+): CapabilitySet {
   if (!isPlainObject(input)) {
     throw invalid("Invalid capability set: expected an object");
   }
-  const result = capabilitySetSchema.safeParse(input);
+  const known = new Set(KNOWN_TOOLS);
+  for (const tool of options.knownTools ?? []) known.add(tool);
+  const result = capabilitySetSchema(known).safeParse(input);
   if (!result.success) {
     throw fromZodError(result.error, "INVALID_DESCRIPTOR", "Invalid capability set");
   }

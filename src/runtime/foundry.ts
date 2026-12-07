@@ -4,6 +4,14 @@ import type { Json } from "../types";
 import { modelRefSchema, resolveModels, type ConcreteModel } from "../descriptors/model";
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
+import { createSinkDispatcher } from "../plugins/dispatcher";
+import type { SinkEvent } from "../plugins/contract";
+import { resolvePlugins } from "../plugins/resolve";
+import {
+  BROKERED_TOOL_NAMES,
+  SINK_DISPATCH,
+  readSinkContext,
+} from "../plugins/sinkContext";
 import { loadAgents } from "../loader/loadAgents";
 import { validateCapabilities, type CapabilitySet } from "./capabilities";
 import { FoundryError, fromZodError, normalizeError } from "./errors";
@@ -439,6 +447,13 @@ export async function createFoundry(
   const catalog = new Map(agents.map((agent) => [agent.id, agent]));
   const plan = buildBridgePlan(config, agents);
   validateToolReferences(plan);
+
+  const resolvedPlugins = resolvePlugins(config.plugins, {
+    mode,
+    customToolNames: plan.tools.map((tool) => tool.name),
+  });
+  const sinkDispatcher = createSinkDispatcher(resolvedPlugins.sinks);
+  const brokeredToolNames = resolvedPlugins.brokeredToolNames;
 
   let isolated: ResolvedIsolatedConfig | undefined;
   let isolatedDeps:
@@ -999,12 +1014,12 @@ export async function createFoundry(
     }
   }
 
-  async function* stream(
+  async function* streamInternal(
     ref: AgentDescriptor | string,
     input: RunInput,
+    runID: string,
   ): AsyncIterable<FoundryEvent> {
     const descriptor = resolveDescriptor(ref);
-    const runID = newID("run");
     const runStartedAt = Date.now();
     let runUsage = emptyRunUsage();
     let runAttempts = 0;
@@ -1060,7 +1075,7 @@ export async function createFoundry(
     }
     if (input.capabilities !== undefined) {
       try {
-        validateCapabilities(input.capabilities);
+        validateCapabilities(input.capabilities, { knownTools: brokeredToolNames });
       } catch (error) {
         yield {
           type: "run.failed",
@@ -1707,6 +1722,25 @@ export async function createFoundry(
     }
   }
 
+  async function* stream(
+    ref: AgentDescriptor | string,
+    input: RunInput,
+  ): AsyncIterable<FoundryEvent> {
+    const runID = newID("run");
+    const context = readSinkContext(input);
+    for await (const event of streamInternal(ref, input, runID)) {
+      sinkDispatcher.emit({
+        scope: "run",
+        runID,
+        ...(context?.workflowID === undefined ? {} : { workflowID: context.workflowID }),
+        ...(context?.stepID === undefined ? {} : { stepID: context.stepID }),
+        ...(context?.parallelID === undefined ? {} : { parallelID: context.parallelID }),
+        event,
+      });
+      yield event;
+    }
+  }
+
   async function run(ref: AgentDescriptor | string, input: RunInput): Promise<RunResult> {
     let last: FoundryEvent | undefined;
     for await (const event of stream(ref, input)) {
@@ -1785,5 +1819,7 @@ export async function createFoundry(
       }
       if (host) await host.close();
     },
-  };
+    [SINK_DISPATCH]: (event: SinkEvent) => sinkDispatcher.emit(event),
+    [BROKERED_TOOL_NAMES]: brokeredToolNames,
+  } as Foundry;
 }

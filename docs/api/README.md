@@ -41,6 +41,7 @@
 - [ToolContext](interfaces/ToolContext.md)
 - [ToolDescriptor](interfaces/ToolDescriptor.md)
 - [ToolResult](interfaces/ToolResult.md)
+- [ValidateCapabilitiesOptions](interfaces/ValidateCapabilitiesOptions.md)
 - [VerifyDescriptor](interfaces/VerifyDescriptor.md)
 - [VerifyPromptContext](interfaces/VerifyPromptContext.md)
 - [VerifyResult](interfaces/VerifyResult.md)

@@ -76,6 +76,7 @@ export {
   intersectCapabilities,
   validateCapabilities,
   type CapabilitySet,
+  type ValidateCapabilitiesOptions,
 } from "./runtime/capabilities";
 export {
   composeBudgets,
