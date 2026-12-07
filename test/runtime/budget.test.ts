@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  approachingDimension,
   composeBudgets,
   divideBudget,
   exceededDimension,
@@ -310,5 +311,98 @@ describe("isBudgetExhausted", () => {
       ),
     ).toBe(false);
     expect(isBudgetExhausted({}, usage())).toBe(false);
+  });
+});
+
+describe("budget wrap-up", () => {
+  it("validates the threshold and prompt", () => {
+    expect(validateBudget({ maxDurationMs: 1000, wrapUp: { at: 0.85 } })).toEqual({
+      maxDurationMs: 1000,
+      wrapUp: { at: 0.85 },
+    });
+    expect(
+      validateBudget({
+        maxCost: 1,
+        wrapUp: { at: 0.5, prompt: "finish now" },
+      }),
+    ).toEqual({ maxCost: 1, wrapUp: { at: 0.5, prompt: "finish now" } });
+
+    for (const wrapUp of [
+      { at: 0 },
+      { at: 1 },
+      { at: -0.1 },
+      { at: 1.1 },
+      { at: Number.NaN },
+      { at: 0.5, prompt: "" },
+      { at: 0.5, extra: true },
+      "early",
+    ]) {
+      expectInvalid(() => validateBudget({ maxCost: 1, wrapUp }));
+    }
+  });
+
+  it("composes the earliest wrap-up and preserves it when dividing", () => {
+    expect(
+      composeBudgets(
+        { maxCost: 1, wrapUp: { at: 0.8 } },
+        { maxTokens: 100, wrapUp: { at: 0.6, prompt: "stop" } },
+      ),
+    ).toEqual({
+      maxCost: 1,
+      maxTokens: 100,
+      wrapUp: { at: 0.6, prompt: "stop" },
+    });
+
+    expect(divideBudget({ maxCost: 2, wrapUp: { at: 0.85 } }, 2)).toEqual({
+      maxCost: 1,
+      wrapUp: { at: 0.85 },
+    });
+  });
+
+  it("reports the first dimension approaching the threshold", () => {
+    const budget = {
+      maxCost: 1,
+      maxTokens: 100,
+      maxTurns: 10,
+      maxDurationMs: 1000,
+    };
+    expect(
+      approachingDimension(
+        budget,
+        usage({ cost: 0.9, totalTokens: 10, turns: 1, durationMs: 100 }),
+        0.85,
+      ),
+    ).toBe("maxCost");
+    expect(
+      approachingDimension(
+        budget,
+        usage({ cost: 0.1, totalTokens: 90, turns: 1, durationMs: 100 }),
+        0.85,
+      ),
+    ).toBe("maxTokens");
+    expect(
+      approachingDimension(
+        budget,
+        usage({ cost: 0.1, totalTokens: 10, turns: 9, durationMs: 100 }),
+        0.85,
+      ),
+    ).toBe("maxTurns");
+    expect(
+      approachingDimension(
+        budget,
+        usage({ cost: 0.1, totalTokens: 10, turns: 1, durationMs: 900 }),
+        0.85,
+      ),
+    ).toBe("maxDurationMs");
+    expect(
+      approachingDimension(
+        budget,
+        usage({ cost: 0.1, totalTokens: 10, turns: 1, durationMs: 100 }),
+        0.85,
+      ),
+    ).toBeUndefined();
+    expect(
+      approachingDimension({ maxCost: 0 }, usage({ cost: 0 }), 0.85),
+    ).toBeUndefined();
   });
 });

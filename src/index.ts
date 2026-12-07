@@ -102,6 +102,8 @@ export {
   type ValidateCapabilitiesOptions,
 } from "./runtime/capabilities";
 export {
+  DEFAULT_WRAP_UP_PROMPT,
+  approachingDimension,
   composeBudgets,
   divideBudget,
   exceededDimension,
@@ -109,6 +111,8 @@ export {
   remainingBudget,
   validateBudget,
   type Budget,
+  type BudgetDimension,
+  type BudgetWrapUp,
 } from "./runtime/budget";
 export {
   AttemptUsageTracker,

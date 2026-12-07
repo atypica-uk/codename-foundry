@@ -28,7 +28,6 @@ suggestion; hardening items come first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F23 | Budget wrap-up: at a soft threshold, interrupt the turn and ask the agent to finish within the hard budget; emit `run.wrapUp` and count it in usage. | [#136](https://github.com/atypica-uk/foundry/issues/136) | — | S |
 | F20 | Per-run system instructions on `RunInput` and steps (`append`, and decide on `replace`), for stage-specific prompts without defining one agent per stage. | [#132](https://github.com/atypica-uk/foundry/issues/132) | — | S |
 
 ## Later
@@ -85,6 +84,11 @@ suggestion; hardening items come first.
 
 ## Done
 
+- F23: Budget wrap-up. `Budget.wrapUp` sets a soft fraction of every defined
+  limit; crossing it emits `run.wrapUp`, interrupts the turn and sends a
+  final-answer prompt in the same session. Hard limits still apply to the
+  wrap-up turn, `RunUsage.wrapUp` records it, and the prompt is sent at most once
+  ([#136](https://github.com/atypica-uk/foundry/issues/136)).
 - F22: Public isolated instance ID, caller labels and standalone cleanup.
   `Foundry.instanceID` is available after the executor starts,
   `runtime.labels` adds non-reserved labels to containers/network, and

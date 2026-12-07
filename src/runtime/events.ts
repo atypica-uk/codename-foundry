@@ -1,6 +1,6 @@
 import type { ConcreteModel, ModelRef } from "../descriptors/model";
 import type { Json } from "../types";
-import type { Budget } from "./budget";
+import type { Budget, BudgetDimension } from "./budget";
 import type { CapabilitySet } from "./capabilities";
 import { FoundryError } from "./errors";
 import type { RepoCapture, RepoState } from "./repoState";
@@ -56,6 +56,8 @@ export interface RunUsage {
   attempts?: number;
   tools?: Record<string, { started: number; completed: number; failed: number }>;
   reported?: boolean;
+  /** True when the run sent a budget wrap-up prompt. */
+  wrapUp?: boolean;
 }
 
 /** The result of a single agent run. */
@@ -91,6 +93,12 @@ export type FoundryEvent =
       from: ConcreteModel;
       to: ConcreteModel;
       error: FoundryError;
+    }
+  /** The run crossed its soft budget and asked the agent to finish. */
+  | {
+      type: "run.wrapUp";
+      runID: string;
+      dimension: BudgetDimension;
     }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }

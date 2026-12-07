@@ -225,6 +225,7 @@ export function addRunUsage(total: RunUsage, delta: RunUsage): RunUsage {
     attempts: (total.attempts ?? 0) + (delta.attempts ?? 0),
     reported: Boolean(total.reported) || Boolean(delta.reported),
   };
+  if (total.wrapUp || delta.wrapUp) result.wrapUp = true;
   result.totalTokens = totalTokensOf(result);
 
   const model = delta.model ?? total.model;
@@ -251,6 +252,7 @@ export function usageToJson(usage: RunUsage): Json {
   if (usage.turns !== undefined) result.turns = usage.turns;
   if (usage.durationMs !== undefined) result.durationMs = usage.durationMs;
   if (usage.attempts !== undefined) result.attempts = usage.attempts;
+  if (usage.wrapUp) result.wrapUp = true;
   if (usage.model !== undefined) {
     result.model = { providerID: usage.model.providerID, modelID: usage.model.modelID };
   }

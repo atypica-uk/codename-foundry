@@ -930,6 +930,10 @@ interface Budget {
   maxTokens?: number;      // total tokens, positive integer
   maxTurns?: number;       // model steps, positive integer
   maxDurationMs?: number;  // wall-clock, positive integer
+  wrapUp?: {               // optional soft threshold, between 0 and 1
+    at: number;
+    prompt?: string;
+  };
 }
 
 interface RunUsage {
@@ -946,11 +950,16 @@ interface RunUsage {
   attempts?: number;
   tools?: Record<string, { started: number; completed: number; failed: number }>;
   reported?: boolean;
+  wrapUp?: boolean;
 }
 
 const result = await foundry.run("engineer", {
   prompt: "Implement the fix.",
-  budget: { maxTokens: 50_000, maxTurns: 20, maxDurationMs: 120_000, maxCost: 0.5 },
+  budget: {
+    maxTokens: 50_000,
+    maxDurationMs: 120_000,
+    wrapUp: { at: 0.85 },
+  },
 });
 console.log(result.usage?.totalTokens, result.usage?.reported);
 ```
@@ -975,6 +984,16 @@ console.log(result.usage?.totalTokens, result.usage?.reported);
   exceeded `dimension`, the `limit`, the `usage` that tripped it and the last
   64 KiB of output. A later success or interrupted event cannot turn the stop
   into a completed or aborted run.
+- **Wrap-up.** `wrapUp.at` is a fraction of every defined hard limit. When any
+  dimension crosses that fraction, the runtime emits `run.wrapUp` with the
+  dimension, interrupts the current turn, and sends a final-answer prompt in the
+  same session. The default prompt is `DEFAULT_WRAP_UP_PROMPT`; set
+  `wrapUp.prompt` to override it. The hard limits still apply to the wrap-up
+  turn: if it exceeds one, the run fails `BUDGET_EXCEEDED` as usual.
+  `RunResult.usage.wrapUp` records that the prompt was sent. The final output is
+  the wrap-up turn's response; text deltas from the interrupted turn were
+  already streamed. The wrap-up is sent at most once per run; retries and
+  fallback share the same budget state.
 - **Duration.** A duration deadline races host boot, model validation, run
   preparation, session usage and repository capture. If one does not settle by
   the deadline, the run fails `BUDGET_EXCEEDED`. Session removal is bounded
