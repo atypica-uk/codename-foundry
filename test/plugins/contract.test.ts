@@ -83,6 +83,45 @@ describe("plugin contract", () => {
     );
   });
 
+  it("rejects duplicate provider route ids within a plugin", () => {
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["*"],
+      auth: { type: "none" },
+    };
+    expectInvalid(
+      () => definePlugin(plugin({ sinks: undefined, providerRoutes: [route, route] })),
+      /duplicate provider route/i,
+    );
+  });
+
+  it("rejects duplicate brokered tool names within a plugin", () => {
+    const tool: BrokeredTool = {
+      name: "lookup",
+      description: "d",
+      input: {},
+      execute: async () => ({ content: "ok" }),
+    };
+    expectInvalid(
+      () => definePlugin(plugin({ sinks: undefined, brokeredTools: [tool, tool] })),
+      /duplicate brokered tool/i,
+    );
+  });
+
+  it("rejects a brokered tool that shadows a built-in", () => {
+    const tool: BrokeredTool = {
+      name: "webfetch",
+      description: "d",
+      input: {},
+      execute: async () => ({ content: "ok" }),
+    };
+    expectInvalid(
+      () => definePlugin(plugin({ sinks: undefined, brokeredTools: [tool] })),
+      /shadow|built-in/i,
+    );
+  });
+
   it("rejects a sink without onEvent", () => {
     expectInvalid(
       () =>

@@ -50,7 +50,7 @@
     "test:examples": "tsup && tsc -p tsconfig.examples.json",
     "typecheck": "tsc --noEmit",
     "docs": "typedoc",
-    "docs:check": "typedoc && test -z \"$(git status --porcelain --untracked-files=all -- docs/api)\"",
+    "docs:check": "typedoc && node scripts/check-docs-links.mjs && test -z \"$(git status --porcelain --untracked-files=all -- docs/api)\"",
     "prepack": "npm run build",
     "prepublishOnly": "npm run test && npm run typecheck && npm run test:examples && npm run docs:check"
   },
