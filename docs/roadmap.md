@@ -45,6 +45,7 @@ Nothing specced — pick the next item from `Later`.
 | F14 | Per-task budgets for the project workflow; v1 uses the workflow budget only. | [forEach design §7](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
 | F15 | Decide whether the Security agent joins the project integration review; v1 uses a single Reviewer. | [forEach design §11](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
+| F16 | Plugin contract: provider routes, brokered tools and event sinks; spec, then the core skeleton (#142) and per-kind work (#127, #128, #134), then first-party plugins (#137, #138, #139). | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
 
 ## Before going public
 
