@@ -1930,3 +1930,25 @@ describe("executor step events", () => {
     expect(failed.durationMs).toBeGreaterThanOrEqual(0);
   });
 });
+
+describe("credential source startup", () => {
+  it("fails MODEL_UNAVAILABLE before starting containers when a source rejects", async () => {
+    const runner = new RecordingRunner();
+    const resolved = makeResolved({
+      credentials: {
+        openai: {
+          getToken: async () => {
+            throw new Error("token endpoint down");
+          },
+        },
+      },
+    });
+
+    await expect(
+      startContainerSet(resolved, makeManifest(), "{}", options(runner.run)),
+    ).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+    expect(
+      runner.calls.filter((call) => call.args[0] === "run" || call.args[0] === "image"),
+    ).toHaveLength(0);
+  });
+});
