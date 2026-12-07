@@ -6,7 +6,7 @@
 
 # Type Alias: FoundryEvent
 
-> **FoundryEvent** = \{ `agentID`: `string`; `runID`: `string`; `sessionID`: `string`; `type`: `"run.started"`; \} \| \{ `attempt`: `number`; `delayMs`: `number`; `error`: [`FoundryError`](../classes/FoundryError.md); `model`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `type`: `"run.retrying"`; \} \| \{ `text`: `string`; `type`: `"text.delta"`; \} \| \{ `input`: [`Json`](Json.md); `tool`: `string`; `type`: `"tool.started"`; \} \| \{ `result`: `ToolResultLike`; `tool`: `string`; `type`: `"tool.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `tool`: `string`; `type`: `"tool.failed"`; \} \| \{ `result`: [`RunResult`](../interfaces/RunResult.md); `type`: `"run.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `type`: `"run.failed"`; `usage?`: [`RunUsage`](../interfaces/RunUsage.md); \}
+> **FoundryEvent** = \{ `agentID`: `string`; `runID`: `string`; `sessionID`: `string`; `type`: `"run.started"`; \} \| \{ `attempt`: `number`; `delayMs`: `number`; `error`: [`FoundryError`](../classes/FoundryError.md); `model`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `type`: `"run.retrying"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `from`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `to`: [`ConcreteModel`](ConcreteModel.md); `type`: `"run.fallback"`; \} \| \{ `text`: `string`; `type`: `"text.delta"`; \} \| \{ `input`: [`Json`](Json.md); `tool`: `string`; `type`: `"tool.started"`; \} \| \{ `result`: `ToolResultLike`; `tool`: `string`; `type`: `"tool.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `tool`: `string`; `type`: `"tool.failed"`; \} \| \{ `result`: [`RunResult`](../interfaces/RunResult.md); `type`: `"run.completed"`; \} \| \{ `error`: [`FoundryError`](../classes/FoundryError.md); `type`: `"run.failed"`; `usage?`: [`RunUsage`](../interfaces/RunUsage.md); \}
 
 The canonical stream of run events (text deltas, tool activity, terminal result).
 
@@ -22,7 +22,15 @@ The canonical stream of run events (text deltas, tool activity, terminal result)
 
 \{ `attempt`: `number`; `delayMs`: `number`; `error`: [`FoundryError`](../classes/FoundryError.md); `model`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `type`: `"run.retrying"`; \}
 
-A transient failure is being retried, or an unavailable model is being replaced.
+A transient failure is being retried.
+
+***
+
+### Type Literal
+
+\{ `error`: [`FoundryError`](../classes/FoundryError.md); `from`: [`ConcreteModel`](ConcreteModel.md); `runID`: `string`; `to`: [`ConcreteModel`](ConcreteModel.md); `type`: `"run.fallback"`; \}
+
+The run is moving to the next model in a tier's fallback list.
 
 ***
 

@@ -1346,11 +1346,10 @@ export async function createFoundry(
               const next = models[index + 1];
               if (next) {
                 yield {
-                  type: "run.retrying",
+                  type: "run.fallback",
                   runID,
-                  attempt: 1,
-                  model: next,
-                  delayMs: 0,
+                  from: model,
+                  to: next,
                   error: prepared.error,
                 };
                 break;
@@ -1653,11 +1652,10 @@ export async function createFoundry(
               const next = models[index + 1];
               if (next) {
                 yield {
-                  type: "run.retrying",
+                  type: "run.fallback",
                   runID,
-                  attempt: 1,
-                  model: next,
-                  delayMs: 0,
+                  from: model,
+                  to: next,
                   error,
                 };
                 break;

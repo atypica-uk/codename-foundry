@@ -644,6 +644,13 @@ type FoundryEvent =
       delayMs: number;
       error: FoundryError;
     }
+  | {
+      type: "run.fallback";
+      runID: string;
+      from: ConcreteModel;
+      to: ConcreteModel;
+      error: FoundryError;
+    }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }
   | { type: "tool.completed"; tool: string; result: { content: string; isError?: boolean } }
@@ -674,11 +681,13 @@ session, so `run.completed` reports the session of the attempt the run ends on
 that session is the just-failed attempt's, which has already been removed. An
 abort before the first attempt still emits `run.started`, naming the prepared
 session, which has also been removed. A
-`run.retrying` event is emitted just before the next attempt — after the
-backoff sleep for a retry, or immediately with a `delayMs` of `0` for a
-fallback. It names the attempt about to start, the model it will use, the delay
-already waited, and the error that triggered it; it carries no session ID,
-because the session may have changed.
+`run.retrying` event is emitted just before a retry attempt — after the
+backoff sleep. It names the attempt about to start, the model it will use, the
+delay already waited, and the error that triggered it; it carries no session ID,
+because the session may have changed. A `run.fallback` event is emitted just
+before moving to the next candidate model; it names the failed `from` model, the
+`to` model and the error. Both events can precede `run.started` for a
+prepare-phase failure.
 
 ## How a run ends
 
@@ -790,7 +799,7 @@ Values are validated when the foundry is created: `attempts` must be a positive
 integer and the delays must be non-negative, otherwise `INVALID_DESCRIPTOR`
 is thrown. Aborting during the backoff sleep ends the run as an aborted
 `run.completed` and emits no `run.retrying` event. A prepare-phase fallback can
-emit `run.retrying` before `run.started`, because `run.started` waits for the
+emit `run.fallback` before `run.started`, because `run.started` waits for the
 first successful preparation.
 
 When a run finally fails, its `FoundryError` carries

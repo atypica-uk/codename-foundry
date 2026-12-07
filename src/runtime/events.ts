@@ -75,13 +75,21 @@ export type ToolResultLike = { content: string; isError?: boolean };
 /** The canonical stream of run events (text deltas, tool activity, terminal result). */
 export type FoundryEvent =
   | { type: "run.started"; runID: string; agentID: string; sessionID: string }
-  /** A transient failure is being retried, or an unavailable model is being replaced. */
+  /** A transient failure is being retried. */
   | {
       type: "run.retrying";
       runID: string;
       attempt: number;
       model: ConcreteModel;
       delayMs: number;
+      error: FoundryError;
+    }
+  /** The run is moving to the next model in a tier's fallback list. */
+  | {
+      type: "run.fallback";
+      runID: string;
+      from: ConcreteModel;
+      to: ConcreteModel;
       error: FoundryError;
     }
   | { type: "text.delta"; text: string }

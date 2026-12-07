@@ -266,6 +266,13 @@ function retryEvents(events: FoundryEvent[]) {
   );
 }
 
+function fallbackEvents(events: FoundryEvent[]) {
+  return events.filter(
+    (event): event is Extract<FoundryEvent, { type: "run.fallback" }> =>
+      event.type === "run.fallback",
+  );
+}
+
 function failedTerminal(events: FoundryEvent[]) {
   const terminal = events.at(-1);
   if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
@@ -1057,6 +1064,7 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(retrying.attempt).toBe(2);
       expect(retrying.delayMs).toBe(20);
       expect(retrying.model).toEqual(first);
+      expect(fallbackEvents(events)).toHaveLength(0);
 
       const terminal = events.at(-1);
       expect(terminal?.type).toBe("run.completed");
@@ -1268,9 +1276,13 @@ describe("createFoundry (embedded via injected host)", () => {
       expect(removed).toEqual(["ses_1", "ses_2", "ses_3", "ses_4"]);
 
       const retrying = retryEvents(events);
-      expect(retrying.map((event) => event.attempt)).toEqual([1, 2, 3]);
-      expect(retrying.map((event) => event.delayMs)).toEqual([0, 20, 20]);
-      expect(retrying.map((event) => event.model)).toEqual([second, second, second]);
+      expect(retrying.map((event) => event.attempt)).toEqual([2, 3]);
+      expect(retrying.map((event) => event.delayMs)).toEqual([20, 20]);
+      expect(retrying.map((event) => event.model)).toEqual([second, second]);
+      const fallback = fallbackEvents(events);
+      expect(fallback).toHaveLength(1);
+      expect(fallback[0]?.from).toEqual(first);
+      expect(fallback[0]?.to).toEqual(second);
 
       const error = failedTerminal(events);
       expect(error.code).toBe("RUN_FAILED");
@@ -1294,13 +1306,14 @@ describe("createFoundry (embedded via injected host)", () => {
 
       expect(created).toEqual(["ses_1", "ses_2"]);
       expect(removed).toEqual(["ses_1"]);
-      const retrying = retryEvents(events);
-      expect(retrying).toHaveLength(1);
-      const event = retrying[0];
-      if (event?.type !== "run.retrying") throw new Error("expected run.retrying");
-      expect(event.attempt).toBe(1);
-      expect(event.delayMs).toBe(0);
-      expect(event.model).toEqual(second);
+      const fallback = fallbackEvents(events);
+      expect(fallback).toHaveLength(1);
+      const event = fallback[0];
+      if (event?.type !== "run.fallback") throw new Error("expected run.fallback");
+      expect(event.from).toEqual(first);
+      expect(event.to).toEqual(second);
+      expect(event.error.kind).toBe("model_unavailable");
+      expect(retryEvents(events)).toHaveLength(0);
 
       const terminal = events.at(-1);
       expect(terminal?.type).toBe("run.completed");
@@ -1323,15 +1336,15 @@ describe("createFoundry (embedded via injected host)", () => {
 
       expect(created).toEqual(["ses_1", "ses_2"]);
       expect(removed).toEqual(["ses_1"]);
-      const retrying = retryEvents(events);
-      expect(retrying).toHaveLength(1);
-      const event = retrying[0];
-      if (event?.type !== "run.retrying") throw new Error("expected run.retrying");
-      expect(event.attempt).toBe(1);
-      expect(event.delayMs).toBe(0);
-      expect(event.model).toEqual(second);
+      const fallback = fallbackEvents(events);
+      expect(fallback).toHaveLength(1);
+      const event = fallback[0];
+      if (event?.type !== "run.fallback") throw new Error("expected run.fallback");
+      expect(event.from).toEqual(first);
+      expect(event.to).toEqual(second);
+      expect(retryEvents(events)).toHaveLength(0);
       expect(events.map((event) => event.type)).toEqual([
-        "run.retrying",
+        "run.fallback",
         "run.started",
         "text.delta",
         "run.completed",
