@@ -87,7 +87,8 @@ session operations, and receives events.
   `--network none` (no bridge, DNS, gateway or published port), a read-only
   root filesystem, `--cap-drop ALL`, `no-new-privileges`, the host UID/GID and
   tmpfs for its writable state. The workspace is bind-mounted read-write at
-  `/workspace`.
+  `/workspace` by default; `workspace: { path, readOnly: true }` mounts it
+  read-only and rejects agents that declare `write` or `edit`.
 - The **proxy container** holds the provider API keys and is the only component
   with egress. It listens on `proxy.sock` in the shared IPC directory and is
   attached to a per-instance user-defined network that the agent is not on.
@@ -108,6 +109,12 @@ session operations, and receives events.
   they skip path rewriting while still requiring the agent and per-turn
   capability to allow them. The shell deny-list and forced Git configuration are
   defense-in-depth, **not** a boundary.
+- A read-only workspace changes the write boundary from a guard convention to a
+  filesystem guarantee: the mount is `readonly`, file and shell writes fail, and
+  agents declaring `write`/`edit` are rejected before the runtime starts.
+  Read-only Git commands and repository capture still work because the guard
+  sets `GIT_OPTIONAL_LOCKS=0` and capture already runs Git without optional
+  locks. Harness-run command gates share the same read-only mount.
 - Brokered tools are optional. When configured, the host listens on
   `broker.sock` with a per-instance token, and a host-side broker resolves each
   call to an active run, re-checks the declared tool, and bounds input, output
@@ -211,8 +218,8 @@ discard and review what the agent changed. Isolated mode confines file tools and
 shell workdirs to the workspace, denies `patch`, and adds a best-effort shell
 deny-list and forced Git configuration. Per-turn capabilities can narrow file
 tools to a path root, but they do not constrain `shell`; pair a path cap with
-`allowShell: false` for a read-only turn. The workspace is still read-write and
-shell is arbitrary inside the container.
+`allowShell: false` for a read-only turn. Unless the workspace is mounted
+read-only, it is still writable and shell is arbitrary inside the container.
 
 ### T3. Repository-controlled configuration, plugins and MCP servers
 

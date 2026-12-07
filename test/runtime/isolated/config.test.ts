@@ -604,6 +604,87 @@ describe("resolveIsolatedConfig", () => {
     expect(resolved.workspace).toBe(realWorkspace);
   });
 
+  it("supports a read-only workspace object and defaults to writable", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const stringForm = resolveIsolatedConfig(
+      options({ workspace }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(stringForm.workspaceReadOnly).toBe(false);
+
+    const objectForm = resolveIsolatedConfig(
+      options({ workspace: { path: workspace, readOnly: true } }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(objectForm.workspace).toBe(workspace);
+    expect(objectForm.workspaceReadOnly).toBe(true);
+
+    const writableObject = resolveIsolatedConfig(
+      options({ workspace: { path: workspace } }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(writableObject.workspaceReadOnly).toBe(false);
+  });
+
+  it("rejects malformed workspace options", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    for (const bad of [
+      { path: "" },
+      { path: 42 },
+      { path: workspace, readOnly: "yes" },
+      { path: workspace, extra: true },
+      [],
+      42,
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ workspace: bad as never }),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
+  it("rejects write and edit tools with a read-only workspace", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    for (const tool of ["write", "edit"]) {
+      const agent = defineAgent({
+        id: "writer",
+        description: "d",
+        system: "s",
+        tools: ["read", tool],
+      });
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ workspace: { path: workspace, readOnly: true } }),
+            singleProviderPolicy("anthropic"),
+            [agent],
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+
+    const reader = defineAgent({
+      id: "reader",
+      description: "d",
+      system: "s",
+      tools: ["read", "shell", "grep", "glob"],
+    });
+    const resolved = resolveIsolatedConfig(
+      options({ workspace: { path: workspace, readOnly: true } }),
+      singleProviderPolicy("anthropic"),
+      [reader],
+    );
+    expect(resolved.workspaceReadOnly).toBe(true);
+  });
+
   it("rejects /, $HOME and ancestors of $HOME", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
     const home = path.join(root, "home");

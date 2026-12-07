@@ -112,6 +112,16 @@ const foundry = await createFoundry({
   `/workspace/<relative>`; anything else fails with `INVALID_DESCRIPTOR`. Pass
   `input.directory` explicitly when the process working directory is outside the
   workspace, because the default is `process.cwd()`.
+- **Read-only workspace.** Use
+  `workspace: { path: "/srv/checkout", readOnly: true }` to mount the workspace
+  read-only. This changes the boundary from a guard convention to a filesystem
+  guarantee: file tools and shell writes fail, while agents with `write` or
+  `edit` in their `tools` list are rejected at `createFoundry` with
+  `INVALID_DESCRIPTOR`. Read-only Git commands (`log`, `diff`, `show`) still
+  work; the guard injects `GIT_OPTIONAL_LOCKS=0`, and repository capture keeps
+  working. Harness-run command gates run against the read-only mount, so a
+  command that writes to the workspace fails. Use this for review/audit runs
+  where the checkout must not change.
 - **Lifetime.** Containers, the network and the IPC directory are removed by
   `foundry.close()`, and on `SIGINT`/`SIGTERM`. An isolated `Foundry` also reaps
   leftovers at startup: labelled containers and networks whose `foundry.owner`

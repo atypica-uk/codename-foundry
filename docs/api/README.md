@@ -30,6 +30,7 @@
 - [FoundryPlugin](interfaces/FoundryPlugin.md)
 - [HostCaptureOptions](interfaces/HostCaptureOptions.md)
 - [IsolatedRuntimeOptions](interfaces/IsolatedRuntimeOptions.md)
+- [IsolatedWorkspaceOptions](interfaces/IsolatedWorkspaceOptions.md)
 - [LoadFoundryConfigOptions](interfaces/LoadFoundryConfigOptions.md)
 - [LoopDescriptor](interfaces/LoopDescriptor.md)
 - [ParallelDescriptor](interfaces/ParallelDescriptor.md)

@@ -44,4 +44,6 @@ Options for the credential-free container runtime; the agent has no network and 
 
 ### workspace?
 
-> `optional` **workspace?**: `string`
+> `optional` **workspace?**: `string` \| [`IsolatedWorkspaceOptions`](IsolatedWorkspaceOptions.md)
+
+The workspace path, or an object enabling a read-only mount.

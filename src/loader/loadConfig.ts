@@ -163,9 +163,36 @@ function validateRuntime(value: unknown): RuntimeOptions {
     validateCaptureSandbox(value.captureSandbox);
   }
   if (mode === "isolated") {
-    for (const key of ["image", "containerCommand", "workspace"] as const) {
+    for (const key of ["image", "containerCommand"] as const) {
       if (value[key] !== undefined && (typeof value[key] !== "string" || value[key].trim() === "")) {
         invalid(`"runtime.${key}" must be a non-empty string`);
+      }
+    }
+    if (value.workspace !== undefined) {
+      if (typeof value.workspace === "string") {
+        if (value.workspace.trim() === "") {
+          invalid('"runtime.workspace" must be a non-empty string');
+        }
+      } else if (isPlainObject(value.workspace)) {
+        for (const key of Object.keys(value.workspace)) {
+          if (key !== "path" && key !== "readOnly") {
+            invalid(`"runtime.workspace" has unknown key "${key}"`);
+          }
+        }
+        if (
+          typeof value.workspace.path !== "string" ||
+          value.workspace.path.trim() === ""
+        ) {
+          invalid('"runtime.workspace.path" must be a non-empty string');
+        }
+        if (
+          value.workspace.readOnly !== undefined &&
+          typeof value.workspace.readOnly !== "boolean"
+        ) {
+          invalid('"runtime.workspace.readOnly" must be a boolean');
+        }
+      } else {
+        invalid('"runtime.workspace" must be a string or an object');
       }
     }
     if (value.proxy !== undefined) {
