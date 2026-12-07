@@ -40,6 +40,7 @@ import type {
   ReadinessPlugin,
 } from "../../../src/runtime/isolated/executor";
 import { FoundryError } from "../../../src/runtime/errors";
+import type { ExecutorEvent } from "../../../src/plugins/contract";
 
 const OWNER_PID = 4242;
 const UID = 1234;
@@ -68,6 +69,7 @@ afterEach(async () => {
 
 function makeResolved(overrides: Partial<ResolvedIsolatedConfig> = {}): ResolvedIsolatedConfig {
   return {
+    instanceID: "abc123",
     image: "foundry/isolated:dev",
     command: "docker",
     workspace: makeWorkspace(),
@@ -1824,5 +1826,90 @@ describe("default isolated exec", () => {
     expect(result.truncated.stdout).toBe(true);
     expect(result.exitCode).toBe(0);
     await container.close();
+  });
+});
+
+describe("executor step events", () => {
+  it("emits started and completed events for a successful boot and readiness", async () => {
+    const runner = new RecordingRunner();
+    const events: ExecutorEvent[] = [];
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, { onEvent: (event) => events.push(event) }),
+    );
+
+    await container.waitReady(makeClient());
+    await container.close();
+
+    expect(events.map((event) => [event.step, event.type])).toEqual([
+      ["image", "executor.step.started"],
+      ["image", "executor.step.completed"],
+      ["network", "executor.step.started"],
+      ["network", "executor.step.completed"],
+      ["proxy", "executor.step.started"],
+      ["proxy", "executor.step.completed"],
+      ["agent", "executor.step.started"],
+      ["agent", "executor.step.completed"],
+      ["readiness", "executor.step.started"],
+      ["readiness", "executor.step.completed"],
+    ]);
+    expect(
+      events
+        .filter((event) => event.type !== "executor.step.started")
+        .every((event) => event.durationMs >= 0),
+    ).toBe(true);
+  });
+
+  it("emits a failed image step and preserves the boot failure", async () => {
+    const runner = new RecordingRunner((args) =>
+      args[0] === "image"
+        ? { stdout: "", stderr: "image missing", code: 1 }
+        : undefined,
+    );
+    const events: ExecutorEvent[] = [];
+
+    await expect(
+      startContainerSet(
+        makeResolved(),
+        makeManifest(),
+        "{}",
+        options(runner.run, { onEvent: (event) => events.push(event) }),
+      ),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+
+    const failed = events.find((event) => event.type === "executor.step.failed");
+    expect(failed?.step).toBe("image");
+    if (failed?.type !== "executor.step.failed") throw new Error("expected a failed step");
+    expect(failed.error).toBeInstanceOf(FoundryError);
+    expect(failed.error.code).toBe("RUNTIME_BOOT_FAILED");
+    expect(failed.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("emits a failed readiness step", async () => {
+    const runner = new RecordingRunner();
+    const events: ExecutorEvent[] = [];
+    const clock = { value: 0 };
+    const container = await startContainerSet(
+      makeResolved(),
+      makeManifest(),
+      "{}",
+      options(runner.run, {
+        onEvent: (event) => events.push(event),
+        readiness: fastReadiness(clock),
+      }),
+    );
+
+    await expect(
+      container.waitReady(makeClient({ agents: async () => [] })),
+    ).rejects.toMatchObject({ code: "RUNTIME_BOOT_FAILED" });
+
+    const failed = events.find(
+      (event) => event.type === "executor.step.failed" && event.step === "readiness",
+    );
+    if (failed?.type !== "executor.step.failed") throw new Error("expected a failed readiness step");
+    expect(failed.error.code).toBe("RUNTIME_BOOT_FAILED");
+    expect(failed.durationMs).toBeGreaterThanOrEqual(0);
   });
 });

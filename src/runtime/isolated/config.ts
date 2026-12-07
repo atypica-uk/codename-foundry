@@ -86,6 +86,7 @@ export interface ResolvedProviderRoute {
 
 /** The fully resolved isolated runtime configuration, with per-instance secrets and names. */
 export interface ResolvedIsolatedConfig {
+  instanceID: string;
   image: string;
   command: string;
   workspace: string;
@@ -416,6 +417,7 @@ export function resolveIsolatedConfig(
 
   const instanceID = randomBytes(6).toString("hex");
   return {
+    instanceID,
     image,
     command,
     workspace,

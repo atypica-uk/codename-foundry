@@ -15,6 +15,7 @@ import path from "node:path";
 import { GATE_OUTPUT_LIMIT_BYTES } from "../command";
 import { FoundryError, isFoundryError } from "../errors";
 import type { ResolvedIsolatedConfig } from "./config";
+import type { ExecutorEvent, ExecutorStep } from "../../plugins/contract";
 import { GUARD_PLUGIN_ID } from "./configFile";
 import { createControlClient } from "./controlClient";
 import type {
@@ -146,6 +147,7 @@ export interface ContainerSetOptions {
   proxySocketTimeoutMs?: number;
   proxySocketIntervalMs?: number;
   controlProbe?: ControlProbe;
+  onEvent?: (event: ExecutorEvent) => void;
 }
 
 const SIGNALS: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
@@ -161,6 +163,36 @@ function bootFailed(message: string, cause?: unknown): FoundryError {
 function normalizeBoot(error: unknown): FoundryError {
   if (isFoundryError(error)) return error;
   return bootFailed(error instanceof Error ? error.message : String(error), error);
+}
+
+function createStepRunner(
+  executorID: string,
+  onEvent?: (event: ExecutorEvent) => void,
+): <T>(step: ExecutorStep, run: () => Promise<T>) => Promise<T> {
+  return async <T>(step: ExecutorStep, run: () => Promise<T>): Promise<T> => {
+    if (onEvent === undefined) return run();
+    const started = Date.now();
+    onEvent({ type: "executor.step.started", executorID, step });
+    try {
+      const value = await run();
+      onEvent({
+        type: "executor.step.completed",
+        executorID,
+        step,
+        durationMs: Date.now() - started,
+      });
+      return value;
+    } catch (error) {
+      onEvent({
+        type: "executor.step.failed",
+        executorID,
+        step,
+        durationMs: Date.now() - started,
+        error: normalizeBoot(error),
+      });
+      throw error;
+    }
+  };
 }
 
 function detail(result: ContainerRunResult): string {
@@ -1059,6 +1091,7 @@ export async function startContainerSet(
   const envFile = path.join(ipcDir, "proxy.env");
   const controlSocketPath = path.join(socketsDir, CONTROL_SOCKET_NAME);
   const controlProbe = options.controlProbe ?? defaultControlProbe;
+  const runStep = createStepRunner(resolved.instanceID, options.onEvent);
 
   let closed: Promise<void> | undefined;
   let networkCreated = false;
@@ -1117,48 +1150,56 @@ export async function startContainerSet(
     writeFileSync(controlTokenFile, resolved.controlToken, { mode: 0o600 });
     writeFileSync(envFile, generateProxyEnvironment(resolved), { mode: 0o600 });
 
-    await ensureImage(runner, resolved.image);
-    await mustRun(
-      runner,
-      networkCreateArgs(resolved, ownerPID),
-      "create the proxy network",
-    );
-    networkCreated = true;
-    await mustRun(
-      runner,
-      proxyRunArgs(resolved, ownerPID, uid, gid, envFile, socketsDir),
-      "start the proxy container",
-    );
-    const running = (
-      await mustRun(runner, proxyLivenessArgs(resolved), "inspect the proxy container")
-    ).trim();
-    if (running !== "true") {
-      throw bootFailed(`Proxy container "${resolved.proxyName}" is not running`);
-    }
-    await waitForProxySocket(
-      path.join(socketsDir, PROXY_SOCKET_NAME),
-      options.proxySocketTimeoutMs ?? READINESS_TIMEOUT_MS,
-      options.proxySocketIntervalMs ?? READINESS_INTERVAL_MS,
-    );
-    await mustRun(
-      runner,
-      agentRunArgs(resolved, ownerPID, uid, gid, {
-        config: configFile,
-        curated: curatedDir,
-        manifest: manifestFile,
-        password: passwordFile,
-        controlToken: controlTokenFile,
-        sockets: socketsDir,
-      }),
-      "start the agent container",
+    await runStep("image", () => ensureImage(runner, resolved.image));
+    await runStep("network", async () => {
+      await mustRun(
+        runner,
+        networkCreateArgs(resolved, ownerPID),
+        "create the proxy network",
+      );
+      networkCreated = true;
+    });
+    await runStep("proxy", async () => {
+      await mustRun(
+        runner,
+        proxyRunArgs(resolved, ownerPID, uid, gid, envFile, socketsDir),
+        "start the proxy container",
+      );
+      const running = (
+        await mustRun(runner, proxyLivenessArgs(resolved), "inspect the proxy container")
+      ).trim();
+      if (running !== "true") {
+        throw bootFailed(`Proxy container "${resolved.proxyName}" is not running`);
+      }
+      await waitForProxySocket(
+        path.join(socketsDir, PROXY_SOCKET_NAME),
+        options.proxySocketTimeoutMs ?? READINESS_TIMEOUT_MS,
+        options.proxySocketIntervalMs ?? READINESS_INTERVAL_MS,
+      );
+    });
+    await runStep("agent", () =>
+      mustRun(
+        runner,
+        agentRunArgs(resolved, ownerPID, uid, gid, {
+          config: configFile,
+          curated: curatedDir,
+          manifest: manifestFile,
+          password: passwordFile,
+          controlToken: controlTokenFile,
+          sockets: socketsDir,
+        }),
+        "start the agent container",
+      ),
     );
 
     finishStartup();
 
     const waitReady = async (client: ReadinessClient): Promise<void> => {
       try {
-        await waitForReadiness(client, manifest, options.readiness, () =>
-          controlProbe(controlSocketPath, resolved.controlToken),
+        await runStep("readiness", () =>
+          waitForReadiness(client, manifest, options.readiness, () =>
+            controlProbe(controlSocketPath, resolved.controlToken),
+          ),
         );
       } catch (error) {
         await close();

@@ -5,7 +5,7 @@ import { modelRefSchema, resolveModels, type ConcreteModel } from "../descriptor
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
 import { createSinkDispatcher } from "../plugins/dispatcher";
-import type { SinkEvent } from "../plugins/contract";
+import type { ExecutorEvent, SinkEvent } from "../plugins/contract";
 import { resolvePlugins } from "../plugins/resolve";
 import {
   BROKERED_TOOL_NAMES,
@@ -43,7 +43,11 @@ import { adaptClientToHost, createClient, createHost, type Host } from "./runtim
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
 import { generateOpenCodeConfig } from "./isolated/configFile";
 import { mapCapabilitySet } from "./isolated/capabilities";
-import { createContainerRunner, createExecutor } from "./isolated/container";
+import {
+  createContainerRunner,
+  createExecutor,
+  type ContainerSetOptions,
+} from "./isolated/container";
 import {
   createControlClient,
   type ControlClient,
@@ -101,6 +105,7 @@ interface FoundryInternals {
     resolved: ResolvedIsolatedConfig,
     manifest: AgentManifest,
     configContent: string,
+    options?: ContainerSetOptions,
   ) => Executor;
   __reapOrphans?: (resolved: ResolvedIsolatedConfig) => void | Promise<void>;
   __unixFetch?: typeof createUnixFetch;
@@ -454,6 +459,9 @@ export async function createFoundry(
   });
   const sinkDispatcher = createSinkDispatcher(resolvedPlugins.sinks);
   const brokeredToolNames = resolvedPlugins.brokeredToolNames;
+  const emitExecutorEvent = (event: ExecutorEvent): void => {
+    sinkDispatcher.emit({ scope: "executor", event });
+  };
 
   let isolated: ResolvedIsolatedConfig | undefined;
   let isolatedDeps:
@@ -508,8 +516,10 @@ export async function createFoundry(
     if (!isolatedDeps) throw isolatedClosed();
     const { resolved, manifest, configContent } = isolatedDeps;
     return internals.__createExecutor
-      ? internals.__createExecutor(resolved, manifest, configContent)
-      : createExecutor(resolved, manifest, configContent);
+      ? internals.__createExecutor(resolved, manifest, configContent, {
+          onEvent: emitExecutorEvent,
+        })
+      : createExecutor(resolved, manifest, configContent, { onEvent: emitExecutorEvent });
   }
 
   async function closeExecutor(): Promise<void> {
@@ -542,6 +552,12 @@ export async function createFoundry(
             reapedOrphans = true;
             const resolved = isolatedDeps?.resolved;
             if (resolved !== undefined) {
+              const reapStarted = Date.now();
+              emitExecutorEvent({
+                type: "executor.step.started",
+                executorID: resolved.instanceID,
+                step: "reap",
+              });
               try {
                 const reap =
                   internals.__reapOrphans ??
@@ -556,7 +572,25 @@ export async function createFoundry(
                       },
                     ));
                 await reap(resolved);
-              } catch {}
+                emitExecutorEvent({
+                  type: "executor.step.completed",
+                  executorID: resolved.instanceID,
+                  step: "reap",
+                  durationMs: Date.now() - reapStarted,
+                });
+              } catch (error) {
+                emitExecutorEvent({
+                  type: "executor.step.failed",
+                  executorID: resolved.instanceID,
+                  step: "reap",
+                  durationMs: Date.now() - reapStarted,
+                  error: normalizeError(
+                    error,
+                    "RUNTIME_BOOT_FAILED",
+                    "Failed to reap orphaned isolated resources",
+                  ),
+                });
+              }
             }
           }
           if (closed || generation !== executorGeneration) throw isolatedClosed();
