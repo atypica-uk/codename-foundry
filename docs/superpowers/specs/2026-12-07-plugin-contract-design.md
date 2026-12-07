@@ -3,7 +3,7 @@
 **Date:** 2026-12-07
 **Status:** Approved
 **Roadmap item:** F16
-**Source:** [issue #126](https://github.com/atypica-uk/codename-foundry/issues/126)
+**Source:** [issue #126](https://github.com/atypica-uk/foundry/issues/126)
 
 ---
 
@@ -676,10 +676,10 @@ Extend `docs/security/threat-model.md`:
 ## 12. Phasing and Child Issues
 
 1. **This spec** and the roadmap row (§13). No product code.
-2. **Core contract skeleton (new issue):** `FoundryPlugin`, `definePlugin`,
-   `plugins` config, validation, duplicates, mode matrix, sink dispatch and
-   close, docs skeleton. Sinks work with today's `FoundryEvent` and
-   `WorkflowEvent`; executor events arrive in step 3.
+2. **Core contract skeleton ([#142](https://github.com/atypica-uk/foundry/issues/142)):**
+   `FoundryPlugin`, `definePlugin`, `plugins` config, validation, duplicates,
+   mode matrix, sink dispatch and close, docs skeleton. Sinks work with today's
+   `FoundryEvent` and `WorkflowEvent`; executor events arrive in step 3.
 3. **#134:** `run.fallback`, executor step events and stable error labels;
    activates the executor sink scope.
 4. **#127:** refreshing `CredentialSource`; static plugin routes can land with
@@ -689,11 +689,11 @@ Extend `docs/security/threat-model.md`:
 6. **First-party plugins:** #138 Vertex AI (routes), #139 `http_get` (tools),
    #137 OpenTelemetry (sinks, after #134).
 
-Dependencies: #127 and #128 depend on the skeleton; #138 depends on the skeleton
-plus #127, because Vertex AI uses short-lived ADC access tokens and therefore
-needs `getToken` (static routes alone are not enough); #139 depends on #128;
-#137 depends on the skeleton plus #134. Each step carries its own unit tests, a
-gated isolated proof where relevant, guide and threat-model updates, and a
+Dependencies: #127, #128 and #134 depend on #142; #138 depends on #142 plus #127,
+because Vertex AI uses short-lived ADC access tokens and therefore needs
+`getToken` (static routes alone are not enough); #139 depends on #128; #137
+depends on #142 plus #134. Each step carries its own unit tests, a gated
+isolated proof where relevant, guide and threat-model updates, and a
 roadmap/follow-up entry for anything deferred.
 
 ## 13. Roadmap Row
@@ -702,7 +702,7 @@ Add to `docs/roadmap.md` under `Later`:
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F16 | Plugin contract: provider routes, brokered tools and event sinks; spec, then the core skeleton and per-kind work (#127, #128, #134), then first-party plugins (#137, #138, #139). | [#126](https://github.com/atypica-uk/codename-foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
+| F16 | Plugin contract: provider routes, brokered tools and event sinks; spec, then the core skeleton (#142) and per-kind work (#127, #128, #134), then first-party plugins (#137, #138, #139). | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
 
 ## 14. Decisions
 
