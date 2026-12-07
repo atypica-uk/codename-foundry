@@ -2664,6 +2664,27 @@ describe("plugin run sinks", () => {
     expect(seen.length).toBe(delivered);
   });
 
+  it("delivers a run.failed with a run id before run.started", async () => {
+    const seen: SinkEvent[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [sinkPlugin(seen)] });
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        capabilities: { tools: ["read"] },
+      }),
+    );
+
+    expect(events[0]?.type).toBe("run.failed");
+    const runEvents = seen.filter(
+      (event): event is Extract<SinkEvent, { scope: "run" }> => event.scope === "run",
+    );
+    expect(runEvents).toHaveLength(1);
+    expect(runEvents[0]?.event.type).toBe("run.failed");
+    expect(runEvents[0]?.runID.length).toBeGreaterThan(0);
+  });
+
   it("rejects provider routes in embedded mode before using the host", async () => {
     const { host } = fakeHost();
     const plugin = definePlugin({

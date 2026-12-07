@@ -64,7 +64,7 @@ function sectionUnsupported(
   const details = { plugin: pluginID, section, mode };
   if (mode !== "isolated") {
     invalid(
-      `Plugin "${pluginID}" declares ${section}, which is not supported in ${mode} mode`,
+      `Plugin "${pluginID}" declares ${section}, which is not supported in ${mode} mode; it is supported in isolated mode only`,
       details,
     );
   }

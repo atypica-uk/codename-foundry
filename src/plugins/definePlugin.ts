@@ -16,6 +16,22 @@ const MAX_BROKER_TIMEOUT_MS = 300_000;
 const MAX_BROKER_INPUT_BYTES = 1_048_576;
 const MAX_BROKER_OUTPUT_BYTES = 4_194_304;
 
+function isOAuthShaped(value: string): boolean {
+  const trimmed = value.trim();
+  if (/^oauth2?:/i.test(trimmed)) return true;
+  if (!trimmed.startsWith("{")) return false;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const record = parsed as Record<string, unknown>;
+    return ["access_token", "refresh_token", "token_type", "client_id", "oauth"].some(
+      (key) => key in record,
+    );
+  } catch {
+    return false;
+  }
+}
+
 const providerAuthSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("bearer") }),
   z.strictObject({
@@ -43,6 +59,12 @@ const credentialSourceSchema = z
         ctx.addIssue({
           code: "custom",
           message: "credential must be a non-empty API key",
+        });
+      } else if (isOAuthShaped(value)) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "credential must be an API key, not an OAuth or external credential source; use a getToken source",
         });
       }
       return;
@@ -196,14 +218,28 @@ function zodFailure(error: z.ZodError): never {
 /**
  * Validates and returns a plugin unchanged.
  *
- * Throws `FoundryError("INVALID_DESCRIPTOR")` for an unknown API version, a
- * malformed id, unknown keys, a plugin with no section, an empty section, a
- * duplicate sink id or a malformed sink. Provider-route and brokered-tool
- * entries are validated by the plugin section work that implements them.
+ * Throws `FoundryError("INVALID_DESCRIPTOR")` for an unsupported `apiVersion`,
+ * a malformed id, unknown keys, a plugin with no section, an empty section, a
+ * duplicate sink id, a malformed sink, an OAuth-shaped static credential, or a
+ * malformed provider-route or brokered-tool entry. Cross-plugin duplicate and
+ * shadowing checks, and runtime mode support, are resolved by `resolvePlugins`.
  */
 export function definePlugin(plugin: FoundryPlugin): FoundryPlugin {
   const result = pluginSchema.safeParse(plugin);
-  if (!result.success) zodFailure(result.error);
+  if (!result.success) {
+    const versionIssue = result.error.issues.find((issue) => issue.path[0] === "apiVersion");
+    if (versionIssue !== undefined) {
+      const record = plugin as unknown as Record<string, unknown> | null;
+      const id =
+        record !== null && typeof record.id === "string" && record.id !== ""
+          ? record.id
+          : "unknown";
+      invalid(
+        `Plugin "${id}" has unsupported apiVersion; supported versions: ${PLUGIN_API_VERSION}`,
+      );
+    }
+    zodFailure(result.error);
+  }
 
   const sections = [
     ["providerRoutes", plugin.providerRoutes],

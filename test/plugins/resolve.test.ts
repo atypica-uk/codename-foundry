@@ -171,7 +171,7 @@ describe("resolvePlugins", () => {
             [plugin("atypica.route", { sinks: undefined, providerRoutes: [route("custom")] })],
             { mode },
           ),
-        /not supported/i,
+        /isolated mode only/i,
         { plugin: "atypica.route", section: "providerRoutes", mode },
       );
       expectInvalid(
@@ -180,7 +180,7 @@ describe("resolvePlugins", () => {
             [plugin("atypica.tool", { sinks: undefined, brokeredTools: [tool("lookup")] })],
             { mode },
           ),
-        /not supported/i,
+        /isolated mode only/i,
         { plugin: "atypica.tool", section: "brokeredTools", mode },
       );
     }

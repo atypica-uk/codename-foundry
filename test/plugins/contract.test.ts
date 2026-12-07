@@ -57,6 +57,17 @@ describe("plugin contract", () => {
     );
   });
 
+  it("names the plugin and supported version for an unknown apiVersion", () => {
+    try {
+      definePlugin({ ...plugin(), apiVersion: 2 } as unknown as FoundryPlugin);
+    } catch (error) {
+      expect((error as Error).message).toContain("atypica.test");
+      expect((error as Error).message).toContain("supported versions: 1");
+      return;
+    }
+    throw new Error("expected definePlugin to throw");
+  });
+
   it("rejects a plugin with no declared section", () => {
     expectInvalid(() => definePlugin({ id: "atypica.test", apiVersion: 1 }), /section/);
   });
@@ -258,6 +269,20 @@ describe("provider route validation", () => {
         ),
       /getToken/,
     );
+  });
+
+  it("rejects OAuth-shaped static credentials", () => {
+    for (const credential of [
+      "oauth:token",
+      "oauth2:token",
+      JSON.stringify({ access_token: "token" }),
+      JSON.stringify({ refresh_token: "token", client_id: "id" }),
+    ]) {
+      expectInvalid(
+        () => definePlugin(pluginWithRoutes([route({ credential })])),
+        /oauth/i,
+      );
+    }
   });
 });
 
