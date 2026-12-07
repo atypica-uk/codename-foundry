@@ -1894,4 +1894,37 @@ describe("executor event subscription", () => {
     expect(seen).toHaveLength(0);
     await foundry.close();
   });
+
+  it("delivers once and stops after close", async () => {
+    let emit: ((event: ExecutorEvent) => void) | undefined;
+    const { executor } = createFakeExecutor();
+    const event: ExecutorEvent = {
+      type: "executor.step.started",
+      executorID: "exec",
+      step: "agent",
+    };
+    const foundry = await createFoundry(isolatedConfig(), {
+      __createExecutor: (_resolved, _manifest, _content, options) => {
+        emit = options?.onEvent;
+        return executor;
+      },
+      __reapOrphans: async () => {},
+    });
+    const seen: ExecutorEvent[] = [];
+    foundry.subscribeExecutor((entry) => seen.push(entry));
+
+    await foundry.runCommand({ command: "true", directory: workspace });
+    emit?.(event);
+
+    expect(
+      seen.filter(
+        (entry) => entry.type === "executor.step.started" && entry.step === "agent",
+      ),
+    ).toHaveLength(1);
+
+    await foundry.close();
+    const before = seen.length;
+    emit?.(event);
+    expect(seen).toHaveLength(before);
+  });
 });

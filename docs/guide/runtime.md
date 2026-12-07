@@ -708,8 +708,9 @@ unsubscribe();
 `ExecutorEvent` covers the boot steps `image`, `reap`, `network`, `proxy`,
 `agent` and `readiness`: `executor.step.started` and
 `executor.step.completed` carry the step and duration, and
-`executor.step.failed` also carries the `FoundryError` that failed the boot.
-Events also reach plugin sinks with scope `"executor"`.
+`executor.step.failed` carries the `FoundryError` for the failed step. A
+`reap` failure is reported but does not fail the boot. Events also reach plugin
+sinks with scope `"executor"`.
 
 Subscriptions are live-only: events emitted before `subscribeExecutor` are not
 replayed, a listener error is swallowed and cannot fail the boot, and
