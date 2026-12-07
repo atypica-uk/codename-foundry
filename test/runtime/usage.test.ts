@@ -267,6 +267,7 @@ describe("usageToJson", () => {
       attempts: 1,
       tools: { read: { started: 2, completed: 1, failed: 0 } },
       reported: true,
+      wrapUp: true,
     };
     expect(usageToJson(usage)).toEqual({
       inputTokens: 10,
@@ -282,6 +283,7 @@ describe("usageToJson", () => {
       attempts: 1,
       tools: { read: { started: 2, completed: 1, failed: 0 } },
       reported: true,
+      wrapUp: true,
     });
   });
 

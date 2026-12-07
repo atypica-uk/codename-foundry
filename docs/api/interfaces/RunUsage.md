@@ -93,3 +93,11 @@ Token/cost usage for a run.
 ### turns?
 
 > `optional` **turns?**: `number`
+
+***
+
+### wrapUp?
+
+> `optional` **wrapUp?**: `boolean`
+
+True when the run sent a budget wrap-up prompt.

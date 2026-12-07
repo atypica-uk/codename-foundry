@@ -42,3 +42,11 @@ Maximum total tokens; a positive integer.
 > `optional` **maxTurns?**: `number`
 
 Maximum model steps; a positive integer.
+
+***
+
+### wrapUp?
+
+> `optional` **wrapUp?**: [`BudgetWrapUp`](BudgetWrapUp.md)
+
+Ask the agent to finish before a hard limit; applies to every defined dimension.

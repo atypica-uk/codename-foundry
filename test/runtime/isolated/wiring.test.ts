@@ -427,6 +427,83 @@ describe("createFoundry (isolated)", () => {
     expect(options[0]?.fetch).not.toBe(globalThis.fetch);
   });
 
+  it("wraps up a run at the soft budget and returns the final answer", async () => {
+    const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+    const { client, calls } = createFakeClient({
+      events: [
+        [
+          { type: "session.usage.updated", data: { cost: 0, tokens } },
+          { type: "session.usage.updated", data: { cost: 0.9, tokens } },
+        ],
+        [
+          { type: "session.text.delta", data: { delta: "final" } },
+          { type: "session.execution.succeeded", data: {} },
+        ],
+      ],
+    });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "design",
+        directory: workspace,
+        budget: { maxCost: 1, wrapUp: { at: 0.85 } },
+      }),
+    );
+
+    expect(calls.prompts).toHaveLength(2);
+    expect(calls.prompts[1]).toContain("approaching the run budget");
+    expect(events).toContainEqual({
+      type: "run.wrapUp",
+      runID: expect.any(String),
+      dimension: "maxCost",
+    });
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.completed");
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.output).toBe("final");
+    expect(terminal.result.status).toBe("completed");
+    expect(terminal.result.usage?.wrapUp).toBe(true);
+  });
+
+  it("fails if the wrap-up turn exceeds the hard budget", async () => {
+    const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+    const { client, calls } = createFakeClient({
+      events: [
+        [
+          { type: "session.usage.updated", data: { cost: 0, tokens } },
+          { type: "session.usage.updated", data: { cost: 0.9, tokens } },
+        ],
+        [{ type: "session.usage.updated", data: { cost: 1, tokens } }],
+      ],
+    });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "design",
+        directory: workspace,
+        budget: { maxCost: 1, wrapUp: { at: 0.85, prompt: "finish" } },
+      }),
+    );
+
+    expect(calls.prompts).toEqual(["design", "finish"]);
+    expect(events).toContainEqual({
+      type: "run.wrapUp",
+      runID: expect.any(String),
+      dimension: "maxCost",
+    });
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.failed");
+    if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+    expect(terminal.error.code).toBe("BUDGET_EXCEEDED");
+    expect(terminal.usage?.wrapUp).toBe(true);
+  });
+
   it("exposes the instance ID after the isolated executor starts", async () => {
     const { client } = createFakeClient();
     serve(client);

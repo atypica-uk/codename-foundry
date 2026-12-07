@@ -17,6 +17,7 @@
 - [BrokeredTool](interfaces/BrokeredTool.md)
 - [BrokeredToolContext](interfaces/BrokeredToolContext.md)
 - [Budget](interfaces/Budget.md)
+- [BudgetWrapUp](interfaces/BudgetWrapUp.md)
 - [CapabilitySet](interfaces/CapabilitySet.md)
 - [CommandDescriptor](interfaces/CommandDescriptor.md)
 - [CommandInput](interfaces/CommandInput.md)
@@ -62,6 +63,7 @@
 
 - [AgentDescriptor](type-aliases/AgentDescriptor.md)
 - [AgentsConfig](type-aliases/AgentsConfig.md)
+- [BudgetDimension](type-aliases/BudgetDimension.md)
 - [ConcreteModel](type-aliases/ConcreteModel.md)
 - [CredentialSource](type-aliases/CredentialSource.md)
 - [ExecutorEvent](type-aliases/ExecutorEvent.md)
@@ -98,6 +100,7 @@
 - [DEFAULT\_FOUNDRY\_CONFIG\_FILES](variables/DEFAULT_FOUNDRY_CONFIG_FILES.md)
 - [DEFAULT\_GATE\_TIMEOUT\_MS](variables/DEFAULT_GATE_TIMEOUT_MS.md)
 - [DEFAULT\_RETRY](variables/DEFAULT_RETRY.md)
+- [DEFAULT\_WRAP\_UP\_PROMPT](variables/DEFAULT_WRAP_UP_PROMPT.md)
 - [FindingVerdict](variables/FindingVerdict.md)
 - [GATE\_OUTPUT\_LIMIT\_BYTES](variables/GATE_OUTPUT_LIMIT_BYTES.md)
 - [KNOWN\_TOOLS](variables/KNOWN_TOOLS.md)
@@ -109,6 +112,7 @@
 
 - [addRunUsage](functions/addRunUsage.md)
 - [addSessionUsage](functions/addSessionUsage.md)
+- [approachingDimension](functions/approachingDimension.md)
 - [classifyRunError](functions/classifyRunError.md)
 - [composeBudgets](functions/composeBudgets.md)
 - [createAttemptUsageTracker](functions/createAttemptUsageTracker.md)

@@ -24,10 +24,14 @@ import {
   type RunUsage,
 } from "./events";
 import {
+  approachingDimension,
+  DEFAULT_WRAP_UP_PROMPT,
   exceededDimension,
   isBudgetExhausted,
   validateBudget,
   type Budget,
+  type BudgetDimension,
+  type BudgetWrapUp,
 } from "./budget";
 import {
   addRunUsage,
@@ -88,6 +92,7 @@ type StreamOutcome =
   | { kind: "abort" }
   | { kind: "deadline"; stage: DeadlineStage }
   | { kind: "budget" }
+  | { kind: "wrapUp" }
   | { kind: "event"; result: IteratorResult<RawEvent> }
   | { kind: "readError"; error: unknown };
 
@@ -143,7 +148,7 @@ interface BootedExecutor {
 }
 
 interface AttemptState {
-  status: "completed" | "aborted" | "failed";
+  status: "completed" | "aborted" | "failed" | "wrapUp";
   progress: boolean;
   output: string;
   error?: FoundryError;
@@ -160,6 +165,9 @@ interface RunBudgetState {
   attempts: number;
   tripped: boolean;
   tripUsage?: RunUsage;
+  wrapUp?: BudgetWrapUp;
+  wrapUpSent: boolean;
+  wrapUpDimension?: BudgetDimension;
   interrupt(): void;
 }
 
@@ -832,10 +840,12 @@ export async function createFoundry(
     runStartedAt: number,
     runDeadline: RunDeadline | undefined,
     budgetState?: RunBudgetState,
+    promptText: string = input.prompt,
   ): AsyncGenerator<FoundryEvent> {
     const deltas: string[] = [];
     let failure: FoundryError | undefined;
     let aborted = false;
+    let wrapUpRequested = false;
 
     const controller = new AbortController();
     const relayAbort = () => controller.abort();
@@ -848,6 +858,8 @@ export async function createFoundry(
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let deadline: Promise<StreamOutcome> | undefined;
     let deadlineStage: DeadlineStage | undefined;
+    let wrapUpTimer: ReturnType<typeof setTimeout> | undefined;
+    let wrapUpDeadline: Promise<StreamOutcome> | undefined;
     let detachAbort: (() => void) | undefined;
 
     const clearDeadline = () => {
@@ -857,6 +869,14 @@ export async function createFoundry(
       }
       deadline = undefined;
       deadlineStage = undefined;
+    };
+
+    const clearWrapUpDeadline = () => {
+      if (wrapUpTimer !== undefined) {
+        clearTimeout(wrapUpTimer);
+        wrapUpTimer = undefined;
+      }
+      wrapUpDeadline = undefined;
     };
 
     const installDeadline = (ms: number, stage: DeadlineStage) => {
@@ -892,15 +912,42 @@ export async function createFoundry(
       budgetState.tripped = true;
       usage.attempts = budgetState.attempts;
       budgetState.tripUsage = usage;
+      clearWrapUpDeadline();
       budgetState.interrupt();
     };
 
-    const checkBudget = (): boolean => {
+    const triggerWrapUp = (dimension: BudgetDimension): boolean => {
+      if (
+        budgetState?.wrapUp === undefined ||
+        budgetState.wrapUpSent ||
+        budgetState.tripped
+      ) {
+        return false;
+      }
+      budgetState.wrapUpSent = true;
+      budgetState.wrapUpDimension = dimension;
+      clearWrapUpDeadline();
+      budgetState.interrupt();
+      return true;
+    };
+
+    const checkBudget = (terminal: boolean): "hard" | "soft" | false => {
       if (budgetState === undefined || budgetState.tripped) return false;
       const usage = currentBudgetUsage();
-      if (!isBudgetExhausted(budgetState.limit, usage)) return false;
-      tripBudget(usage);
-      return true;
+      if (isBudgetExhausted(budgetState.limit, usage)) {
+        tripBudget(usage);
+        return "hard";
+      }
+      if (terminal || budgetState.wrapUp === undefined || budgetState.wrapUpSent) {
+        return false;
+      }
+      const dimension = approachingDimension(
+        budgetState.limit,
+        usage,
+        budgetState.wrapUp.at,
+      );
+      if (dimension === undefined) return false;
+      return triggerWrapUp(dimension) ? "soft" : false;
     };
 
     const budgetDeadline = runDeadline?.promise.then(
@@ -935,11 +982,26 @@ export async function createFoundry(
 
       let pending = startRead();
 
+      if (
+        budgetState?.wrapUp !== undefined &&
+        !budgetState.wrapUpSent &&
+        !budgetState.tripped &&
+        budgetState.limit.maxDurationMs !== undefined
+      ) {
+        const softAt =
+          runStartedAt +
+          Math.floor(budgetState.limit.maxDurationMs * budgetState.wrapUp.at);
+        const delay = Math.max(0, softAt - Date.now());
+        wrapUpDeadline = new Promise<StreamOutcome>((resolve) => {
+          wrapUpTimer = setTimeout(() => resolve({ kind: "wrapUp" }), delay);
+        });
+      }
+
       const promptOutcome = await raceRunDeadline(
         runtime.sessions.prompt({
           sessionID,
-          text: input.prompt,
-          files: input.files,
+          text: promptText,
+          files: promptText === input.prompt ? input.files : undefined,
         }),
         runDeadline,
       );
@@ -980,6 +1042,7 @@ export async function createFoundry(
         if (deadline) racers.push(deadline);
         if (abortResolved) racers.push(abortResolved);
         if (budgetDeadline && !budgetState?.tripped) racers.push(budgetDeadline);
+        if (wrapUpDeadline && !budgetState?.wrapUpSent) racers.push(wrapUpDeadline);
 
         const winner = await Promise.race(racers);
 
@@ -990,6 +1053,11 @@ export async function createFoundry(
 
         if (winner.kind === "budget") {
           tripBudget(durationTripUsage());
+          break;
+        }
+
+        if (winner.kind === "wrapUp") {
+          wrapUpRequested = triggerWrapUp("maxDurationMs");
           break;
         }
 
@@ -1031,9 +1099,15 @@ export async function createFoundry(
         if (deadlineStage === "final") installDeadline(FINAL_DEADLINE_MS, "final");
 
         tracker.observe(raw);
-        if (checkBudget()) break;
+        const terminalEvent = raw.type.startsWith("session.execution.");
+        const budgetCheck = checkBudget(terminalEvent);
+        if (budgetCheck === "hard") break;
+        if (budgetCheck === "soft") {
+          wrapUpRequested = true;
+          break;
+        }
 
-        if (raw.type.startsWith("session.execution.")) {
+        if (terminalEvent) {
           executionSeen = true;
           if (raw.type === "session.execution.succeeded") {
             outcome = "completed";
@@ -1074,6 +1148,7 @@ export async function createFoundry(
       pendingRead?.catch(() => {});
       controller.abort();
       clearDeadline();
+      clearWrapUpDeadline();
       detachAbort?.();
       input.signal?.removeEventListener("abort", relayAbort);
     }
@@ -1083,6 +1158,8 @@ export async function createFoundry(
     state.output = deltas.join("");
     if (budgetState?.tripped) {
       state.status = aborted ? "aborted" : "failed";
+    } else if (wrapUpRequested) {
+      state.status = "wrapUp";
     } else if (failure) {
       state.status = "failed";
       state.error = failure;
@@ -1100,10 +1177,12 @@ export async function createFoundry(
     const runStartedAt = Date.now();
     let runUsage = emptyRunUsage();
     let runAttempts = 0;
+    let wrapUpUsed = false;
     const terminalUsage = (): RunUsage => ({
       ...runUsage,
       attempts: runAttempts,
       durationMs: Date.now() - runStartedAt,
+      ...(wrapUpUsed ? { wrapUp: true } : {}),
     });
     const runBudgetUsage = (): RunUsage => ({
       ...runUsage,
@@ -1487,15 +1566,14 @@ export async function createFoundry(
               : addSessionUsage(baseline, familyBaselineOutcome);
           let budgetState: RunBudgetState | undefined;
           if (budget !== undefined) {
-            let interruptCalled = false;
             budgetState = {
               limit: budget,
               prior: runUsage,
               attempts: runAttempts,
               tripped: false,
+              wrapUp: budget.wrapUp,
+              wrapUpSent: false,
               interrupt: () => {
-                if (interruptCalled) return;
-                interruptCalled = true;
                 interruptSession(runtime, sessionID);
               },
             };
@@ -1562,6 +1640,44 @@ export async function createFoundry(
                   budgetState,
                 )) {
                   yield event;
+                }
+
+                if (
+                  state.status === "wrapUp" &&
+                  budgetState?.wrapUpDimension !== undefined
+                ) {
+                  wrapUpUsed = true;
+                  yield {
+                    type: "run.wrapUp",
+                    runID,
+                    dimension: budgetState.wrapUpDimension,
+                  };
+                  const settled = await raceRunStop(
+                    runtime.sessions.wait({ sessionID }).catch(() => undefined),
+                    input.signal,
+                    runDeadline,
+                  );
+                  if (settled === RUN_ABORTED) {
+                    state.status = "aborted";
+                  } else if (settled === RUN_DEADLINE) {
+                    budgetState.tripped = true;
+                    budgetState.tripUsage = runBudgetUsage();
+                    state.status = "failed";
+                  } else {
+                    for await (const event of runAttempt(
+                      runtime,
+                      sessionID,
+                      input,
+                      state,
+                      tracker,
+                      runStartedAt,
+                      runDeadline,
+                      budgetState,
+                      budgetState.wrapUp?.prompt ?? DEFAULT_WRAP_UP_PROMPT,
+                    )) {
+                      yield event;
+                    }
+                  }
                 }
               }
             }
@@ -1724,6 +1840,14 @@ export async function createFoundry(
               };
               return;
             }
+          }
+
+          if (attemptState.status === "wrapUp") {
+            attemptState.status = "failed";
+            attemptState.error ??= new FoundryError({
+              code: "RUN_FAILED",
+              message: "Budget wrap-up did not run",
+            });
           }
 
           if (attemptState.status !== "failed") {
