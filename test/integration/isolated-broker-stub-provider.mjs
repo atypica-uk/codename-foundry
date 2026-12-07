@@ -219,9 +219,12 @@ const server = createServer((request, response) => {
       body = {};
     }
     const model = body.model ?? "gpt-4o";
+    const tools = Array.isArray(body.tools) ? body.tools : [];
 
     if (request.method === "POST" && (request.url ?? "").endsWith("/chat/completions")) {
-      if (hasToolResult(body.messages, false)) {
+      if (tools.length === 0) {
+        sendChatText(response, model, "Integration title response.", body.stream === true);
+      } else if (hasToolResult(body.messages, false)) {
         sendChatText(response, model, "BROKER_FINAL", body.stream === true);
       } else {
         sendChatToolCall(response, model);
@@ -229,7 +232,9 @@ const server = createServer((request, response) => {
       return;
     }
     if (request.method === "POST" && (request.url ?? "").endsWith("/responses")) {
-      if (hasToolResult(body.input, true)) {
+      if (tools.length === 0) {
+        sendResponsesText(response, model, "Integration title response.");
+      } else if (hasToolResult(body.input, true)) {
         sendResponsesText(response, model, "BROKER_FINAL");
       } else {
         sendResponsesToolCall(response, model);
