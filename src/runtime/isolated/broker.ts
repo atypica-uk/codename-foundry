@@ -39,6 +39,8 @@ export const BROKER_DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024;
 const MAX_FRAME_BYTES = 1_048_576 + 64 * 1024;
 const MAX_CALL_ID_LENGTH = 128;
 const CALL_ID_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+const MAX_SESSION_ID_LENGTH = 128;
+const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /** The active run a broker call is resolved against. */
 export interface BrokerSession {
@@ -334,7 +336,14 @@ function parseCall(
     return undefined;
   }
   if (typeof tool !== "string" || tool === "") return undefined;
-  if (typeof sessionID !== "string" || sessionID === "") return undefined;
+  if (
+    typeof sessionID !== "string" ||
+    sessionID === "" ||
+    sessionID.length > MAX_SESSION_ID_LENGTH ||
+    !SESSION_ID_PATTERN.test(sessionID)
+  ) {
+    return undefined;
+  }
   if (!Object.hasOwn(value, "input")) return undefined;
   return { id, tool, input: value.input, sessionID };
 }

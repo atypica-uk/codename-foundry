@@ -1,6 +1,6 @@
 # Foundry Threat Model
 
-**Status:** current as of 2026-12-04. Covers every implemented executor mode:
+**Status:** current as of 2026-12-07. Covers every implemented executor mode:
 `embedded` (default), `client` and `isolated`.
 
 ## 1. What Foundry is
