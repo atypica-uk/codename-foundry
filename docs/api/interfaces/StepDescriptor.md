@@ -81,6 +81,14 @@ leaves the previous artifact. `"all"` selects every field.
 
 ***
 
+### system?
+
+> `optional` **system?**: [`RunSystemInstruction`](RunSystemInstruction.md) \| ((`ctx`) => [`RunSystemInstruction`](RunSystemInstruction.md))
+
+Extra system instructions for this step's run; append only.
+
+***
+
 ### type?
 
 > `optional` **type?**: `"step"`

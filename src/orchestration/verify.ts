@@ -13,6 +13,7 @@ import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment, RunInput, RunResult, RunUsage } from "../runtime/events";
 import { FoundryError, normalizeError } from "../runtime/errors";
 import type { Foundry } from "../runtime/foundry";
+import type { RunSystemInstruction } from "../runtime/system";
 import { addRunUsage, emptyRunUsage, usageToJson } from "../runtime/usage";
 import {
   withSinkContext,
@@ -93,6 +94,8 @@ export interface RunVerifiersInput {
    * suffix. A throw fails the node with `VERIFY_FAILED`.
    */
   scenario: (ctx: VerifyPromptContext) => string;
+  /** Additional system instructions for every verifier run. */
+  system?: RunSystemInstruction;
   directory?: string;
   files?: Attachment[];
   signal?: AbortSignal;
@@ -439,6 +442,7 @@ async function runPool(
       const runInput: RunInput = {
         prompt: verifierPrompt(scenario, input.mode),
         signal,
+        ...(input.system !== undefined ? { system: input.system } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.directory !== undefined ? { directory: input.directory } : {}),
         ...(input.files !== undefined ? { files: input.files } : {}),

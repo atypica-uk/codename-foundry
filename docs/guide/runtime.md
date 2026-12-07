@@ -869,6 +869,14 @@ agent override. In isolated mode the model must already be configured through th
 policy or an agent descriptor, because the container manifest is built at
 startup.
 
+A run can append stage-specific system instructions with
+`RunInput.system: { append }`. The text is installed as a per-session
+instruction entry where the host exposes that API and removed afterward; older
+hosts get a delimited `<system_append>` prompt prefix instead. It does not change
+tools, permissions or the agent's baseline system prompt. Workflow steps and
+verify nodes accept the same field; see
+[Per-run and per-step system instructions](agents.md#per-run-and-per-step-system-instructions).
+
 ## Retries and fallback
 
 A run resolves its candidate list once. Each candidate gets up to

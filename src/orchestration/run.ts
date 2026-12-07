@@ -44,6 +44,10 @@ import {
 } from "../runtime/capabilities";
 import { newID } from "../runtime/ids";
 import {
+  validateRunSystem,
+  type RunSystemInstruction,
+} from "../runtime/system";
+import {
   dispatchSink,
   knownBrokeredTools,
   withSinkContext,
@@ -358,6 +362,30 @@ async function* executeStep(
   for (const name of step.consumes ?? []) consumed[name] = readContext[name];
   const prompt = step.prompt({ ...promptContext, artifacts: consumed });
 
+  let system: RunSystemInstruction | undefined;
+  if (step.system !== undefined) {
+    try {
+      system = validateRunSystem(
+        typeof step.system === "function" ? step.system(promptContext) : step.system,
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const failure = new WorkflowError({
+        code: "INVALID_DESCRIPTOR",
+        message: `Workflow "${workflow.id}" step "${step.id}" has invalid system instruction: ${detail}`,
+        stepID: step.id,
+      });
+      yield {
+        type: "step.failed",
+        workflowID: workflow.id,
+        stepID: step.id,
+        error: failure,
+        ...tagFields,
+      };
+      return { outcome: "failed", error: failure };
+    }
+  }
+
   let result: RunResult | undefined;
   let usage: RunUsage | undefined;
   for await (const event of foundry.stream(
@@ -368,6 +396,7 @@ async function* executeStep(
         directory: input.directory,
         files: input.files,
         signal: input.signal,
+        ...(system !== undefined ? { system } : {}),
         capabilities,
         ...(effectiveBudget !== undefined ? { budget: effectiveBudget } : {}),
         ...(step.capture !== undefined ? { capture: step.capture } : {}),
@@ -779,6 +808,7 @@ async function* executeVerify(
     mode,
     context: promptContext,
     scenario: (ctx) => (verify.prompt ? verify.prompt(ctx) : defaultVerifyPrompt(ctx, ctx.mode)),
+    system: verify.system,
     model: verify.model,
     directory: input.directory,
     files: input.files,

@@ -27,6 +27,11 @@ export interface Host {
     list?(input: { parentID: string }): Promise<SessionUsageEntry[]>;
     /** Interrupts a session when a run budget is exhausted. */
     interrupt?(input: { sessionID: string }): Promise<void>;
+    /** API-managed per-session instruction entries, when the host supports them. */
+    instructions?: {
+      put(input: { sessionID: string; key: string; value: string }): Promise<void>;
+      remove(input: { sessionID: string; key: string }): Promise<void>;
+    };
   };
   models?: {
     list(input: {
@@ -40,7 +45,21 @@ export interface Host {
   close(): Promise<void>;
 }
 
+interface InstructionsEntryLike {
+  put(input: { sessionID: string; key: string; value: unknown }): Promise<unknown>;
+  remove(input: { sessionID: string; key: string }): Promise<unknown>;
+}
+
+interface ExperimentalLike {
+  session?: {
+    instructions?: {
+      entry?: InstructionsEntryLike;
+    };
+  };
+}
+
 interface ClientLike {
+  experimental?: ExperimentalLike;
   session: {
     create(input: { location: { directory: string } }): Promise<HostSession>;
     prompt(input: { sessionID: string; text: string; files?: Attachment[] }): Promise<unknown>;
@@ -76,6 +95,7 @@ interface ClientLike {
 
 /** The embedded OpenCode surface consumed by `adaptEmbeddedToHost`. */
 export interface EmbeddedLike {
+  experimental?: ExperimentalLike;
   sessions: {
     create(input: { location: { directory: string } }): Promise<HostSession>;
     prompt(input: { sessionID: string; text: string; files?: Attachment[] }): Promise<unknown>;
@@ -148,7 +168,30 @@ async function listChildren(
   return entries;
 }
 
+function instructionsFrom(
+  source: { experimental?: ExperimentalLike },
+): NonNullable<Host["sessions"]["instructions"]> | undefined {
+  const entry = source.experimental?.session?.instructions?.entry;
+  if (entry === undefined) return undefined;
+  return {
+    put: async (input) => {
+      await entry.put({
+        sessionID: input.sessionID,
+        key: input.key,
+        value: input.value,
+      } as never);
+    },
+    remove: async (input) => {
+      await entry.remove({
+        sessionID: input.sessionID,
+        key: input.key,
+      } as never);
+    },
+  };
+}
+
 export function adaptClientToHost(client: ClientLike): Host {
+  const instructions = instructionsFrom(client);
   return {
     sessions: {
       create: (input) => client.session.create(input),
@@ -167,6 +210,7 @@ export function adaptClientToHost(client: ClientLike): Host {
       interrupt: async (input) => {
         await client.session.interrupt(input);
       },
+      ...(instructions === undefined ? {} : { instructions }),
     },
     models: {
       list: async (input) => {
@@ -188,6 +232,7 @@ export function adaptClientToHost(client: ClientLike): Host {
 
 /** Adapts the embedded OpenCode interface to the internal `Host`. */
 export function adaptEmbeddedToHost(embedded: EmbeddedLike): Host {
+  const instructions = instructionsFrom(embedded);
   return {
     sessions: {
       create: (input) => embedded.sessions.create(input),
@@ -217,6 +262,7 @@ export function adaptEmbeddedToHost(embedded: EmbeddedLike): Host {
             },
           }
         : {}),
+      ...(instructions === undefined ? {} : { instructions }),
     },
     models: {
       list: async (input) => {

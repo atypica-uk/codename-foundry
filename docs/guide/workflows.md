@@ -33,6 +33,7 @@ interface StepDescriptor {
   consumes?: string[];
   produces: { name: string; schema?: ZodType };
   prompt: (ctx: WorkflowContext) => string;
+  system?: RunSystemInstruction | ((ctx: WorkflowContext) => RunSystemInstruction);
   when?: (ctx: WorkflowContext) => boolean;
   budget?: Budget;
   capture?: RepoCapture[] | "all";
@@ -47,6 +48,9 @@ interface StepDescriptor {
   the run output (a `ZodType`) as structured JSON; see
   [Structured artifacts](#structured-artifacts).
 - `prompt` — builds the prompt from `ctx.input` and `ctx.artifacts`.
+- `system` — optional extra system instructions (`{ append }`), constant or
+  computed from the step context. See
+  [Per-run and per-step system instructions](agents.md#per-run-and-per-step-system-instructions).
 - `when` — an optional predicate; returning `false` skips the step. See
   [Control flow](control-flow.md).
 - `budget` — optional limits for this step's run, composed narrow-only with the
@@ -319,6 +323,7 @@ interface VerifyDescriptor {
   findings: string | FindingsResolver; // artifact name, or computes findings
   produces: ArtifactSpec;        // the aggregate; schema is validation-only
   prompt?: (ctx: VerifyPromptContext) => string;
+  system?: RunSystemInstruction; // extra system instructions for each verifier
   mode?: "verify" | "refute";    // default "verify"
   model?: ModelRef;              // overrides the verifier agent's model
   concurrency?: number;          // default 4; integer 1..16

@@ -4,6 +4,7 @@ import type { Budget, BudgetDimension } from "./budget";
 import type { CapabilitySet } from "./capabilities";
 import { FoundryError } from "./errors";
 import type { RepoCapture, RepoState } from "./repoState";
+import type { RunSystemInstruction } from "./system";
 
 /** A file attached to a run. */
 export interface Attachment {
@@ -16,6 +17,8 @@ export interface RunInput {
   prompt: string;
   directory?: string;
   files?: Attachment[];
+  /** Additional system instructions for this run; appended to the agent's system prompt. */
+  system?: RunSystemInstruction;
   sessionID?: string;
   signal?: AbortSignal;
   /**
