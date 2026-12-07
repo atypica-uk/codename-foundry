@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer as createNetServer } from "node:net";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,7 @@ import { resolveIsolatedConfig } from "../../src/runtime/isolated/config";
 import { GUARD_PLUGIN_ID, generateOpenCodeConfig } from "../../src/runtime/isolated/configFile";
 import {
   createExecutor,
+  PROXY_SOCKET_NAME,
   startContainerSet,
   type IsolatedContainer,
 } from "../../src/runtime/isolated/container";
@@ -276,12 +278,12 @@ async function pollUntil<T>(
   label: string,
   timeoutMs: number,
   intervalMs: number,
-  probe: () => T | undefined,
+  probe: () => T | undefined | Promise<T | undefined>,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
-      const value = probe();
+      const value = await probe();
       if (value !== undefined) return value;
     } catch {
       if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
@@ -365,6 +367,37 @@ async function waitForStub(name: string): Promise<void> {
     ].join("\n");
     docker(["exec", name, "node", "--input-type=module", "-e", script]);
     return true;
+  });
+}
+
+function proxyCall(
+  socketPath: string,
+  token: string,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      {
+        socketPath,
+        path: "/openai/chat/completions",
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString(),
+          }),
+        );
+      },
+    );
+    request.on("error", reject);
+    request.end(JSON.stringify({ model: primaryModel.modelID, messages: [] }));
   });
 }
 
@@ -1870,6 +1903,99 @@ describeIntegration("isolated container integration", () => {
       if (isolatedInfo !== undefined && existsSync(isolatedInfo.ipcDir)) {
         rmSync(isolatedInfo.ipcDir, { recursive: true, force: true });
       }
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 900_000);
+
+  it("refreshes a provider credential without restarting the executor", async () => {
+    ensureImage();
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-refresh-integration-"));
+    let container: IsolatedContainer | undefined;
+    const seen: string[] = [];
+    let allowFresh = false;
+    const stub = createHttpServer((request, response) => {
+      const authorization = request.headers.authorization ?? "";
+      seen.push(authorization);
+      const ok = authorization === "Bearer fresh-token";
+      response.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok }));
+    });
+    await new Promise<void>((resolve) => stub.listen(0, "0.0.0.0", resolve));
+    const address = stub.address();
+    if (typeof address !== "object" || address === null) {
+      throw new Error("credential stub has no port");
+    }
+    try {
+      const policy = {
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced" as const,
+      };
+      const agents = [
+        {
+          id: "integration",
+          description: "Credential refresh probe",
+          system: "You are the credential refresh probe.",
+          tools: ["read"],
+          mode: "primary" as const,
+        },
+      ];
+      let calls = 0;
+      const source = {
+        async getToken() {
+          calls += 1;
+          return allowFresh
+            ? { token: "fresh-token", expiresAt: new Date(Date.now() + 60_000) }
+            : { token: "expired-token", expiresAt: new Date(Date.now() + 10_000) };
+        },
+      };
+      const resolved = resolveIsolatedConfig(
+        {
+          mode: "isolated",
+          workspace,
+          image,
+          proxy: {
+            credentials: { [providerName]: source },
+            providerBaseURLs: {
+              [providerName]: `http://host.docker.internal:${address.port}/v1`,
+            },
+          },
+        },
+        policy,
+        agents,
+      );
+      const manifest = buildManifest(policy, agents);
+      container = await startContainerSet(
+        resolved,
+        manifest,
+        generateOpenCodeConfig(resolved, manifest),
+        {
+          commandTimeoutMs: 180_000,
+          ipcRoots: [realpathSync("/tmp")],
+        },
+      );
+      const proxySocket = join(container.ipcDir, "sockets", PROXY_SOCKET_NAME);
+
+      const initial = await proxyCall(proxySocket, resolved.proxyToken);
+      expect(initial.status).toBe(401);
+      expect(seen).toContain("Bearer expired-token");
+
+      allowFresh = true;
+      await pollUntil("credential refresh", 30_000, 250, async () => {
+        const response = await proxyCall(proxySocket, resolved.proxyToken);
+        return response.status === 200 ? true : undefined;
+      });
+
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(seen).toContain("Bearer fresh-token");
+    } finally {
+      await new Promise<void>((resolve) => stub.close(() => resolve()));
+      try {
+        await container?.close();
+      } catch {}
       rmSync(workspace, { recursive: true, force: true });
     }
   }, 900_000);

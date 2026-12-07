@@ -487,7 +487,13 @@ export async function createFoundry(
       }
     | undefined;
   if (config.runtime?.mode === "isolated") {
-    isolated = resolveIsolatedConfig(config.runtime, plan.policy, agents, plan.tools);
+    isolated = resolveIsolatedConfig(
+      config.runtime,
+      plan.policy,
+      agents,
+      plan.tools,
+      resolvedPlugins.providerRoutes,
+    );
     if (internals.__host === undefined) {
       const manifest = buildManifest(plan.policy, agents);
       isolatedDeps = {
@@ -620,7 +626,10 @@ export async function createFoundry(
               await created.close();
             } catch {}
           }
-          if (error instanceof FoundryError && error.code === "RUNTIME_BOOT_FAILED") {
+          if (
+            error instanceof FoundryError &&
+            (error.code === "RUNTIME_BOOT_FAILED" || error.code === "MODEL_UNAVAILABLE")
+          ) {
             throw error;
           }
           throw new FoundryError({

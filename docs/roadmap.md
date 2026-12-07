@@ -19,7 +19,7 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F16 | Plugin contract: provider routes, brokered tools and event sinks. Core skeleton #142 and lifecycle events #134 are done; per-kind work (#127, #128) and first-party plugins (#137, #138, #139) follow. | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
+| F16 | Plugin contract: provider routes, brokered tools and event sinks. Core skeleton #142, lifecycle events #134 and provider routes/credential sources #127 are done; brokered tools (#128) and first-party plugins (#137, #138, #139) follow. | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [credential addendum](superpowers/specs/2026-12-07-refreshing-credentials-addendum.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
 
 ## Next
 

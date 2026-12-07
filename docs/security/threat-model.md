@@ -29,7 +29,7 @@ on and how the caller configures agents and tools.
 | OpenCode host (embedded) | Runs with the caller's privileges | Same process, filesystem, environment and credentials. |
 | OpenCode server (client mode) | A remote service you trust | Owns agents, tools, permissions and configuration; Foundry adds no protection. |
 | Isolated agent container | **Untrusted** | No provider credentials and no network; the workspace is read-write; shell is arbitrary inside the container. |
-| Isolated proxy container | Trusted with provider keys | The only component with egress; attached to a per-instance network the agent is not on. |
+| Isolated proxy container | Trusted with provider credentials | The only component with egress; attached to a per-instance network the agent is not on; reads a proxy-only credentials file. |
 | Container runtime and daemon (Docker/Podman) | Trusted and privileged | A compromised daemon or a caller-supplied malicious image defeats the boundary. |
 | Model providers | External | Receive prompts, attachments and workflow artifacts. |
 | Events, logs and rendered output | Sensitive | May contain code, file contents, tool input and secrets. |
@@ -250,12 +250,14 @@ them.
 
 **Today:** not prevented and not brokered in embedded/client mode. Use
 short-lived, narrowly scoped keys; keep unrelated secrets out of the agent's
-environment. Isolated mode accepts API keys only, from `proxy.credentials` or the
-provider environment variable, and keeps them in the proxy's mode-0600 env-file
-on the host, never mounted into the agent. The agent config carries only a
-per-instance proxy token. OAuth and
-external credentials are rejected. Secrets placed in the workspace are still
-readable by the agent.
+environment. Isolated mode accepts static API keys or a host-side `getToken`
+source, and keeps the resolved token in a mode-0600
+`secrets/credentials.json` file on the host, mounted only into the proxy and
+never into the agent. The agent config carries only a per-instance proxy token.
+The source runs as trusted host code and refreshes at half the token's remaining
+lifetime; a failed refresh removes that provider's credential. OAuth-shaped
+static values are rejected. Secrets placed in the workspace are still readable
+by the agent.
 
 ### T6. Data egress to model providers
 
@@ -658,10 +660,13 @@ Isolated mode:
   read its own server password, proxy token and control token. The proxy token
   reaches only allowed provider paths, but the local API is inside the trust
   boundary.
-- **Proxy key scope.** While the run lives, the proxy can use the real key for
-  any allowed model path under the configured base URL; there are no per-call
-  credentials or budgets. Run budgets are enforced by Foundry from reported
-  usage, not by the proxy.
+- **Proxy credential scope.** While the run lives, the proxy can use the real
+  credential for any allowed model path under the configured base URL; there are
+  no per-call credentials or budgets. The credential lives in a host
+  `secrets/credentials.json` file mounted only into the proxy; a host-side source
+  callback is trusted code that can read host credentials and must not log
+  tokens. Run budgets are enforced by Foundry from reported usage, not by the
+  proxy.
 - **Per-turn capability tampering.** The agent can delete or rewrite its own
   capability state and fall back to the manifest. A cap cannot exceed the
   manifest, path caps do not constrain shell, and the control token is readable

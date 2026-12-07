@@ -10,11 +10,12 @@ The contract has three kinds:
 | Kind | Status | Runtime |
 |---|---|---|
 | Event sinks | Available | Embedded, client and isolated |
-| Provider routes | Reserved for [#127](https://github.com/atypica-uk/foundry/issues/127) | Isolated only |
+| Provider routes | Available | Isolated only |
 | Brokered tools | Reserved for [#128](https://github.com/atypica-uk/foundry/issues/128) | Isolated only |
 
-Provider routes and brokered tools are typed and validated today, but isolated
-mode rejects them with `INVALID_DESCRIPTOR` until their implementation lands.
+Provider routes are active in isolated mode and accept a static key or a
+host-side `getToken` credential source. Brokered tools are typed and validated
+today, but isolated mode rejects them with `INVALID_DESCRIPTOR` until #128 lands.
 They are never silently ignored.
 
 ## Declaring a plugin
@@ -60,7 +61,7 @@ outer event type.
 | Extension kind | Embedded | Client | Isolated |
 |---|---|---|---|
 | `sinks` | yes | yes | yes |
-| `providerRoutes` | rejected | rejected | reserved |
+| `providerRoutes` | rejected | rejected | yes |
 | `brokeredTools` | rejected | rejected | reserved |
 
 An unsupported kind fails at `createFoundry`/config load with

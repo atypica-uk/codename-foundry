@@ -6,6 +6,7 @@ import type { IsolatedRuntimeOptions } from "../../config/config";
 import type { AgentDescriptor } from "../../descriptors/agent";
 import type { ModelPolicy } from "../../descriptors/model";
 import type { ToolDescriptor } from "../../descriptors/tool";
+import type { CredentialSource, ProviderRoute } from "../../plugins/contract";
 import { FoundryError } from "../errors";
 
 export type { IsolatedRuntimeOptions };
@@ -94,7 +95,7 @@ export interface ResolvedIsolatedConfig {
   proxyToken: string;
   controlToken: string;
   routes: Record<string, ResolvedProviderRoute>;
-  credentials: Record<string, string>;
+  credentials: Record<string, string | CredentialSource>;
   containerName: string;
   proxyName: string;
   networkName: string;
@@ -138,10 +139,34 @@ function assertCredential(providerID: string, value: unknown): string {
   }
   if (isOAuthShaped(value)) {
     invalid(
-      `Provider "${providerID}" uses an OAuth or external credential; isolated mode supports API keys only`,
+      `Provider "${providerID}" uses an OAuth or external credential; use a getToken source`,
     );
   }
   return value;
+}
+
+function assertCredentialSource(
+  providerID: string,
+  value: unknown,
+): string | CredentialSource {
+  if (typeof value === "string") return assertCredential(providerID, value);
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  ) {
+    const keys = Object.keys(value);
+    if (
+      keys.length === 1 &&
+      keys[0] === "getToken" &&
+      typeof (value as { getToken?: unknown }).getToken === "function"
+    ) {
+      return value as CredentialSource;
+    }
+  }
+  invalid(
+    `Provider "${providerID}" credential must be a non-empty API key or a getToken source`,
+  );
 }
 
 function assertBaseURL(providerID: string, value: string): string {
@@ -239,11 +264,11 @@ function resolveWorkspace(candidate: string): string {
 
 function credentialFor(
   providerID: string,
-  explicit: Record<string, string>,
+  explicit: Record<string, unknown>,
   envVar: string | undefined,
-): string {
+): string | CredentialSource {
   if (Object.hasOwn(explicit, providerID)) {
-    return assertCredential(providerID, explicit[providerID]);
+    return assertCredentialSource(providerID, explicit[providerID]);
   }
   const fromEnv = envVar === undefined ? undefined : process.env[envVar];
   if (typeof fromEnv !== "string" || fromEnv.trim() === "") {
@@ -316,6 +341,7 @@ export function resolveIsolatedConfig(
   policy: ModelPolicy,
   agents: readonly AgentDescriptor[],
   tools: readonly ToolDescriptor[] = [],
+  pluginRoutes: readonly ProviderRoute[] = [],
 ): ResolvedIsolatedConfig {
   assertOptionsShape(options);
 
@@ -350,7 +376,7 @@ export function resolveIsolatedConfig(
 
   const explicitCredentials = (options.proxy?.credentials ?? {}) as Record<string, unknown>;
   for (const [providerID, value] of Object.entries(explicitCredentials)) {
-    assertCredential(providerID, value);
+    assertCredentialSource(providerID, value);
   }
 
   const overrides = (options.proxy?.providerBaseURLs ?? {}) as Record<string, unknown>;
@@ -361,7 +387,15 @@ export function resolveIsolatedConfig(
     assertBaseURL(providerID, value);
   }
 
-  const credentials: Record<string, string> = Object.create(null);
+  const pluginRoutesByID: Record<string, ProviderRoute> = Object.create(null);
+  for (const route of pluginRoutes) {
+    if (pluginRoutesByID[route.providerID] !== undefined) {
+      invalid(`Duplicate plugin provider route "${route.providerID}"`);
+    }
+    pluginRoutesByID[route.providerID] = route;
+  }
+
+  const credentials: Record<string, string | CredentialSource> = Object.create(null);
   const routes: Record<string, ResolvedProviderRoute> = Object.create(null);
   const models = collectModels(policy, agents);
 
@@ -369,11 +403,34 @@ export function resolveIsolatedConfig(
     const registry = Object.hasOwn(PROVIDER_REGISTRY, providerID)
       ? PROVIDER_REGISTRY[providerID]
       : undefined;
+    const pluginRoute = pluginRoutesByID[providerID];
     const override = overrideURL(overrides, providerID);
+
+    if (pluginRoute !== undefined) {
+      const baseURL =
+        override === undefined
+          ? assertBaseURL(providerID, pluginRoute.baseURL)
+          : assertBaseURL(providerID, override);
+      let credential: string | CredentialSource | undefined;
+      if (Object.hasOwn(explicitCredentials, providerID)) {
+        credential = assertCredentialSource(providerID, explicitCredentials[providerID]);
+      } else if (pluginRoute.credential !== undefined) {
+        credential = assertCredentialSource(providerID, pluginRoute.credential);
+      } else if (pluginRoute.auth.type !== "none") {
+        unavailable(`No credential configured for provider "${providerID}"`);
+      }
+      if (credential !== undefined) credentials[providerID] = credential;
+      routes[providerID] = {
+        baseURL,
+        auth: pluginRoute.auth,
+        modelPaths: [...pluginRoute.modelPaths],
+      };
+      continue;
+    }
 
     if (registry) {
       const baseURL = override === undefined ? registry.baseURL : assertBaseURL(providerID, override);
-      const key = credentialFor(providerID, explicitCredentials as Record<string, string>, registry.envVar);
+      const key = credentialFor(providerID, explicitCredentials, registry.envVar);
       credentials[providerID] = key;
       routes[providerID] = {
         baseURL,
@@ -393,7 +450,7 @@ export function resolveIsolatedConfig(
         modelPaths: ["*"],
       };
       if (Object.hasOwn(explicitCredentials, providerID)) {
-        credentials[providerID] = assertCredential(
+        credentials[providerID] = assertCredentialSource(
           providerID,
           explicitCredentials[providerID],
         );
@@ -406,7 +463,7 @@ export function resolveIsolatedConfig(
         `Provider "${providerID}" is not in the registry and requires proxy.providerBaseURLs`,
       );
     }
-    const key = credentialFor(providerID, explicitCredentials as Record<string, string>, undefined);
+    const key = credentialFor(providerID, explicitCredentials, undefined);
     credentials[providerID] = key;
     routes[providerID] = {
       baseURL: assertBaseURL(providerID, override),

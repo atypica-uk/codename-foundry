@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { mkdirSync, unlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import {
   createServer as createHttpServer,
   request as httpRequest,
@@ -30,6 +30,8 @@ export interface ProxyConfig {
   token: string;
   routes: Record<string, ProxyRoute>;
   credentials: Record<string, string>;
+  /** A host-only JSON credential file, read per request so refreshes need no restart. */
+  credentialsFile?: string;
   socketPath?: string;
 }
 
@@ -110,18 +112,47 @@ export function proxyConfigFromEnvironment(
     throw new Error("FOUNDRY_PROXY_TOKEN is required");
   }
   const routes = parseJSONRecord(env.FOUNDRY_ROUTES, "FOUNDRY_ROUTES") as Record<string, ProxyRoute>;
-  const credentials = parseJSONRecord(
-    env.FOUNDRY_CREDENTIALS,
-    "FOUNDRY_CREDENTIALS",
-  ) as Record<string, string>;
+  const credentialsFile = env.FOUNDRY_CREDENTIALS_FILE?.trim();
+  const credentials =
+    credentialsFile === undefined || credentialsFile === ""
+      ? (parseJSONRecord(env.FOUNDRY_CREDENTIALS, "FOUNDRY_CREDENTIALS") as Record<
+          string,
+          string
+        >)
+      : readCredentialsFile(credentialsFile);
   const config: ProxyConfig = {
     token,
     routes,
     credentials,
+    ...(credentialsFile === undefined || credentialsFile === ""
+      ? {}
+      : { credentialsFile }),
     socketPath: env.FOUNDRY_PROXY_SOCKET ?? DEFAULT_PROXY_SOCKET,
   };
   validateProxyConfig(config);
   return config;
+}
+
+function readCredentialsFile(path: string): Record<string, string> {
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!isRecord(parsed)) throw new Error("credentials file must be a JSON object");
+  const values: Record<string, string> = {};
+  for (const [providerID, value] of Object.entries(parsed)) {
+    if (typeof value !== "string" || value === "") {
+      throw new Error(`credential for "${providerID}" must be a non-empty string`);
+    }
+    values[providerID] = value;
+  }
+  return values;
+}
+
+function requestCredentials(config: ProxyConfig): Record<string, string> {
+  if (config.credentialsFile === undefined) return config.credentials;
+  try {
+    return readCredentialsFile(config.credentialsFile);
+  } catch {
+    return {};
+  }
 }
 
 function splitURL(rawURL: string): { rawPath: string; rawQuery: string } | undefined {
@@ -207,10 +238,17 @@ function matchRoute(config: ProxyConfig, request: IncomingMessage): RouteMatch |
   if (!matchesModelPath(modelPath, route.modelPaths)) {
     return { status: 404, message: "Unknown provider path" };
   }
+  const credential = requestCredentials(config)[providerID];
+  if (
+    route.auth.type !== "none" &&
+    (credential === undefined || credential === "")
+  ) {
+    return { status: 400, message: "model credential unavailable" };
+  }
   return {
     providerID,
     route,
-    credential: config.credentials[providerID],
+    credential,
     modelPath,
     rawQuery: parts.rawQuery,
   };
@@ -278,7 +316,17 @@ export function validateProxyConfig(config: ProxyConfig): void {
   }
   if (!isRecord(config.routes)) configError("routes must be an object");
   if (!isRecord(config.credentials)) configError("credentials must be an object");
-  for (const [providerID, value] of Object.entries(config.credentials)) {
+  if (
+    config.credentialsFile !== undefined &&
+    (typeof config.credentialsFile !== "string" || config.credentialsFile.trim() === "")
+  ) {
+    configError("credentialsFile must be a non-empty string");
+  }
+  const initialCredentials =
+    config.credentialsFile === undefined
+      ? config.credentials
+      : readCredentialsFile(config.credentialsFile);
+  for (const [providerID, value] of Object.entries(initialCredentials)) {
     if (typeof value !== "string" || value === "") {
       configError(`credential for "${providerID}" must be a non-empty string`);
     }
@@ -309,8 +357,8 @@ export function validateProxyConfig(config: ProxyConfig): void {
     if (
       isRecord(value.auth) &&
       value.auth.type !== "none" &&
-      (typeof config.credentials[providerID] !== "string" ||
-        config.credentials[providerID] === "")
+      (typeof initialCredentials[providerID] !== "string" ||
+        initialCredentials[providerID] === "")
     ) {
       configError(`route "${providerID}" requires a credential`);
     }

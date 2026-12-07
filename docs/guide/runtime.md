@@ -135,10 +135,19 @@ const foundry = await createFoundry({
 
 ### Credentials and provider routes
 
-Provider keys are **API keys only**, resolved in this order:
+Provider credentials are **static API keys or a host-side `CredentialSource`**,
+resolved in this order:
 
-1. `proxy.credentials[providerID]`;
-2. the provider's host environment variable, for known providers.
+1. `proxy.credentials[providerID]` (a string or a `{ getToken }` source);
+2. a plugin `providerRoutes[].credential`;
+3. the provider's host environment variable, for known providers.
+
+A plugin route may override a built-in provider or add a provider outside the
+registry. Route precedence is built-in registry < plugin route < explicit
+`proxy.providerBaseURLs`/`credentials`; auth and model paths come from the
+plugin route or registry, and the explicit runtime override changes only the
+base URL and credential. Provider routes are isolated-only; embedded and client
+mode reject them.
 
 | Provider ID | Environment variable | Upstream |
 | --- | --- | --- |
@@ -148,12 +157,33 @@ Provider keys are **API keys only**, resolved in this order:
 | `google` | `GOOGLE_GENERATIVE_AI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta` |
 | `mistral` | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` |
 
-`ollama` requires an explicit `proxy.providerBaseURLs.ollama` route and usually
-has no key. Any other provider ID needs both a `proxy.providerBaseURLs` entry and
-a key in `proxy.credentials` (the proxy uses bearer auth by default). Overrides
-for known providers change only the upstream URL; their registry auth and model
-paths still apply. Base URLs must be `http`/`https`, with no embedded
-credentials, query or fragment.
+```ts
+runtime: {
+  mode: "isolated",
+  proxy: {
+    credentials: {
+      vertex: {
+        async getToken() {
+          return { token: await mintAccessToken(), expiresAt: expiry };
+        },
+      },
+    },
+  },
+},
+```
+
+A `getToken` source runs in the host process. The executor resolves it before
+starting the proxy and refreshes at half the remaining lifetime; a failed
+initial resolution fails with `MODEL_UNAVAILABLE`, and a failed refresh removes
+that provider's credential so its requests fail `MODEL_UNAVAILABLE` without
+stopping the executor. A source without `expiresAt` is treated as static for the
+run. Static strings keep their current behaviour.
+
+`ollama` requires an explicit `proxy.providerBaseURLs.ollama` route or a plugin
+route and usually has no key. Any other provider ID needs a route and a
+credential. Overrides for known providers change only the upstream URL; their
+registry auth and model paths still apply. Base URLs must be `http`/`https`,
+with no embedded credentials, query or fragment.
 
 > **Custom route scope.** Ollama and unlisted providers use a `*` model-path
 > allowlist under the configured base URL, so the proxy token can call any path
@@ -163,12 +193,13 @@ credentials, query or fragment.
 > their registry path lists.
 
 Isolated mode does **not** read OpenCode's credential database, OAuth logins or
-external credentials. An OAuth-shaped value is rejected with
-`INVALID_DESCRIPTOR`; a missing key or route fails `createFoundry` with
-`MODEL_UNAVAILABLE`. Real keys live only in the proxy's mode-0600 env-file on the
-host, which is never mounted into the agent. The generated agent configuration
-contains the per-instance proxy token instead, so the agent can reach the proxy
-but never sees a provider key.
+external credentials. An OAuth-shaped static value is rejected with
+`INVALID_DESCRIPTOR`; use a `getToken` source for short-lived tokens. A missing
+route or credential fails `createFoundry` with `MODEL_UNAVAILABLE`. Real tokens
+live in a mode-0600 credentials file in the executor-owned IPC directory,
+mounted only into the proxy; the agent's generated configuration contains the
+per-instance proxy token instead, so the agent can reach the proxy but never sees
+a provider credential.
 
 ### What isolated mode rejects
 

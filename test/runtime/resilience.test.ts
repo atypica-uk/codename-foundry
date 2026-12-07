@@ -166,6 +166,15 @@ describe("classifyRunError", () => {
     expect(classifyRunError("weird").code).toBe("RUN_FAILED");
   });
 
+  it("classifies the proxy missing-credential 400 as model_unavailable", () => {
+    const result = classifyRunError({
+      status: 400,
+      response: { body: JSON.stringify({ error: "model credential unavailable" }) },
+    });
+    expect(result.code).toBe("MODEL_UNAVAILABLE");
+    expect(result.kind).toBe("model_unavailable");
+  });
+
   it("returns an existing FoundryError unchanged", () => {
     const original = new FoundryError({ code: "RUN_FAILED", message: "keep", kind: "retryable" });
     expect(classifyRunError(original)).toBe(original);

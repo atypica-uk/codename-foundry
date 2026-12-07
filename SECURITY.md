@@ -142,12 +142,15 @@ does not cascade to children.
 
 **Isolated.** `runtime: { mode: "isolated" }` runs the agent in a container with
 no network (`--network none`), a read-only root filesystem, dropped capabilities
-and no provider credentials. Provider keys live only in a proxy sidecar on a
-per-instance user-defined network; the agent reaches it through a loopback relay
-and `proxy.sock`. The host reaches the agent over `server.sock` only after an
-HMAC-SHA256 challenge-response handshake (and a socket-type check), and the IPC
-directory is mode `0700` outside the workspace. Repository OpenCode
-configuration, plugins, MCP servers and Claude instructions are suppressed. A
+and no provider credentials. Provider credentials live in a mode-0600
+`secrets/credentials.json` file in the executor-owned host IPC directory,
+mounted only into a proxy sidecar; a host-side credential source may refresh it.
+The agent reaches the proxy through a loopback relay and `proxy.sock` and sees
+only the per-instance proxy token. The host reaches the agent over `server.sock`
+only after an HMAC-SHA256 challenge-response handshake (and a socket-type
+check), and the IPC directory is mode `0700` outside the workspace. Repository
+OpenCode configuration, plugins, MCP servers and Claude instructions are
+suppressed. A
 guard plugin enforces a per-agent tool allowlist, path confinement under the
 workspace, no `ask` permissions, and denial of network, subagent, question,
 patch and unknown tools; the shell deny-list and forced Git configuration are
@@ -182,7 +185,9 @@ Even in isolated mode, the workspace is writable (including any `.env` or
 `.git/config` secrets), shell is arbitrary code inside the container, the local
 server API and its tokens (including the control token) are reachable by the
 agent, the proxy key can be used for any allowed model path while the run lives,
-and the container daemon and a caller-supplied image are trusted. A hard kill can
+and the container daemon and a caller-supplied image are trusted. A credential
+source callback is trusted host code: it can read host credentials and must not
+log tokens; a failed refresh removes that provider's credential. A hard kill can
 orphan containers, the network and IPC directories; the next isolated startup
 reaps dead-owner resources and old IPC directories best-effort, but a hard kill
 can still leave them until then. Per-turn capabilities are defense-in-depth, not

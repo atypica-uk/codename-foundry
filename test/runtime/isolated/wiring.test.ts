@@ -1928,3 +1928,67 @@ describe("executor event subscription", () => {
     expect(seen).toHaveLength(before);
   });
 });
+
+describe("plugin provider routes and credential wiring", () => {
+  it("activates a plugin route in isolated mode", async () => {
+    const customPolicy = {
+      tiers: {
+        fast: { providerID: "acme", modelID: "m" },
+        balanced: { providerID: "acme", modelID: "m" },
+        powerful: { providerID: "acme", modelID: "m" },
+      },
+      defaultTier: "balanced" as const,
+    };
+    const plugin = definePlugin({
+      id: "atypica.route",
+      apiVersion: 1,
+      providerRoutes: [
+        {
+          providerID: "acme",
+          baseURL: "https://acme.test/v1",
+          modelPaths: ["/v1/chat"],
+          auth: { type: "bearer" },
+          credential: "acme-key",
+        },
+      ],
+    });
+    const { executor } = createFakeExecutor();
+    let resolved: ResolvedIsolatedConfig | undefined;
+    const foundry = await makeFoundry(
+      executor,
+      { modelPolicy: customPolicy, plugins: [plugin] },
+      {
+        __reapOrphans: async (value) => {
+          resolved = value;
+        },
+      },
+    );
+
+    await foundry.runCommand({ command: "true", directory: workspace });
+
+    expect(resolved?.routes.acme).toEqual({
+      baseURL: "https://acme.test/v1",
+      auth: { type: "bearer" },
+      modelPaths: ["/v1/chat"],
+    });
+    expect(resolved?.credentials.acme).toBe("acme-key");
+    await foundry.close();
+  });
+
+  it("preserves MODEL_UNAVAILABLE from an executor start", async () => {
+    const { executor } = createFakeExecutor({
+      startError: new FoundryError({
+        code: "MODEL_UNAVAILABLE",
+        kind: "model_unavailable",
+        message: "credential source failed",
+      }),
+    });
+    const foundry = await makeFoundry(executor);
+
+    await expect(
+      foundry.runCommand({ command: "true", directory: workspace }),
+    ).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+
+    await foundry.close();
+  });
+});
