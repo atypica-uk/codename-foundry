@@ -2,6 +2,15 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.2](https://github.com/atypica-uk/foundry/compare/v0.2.1...v0.2.2) (2026-12-07)
+
+
+### Features
+
+* add fallback and executor lifecycle events ([#134](https://github.com/atypica-uk/foundry/issues/134)) ([#145](https://github.com/atypica-uk/foundry/issues/145)) ([233593b](https://github.com/atypica-uk/foundry/commit/233593b354e383850fa18a3acea31d7a1779a079))
+* add the plugin contract skeleton ([#142](https://github.com/atypica-uk/foundry/issues/142)) ([#143](https://github.com/atypica-uk/foundry/issues/143)) ([fc11e1d](https://github.com/atypica-uk/foundry/commit/fc11e1df1b8592589335d964c0a0bead4b9769f5))
+* refreshing credential sources and provider routes ([#127](https://github.com/atypica-uk/foundry/issues/127)) ([#147](https://github.com/atypica-uk/foundry/issues/147)) ([51d8c82](https://github.com/atypica-uk/foundry/commit/51d8c8214fe03b068e86d84289915c9181ebc969))
+
 ## [0.2.1](https://github.com/atypica-uk/codename-foundry/compare/v0.2.0...v0.2.1) (2026-12-06)
 
 
