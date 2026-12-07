@@ -2,6 +2,13 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.3](https://github.com/atypica-uk/foundry/compare/v0.2.2...v0.2.3) (2026-12-07)
+
+
+### Features
+
+* add brokered tools to isolated mode ([#148](https://github.com/atypica-uk/foundry/issues/148)) ([5a14ac0](https://github.com/atypica-uk/foundry/commit/5a14ac017724b79302368fd45001482c50c70b25))
+
 ## [0.2.2](https://github.com/atypica-uk/foundry/compare/v0.2.1...v0.2.2) (2026-12-07)
 
 
