@@ -2,13 +2,155 @@ import { z } from "zod";
 import { FoundryError, fromZodError } from "../runtime/errors";
 import {
   PLUGIN_API_VERSION,
+  type CredentialSource,
   type EventSink,
   type FoundryPlugin,
 } from "./contract";
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const ID_MESSAGE = "must match ^[a-z0-9][a-z0-9._-]*$";
+const PROVIDER_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const SCOPES = ["run", "workflow", "executor"] as const;
+const MAX_BROKER_TIMEOUT_MS = 300_000;
+const MAX_BROKER_INPUT_BYTES = 1_048_576;
+const MAX_BROKER_OUTPUT_BYTES = 4_194_304;
+
+const providerAuthSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("bearer") }),
+  z.strictObject({
+    type: z.literal("header"),
+    header: z.string().min(1, "header is required"),
+    headers: z.record(z.string(), z.string()).optional(),
+  }),
+  z.strictObject({
+    type: z.literal("query"),
+    parameter: z.string().min(1, "parameter is required"),
+  }),
+  z.strictObject({ type: z.literal("none") }),
+]);
+
+const credentialSourceSchema = z
+  .custom<CredentialSource>(
+    (value) =>
+      typeof value === "string" ||
+      (typeof value === "object" && value !== null && !Array.isArray(value)),
+    { message: "credential must be a string or a getToken source" },
+  )
+  .superRefine((value, ctx) => {
+    if (typeof value === "string") {
+      if (value.trim() === "") {
+        ctx.addIssue({
+          code: "custom",
+          message: "credential must be a non-empty API key",
+        });
+      }
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      if (key !== "getToken") {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: `unknown credential key "${key}"`,
+        });
+      }
+    }
+    if (typeof record.getToken !== "function") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["getToken"],
+        message: "getToken must be a function",
+      });
+    }
+  });
+
+const providerRouteSchema = z
+  .strictObject({
+    providerID: z.string().regex(PROVIDER_ID_PATTERN, "providerID must match ^[a-zA-Z0-9._-]+$"),
+    baseURL: z.string().min(1, "baseURL is required"),
+    modelPaths: z
+      .array(z.string().min(1, "modelPaths entries must be non-empty"))
+      .min(1, "modelPaths must be non-empty"),
+    auth: providerAuthSchema,
+    credential: credentialSourceSchema.optional(),
+  })
+  .superRefine((route, ctx) => {
+    let url: URL | undefined;
+    try {
+      url = new URL(route.baseURL);
+    } catch {}
+    if (url === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["baseURL"],
+        message: "baseURL must be a valid URL",
+      });
+    } else {
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["baseURL"],
+          message: "baseURL must use http or https",
+        });
+      }
+      if (url.username !== "" || url.password !== "") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["baseURL"],
+          message: "baseURL must not contain embedded credentials",
+        });
+      }
+      if (url.search !== "" || url.hash !== "") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["baseURL"],
+          message: "baseURL must not contain a query or fragment",
+        });
+      }
+    }
+    if (route.auth.type === "none") {
+      if (route.credential !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["credential"],
+          message: 'credential must be omitted when auth is "none"',
+        });
+      }
+    } else if (route.credential === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["credential"],
+        message: 'credential is required when auth is not "none"',
+      });
+    }
+  });
+
+const brokeredToolSchema = z.strictObject({
+  name: z.string().regex(TOOL_NAME_PATTERN, "name must match ^[a-zA-Z0-9_-]+$"),
+  description: z.string().min(1, "description is required"),
+  input: z.record(z.string(), z.unknown()),
+  execute: z.custom<(...args: never[]) => unknown>(
+    (value) => typeof value === "function",
+    { message: "execute must be a function" },
+  ),
+  namespace: z
+    .string()
+    .regex(TOOL_NAME_PATTERN, "namespace must match ^[a-zA-Z0-9_-]+$")
+    .optional(),
+  egress: z
+    .strictObject({
+      hosts: z
+        .array(z.string().min(1, "hosts entries must be non-empty"))
+        .min(1, "hosts must be non-empty"),
+      methods: z.array(z.string().min(1, "methods entries must be non-empty")).optional(),
+    })
+    .optional(),
+  timeoutMs: z.number().int().min(1).max(MAX_BROKER_TIMEOUT_MS).optional(),
+  maxInputBytes: z.number().int().min(1).max(MAX_BROKER_INPUT_BYTES).optional(),
+  maxOutputBytes: z.number().int().min(1).max(MAX_BROKER_OUTPUT_BYTES).optional(),
+});
 
 const eventSinkSchema = z.strictObject({
   id: z.string().regex(ID_PATTERN, ID_MESSAGE),
@@ -32,8 +174,8 @@ const eventSinkSchema = z.strictObject({
 const pluginSchema = z.strictObject({
   id: z.string().regex(ID_PATTERN, ID_MESSAGE),
   apiVersion: z.literal(PLUGIN_API_VERSION),
-  providerRoutes: z.array(z.unknown()).optional(),
-  brokeredTools: z.array(z.unknown()).optional(),
+  providerRoutes: z.array(providerRouteSchema).optional(),
+  brokeredTools: z.array(brokeredToolSchema).optional(),
   sinks: z.array(eventSinkSchema).optional(),
 });
 
