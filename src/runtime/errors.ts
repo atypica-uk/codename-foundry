@@ -1,7 +1,12 @@
 import type { ZodError } from "zod";
 import type { Json } from "../types";
 
-/** The set of normalized foundation error codes. */
+/**
+ * The set of normalized foundation error codes.
+ *
+ * This is a stable, bounded label set intended for metrics and logs. Adding a
+ * code is a minor change; renaming or removing one is breaking.
+ */
 export type FoundryErrorCode =
   | "INVALID_DESCRIPTOR"
   | "UNKNOWN_AGENT"
@@ -14,7 +19,13 @@ export type FoundryErrorCode =
   | "BUDGET_EXCEEDED"
   | "VERIFY_FAILED";
 
-/** The failure disposition used to decide whether a run may be retried or failed over. */
+/**
+ * The failure disposition used to decide whether a run may be retried or
+ * failed over.
+ *
+ * This is also a stable, bounded label set for metrics and logs. Adding a kind
+ * is a minor change; renaming or removing one is breaking.
+ */
 export type FoundryErrorKind = "environment" | "retryable" | "model_unavailable";
 
 /** Options for constructing a `FoundryError`. */

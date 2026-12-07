@@ -952,7 +952,12 @@ example one driven by their own timeout.
 ## Errors
 
 All failures across the foundation normalize to a single `FoundryError` with a
-`code`, a `message`, optional `details`, a `kind`, and a `retryable` flag:
+`code`, a `message`, optional `details`, a `kind`, and a `retryable` flag.
+
+`FoundryErrorCode` and `FoundryErrorKind` are a stable, bounded label set for
+metrics and logs. Adding a code or kind is a minor-version change; renaming,
+removing or changing the meaning of one is breaking. Consumers should tolerate
+unknown labels from newer versions rather than treating the set as closed.
 
 | Code | Meaning |
 | --- | --- |
