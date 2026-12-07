@@ -427,6 +427,51 @@ describe("startContainerSet", () => {
     await container.close();
   });
 
+  it("starts the broker and mounts only the token and tool manifest", async () => {
+    const runner = new RecordingRunner();
+    const resolved = makeResolved({ brokerToken: "broker-token-secret" });
+    const tool = {
+      name: "lookup",
+      description: "Look up documentation.",
+      input: { type: "object" },
+      execute: async () => ({ content: "ok" }),
+    };
+    const container = await startContainerSet(
+      resolved,
+      makeManifest(),
+      "{}",
+      options(runner.run, { brokeredTools: [tool] }),
+    );
+
+    const agent = runner.runCall(resolved.containerName);
+    const socketsDir = mountSource(agent.args, "/run/foundry");
+    const tokenFile = mountSource(agent.args, "/opt/foundry/secrets/broker-token");
+    const manifestFile = mountSource(agent.args, "/opt/foundry/broker-tools.json");
+    expect(readFileSync(tokenFile, "utf8")).toBe("broker-token-secret");
+    expect(JSON.parse(readFileSync(manifestFile, "utf8"))).toEqual({
+      tools: [
+        {
+          name: "lookup",
+          description: "Look up documentation.",
+          input: { type: "object" },
+          timeoutMs: 30_000,
+        },
+      ],
+    });
+    expect(agent.args).toContain("FOUNDRY_BROKER_TOKEN_FILE=/opt/foundry/secrets/broker-token");
+    expect(agent.args).toContain("FOUNDRY_BROKER_MANIFEST=/opt/foundry/broker-tools.json");
+    expect(agent.args).not.toContain("broker-token-secret");
+    expect(existsSync(path.join(socketsDir, "broker.sock"))).toBe(true);
+    expect(
+      runner.calls.some(
+        (call) => call.args[0] === "run" && call.args.includes(resolved.containerName),
+      ),
+    ).toBe(true);
+
+    await container.close();
+    expect(existsSync(path.join(socketsDir, "broker.sock"))).toBe(false);
+  });
+
   it("writes a proxy-only credentials file and no secrets in argv or agent env", async () => {
     const runner = new RecordingRunner();
     const resolved = makeResolved();

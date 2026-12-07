@@ -32,6 +32,11 @@ export function handshakeRequestLine(challenge: string): string {
   return `${FOUNDRY_HANDSHAKE_VERSION} ${challenge}\n`;
 }
 
+/** Formats the agent's response line. */
+export function handshakeResponseLine(password: string, challenge: string): string {
+  return `${FOUNDRY_HANDSHAKE_VERSION} ${handshakeDigest(password, challenge)}\n`;
+}
+
 function safeEqual(left: string, right: string): boolean {
   const a = Buffer.from(left);
   const b = Buffer.from(right);
@@ -109,8 +114,9 @@ export function performClientHandshake(
         finish(false);
         return;
       }
-      if (parsed.rest.length > 0) socket.unshift(parsed.rest);
+      const rest = parsed.rest;
       finish(true);
+      if (rest.length > 0) socket.unshift(rest);
     };
 
     const onError = () => finish(false);
@@ -120,6 +126,74 @@ export function performClientHandshake(
     socket.on("error", onError);
     socket.on("close", onClose);
     socket.write(handshakeRequestLine(challenge));
+  });
+}
+
+/**
+ * Performs the responder side of the handshake on a Unix socket.
+ *
+ * The initiator sends `FOUNDRY/1 <challenge>`; this writes the matching
+ * `HMAC-SHA256(password, challenge)` response. Extra buffered bytes are
+ * preserved and the socket is paused for the caller to resume.
+ */
+export function performServerHandshake(
+  socket: Socket,
+  password: string,
+  options: HandshakeOptions = {},
+): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? DEFAULT_HANDSHAKE_MAX_BYTES;
+
+  return new Promise<boolean>((resolve) => {
+    let buffer = Buffer.alloc(0);
+    let settled = false;
+    const timer = setTimeout(() => finish(false), timeoutMs);
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeListener("data", onData);
+      socket.removeListener("error", onError);
+      socket.removeListener("close", onClose);
+    };
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!ok) socket.destroy();
+      resolve(ok);
+    };
+
+    const onData = (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      let parsed: ReadLineResult | undefined;
+      try {
+        parsed = readLine(buffer, maxBytes);
+      } catch {
+        finish(false);
+        return;
+      }
+      if (parsed === undefined) return;
+      const match = /^FOUNDRY\/1 ([A-Za-z0-9_-]{1,256})$/.exec(parsed.line);
+      if (match === null) {
+        finish(false);
+        return;
+      }
+      const response = handshakeResponseLine(password, match[1]!);
+      const rest = parsed.rest;
+      socket.pause();
+      socket.write(response, () => {
+        finish(true);
+        if (rest.length > 0) socket.unshift(rest);
+      });
+    };
+
+    const onError = () => finish(false);
+    const onClose = () => finish(false);
+
+    socket.on("data", onData);
+    socket.on("error", onError);
+    socket.on("close", onClose);
   });
 }
 

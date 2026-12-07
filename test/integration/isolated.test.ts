@@ -25,6 +25,7 @@ import { defineWorkflow } from "../../src/orchestration/workflow";
 import { runWorkflow, streamWorkflow } from "../../src/orchestration/run";
 import type { RepoState } from "../../src/runtime/repoState";
 import type { CapabilitySet } from "../../src/runtime/capabilities";
+import type { FoundryPlugin } from "../../src/plugins/contract";
 import type { CommandResult } from "../../src/runtime/command";
 import { createFoundry } from "../../src/runtime/foundry";
 import { resolveIsolatedConfig } from "../../src/runtime/isolated/config";
@@ -48,6 +49,10 @@ const stubScript = join(repoRoot, "test/integration/isolated-stub-provider.mjs")
 const capabilitiesStubScript = join(
   repoRoot,
   "test/integration/isolated-capabilities-stub-provider.mjs",
+);
+const brokerStubScript = join(
+  repoRoot,
+  "test/integration/isolated-broker-stub-provider.mjs",
 );
 const image = "foundry/isolated:dev";
 const providerKey = "integration-provider-key";
@@ -1996,6 +2001,116 @@ describeIntegration("isolated container integration", () => {
       try {
         await container?.close();
       } catch {}
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 900_000);
+
+  it("runs declared brokered tools in a no-network agent and denies undeclared ones", async () => {
+    ensureImage();
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-broker-integration-"));
+    const stubID = randomBytes(6).toString("hex");
+    const stubName = `foundry-${stubID}-broker-stub`;
+    let resolvedInfo: ReturnType<typeof resolveIsolatedConfig> | undefined;
+    let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+    const calls: Array<{ topic?: unknown }> = [];
+
+    try {
+      const plugin: FoundryPlugin = {
+        id: "atypica.broker-integration",
+        apiVersion: 1,
+        brokeredTools: [
+          {
+            name: "docs_lookup",
+            description: "Look up a documentation topic.",
+            input: {
+              type: "object",
+              properties: { topic: { type: "string" } },
+              required: ["topic"],
+            },
+            execute: async (input) => {
+              calls.push(input as { topic?: unknown });
+              return { content: `broker:${String((input as { topic?: unknown }).topic)}` };
+            },
+          },
+        ],
+      };
+      const policy = defineModelPolicy({
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced",
+      });
+      const broker = defineAgent({
+        id: "broker",
+        description: "Broker integration agent",
+        system: "You are the broker integration probe.",
+        tools: ["read", "docs_lookup"],
+        mode: "primary",
+      });
+      const undeclared = defineAgent({
+        id: "undeclared",
+        description: "Undeclared broker integration agent",
+        system: "You are the undeclared broker integration probe.",
+        tools: ["read"],
+        mode: "primary",
+      });
+
+      foundry = await createFoundry(
+        {
+          modelPolicy: policy,
+          agents: [broker, undeclared],
+          plugins: [plugin],
+          runtime: {
+            mode: "isolated",
+            workspace,
+            image,
+            proxy: {
+              credentials: { [providerName]: providerKey },
+              providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
+            },
+          },
+        },
+        {
+          __onIsolatedStart: async ({ resolved }) => {
+            resolvedInfo = resolved;
+            startStub({
+              name: stubName,
+              network: resolved.networkName,
+              instance: resolved.networkName.replace(/^foundry-/, ""),
+              image: resolved.image,
+              script: brokerStubScript,
+            });
+            await waitForStub(stubName);
+          },
+        },
+      );
+
+      const result = await foundry.run("broker", {
+        prompt: "Use the documentation tool.",
+        directory: workspace,
+      });
+      expect(result.output).toContain("BROKER_FINAL");
+      expect(calls).toEqual([{ topic: "foundry" }]);
+
+      const info = inspectContainer(resolvedInfo!.containerName);
+      expect(info.HostConfig.NetworkMode).toBe("none");
+      const env = (info.Config.Env ?? []).join("\n");
+      expect(env).toContain("FOUNDRY_BROKER_TOKEN_FILE=/opt/foundry/secrets/broker-token");
+      expect(env).not.toContain(resolvedInfo!.brokerToken!);
+
+      const denied = await foundry.run("undeclared", {
+        prompt: "Use the documentation tool.",
+        directory: workspace,
+      });
+      expect(denied.output).toContain("BROKER_FINAL");
+      expect(calls).toHaveLength(1);
+    } finally {
+      try {
+        await foundry?.close();
+      } catch {}
+      bestEffortDocker(["rm", "-f", stubName]);
       rmSync(workspace, { recursive: true, force: true });
     }
   }, 900_000);

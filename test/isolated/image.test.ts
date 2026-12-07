@@ -91,11 +91,30 @@ beforeAll(() => {
     join(isolatedRoot, "src/plugins/guard/index.js"),
     join(buildRoot, "plugins/guard/index.js"),
   );
+  mkdirSync(join(buildRoot, "plugins/broker"), { recursive: true });
+  copyFileSync(
+    join(isolatedRoot, "src/plugins/broker/package.json"),
+    join(buildRoot, "plugins/broker/package.json"),
+  );
+  copyFileSync(
+    join(isolatedRoot, "src/plugins/broker/index.js"),
+    join(buildRoot, "plugins/broker/index.js"),
+  );
   mkdirSync(join(imageRoot, "opt/foundry/plugins"), { recursive: true });
   execFileSync("cp", [
     "-R",
     join(buildRoot, "plugins/guard"),
     join(imageRoot, "opt/foundry/plugins/guard"),
+  ]);
+  execFileSync("cp", [
+    "-R",
+    join(buildRoot, "broker"),
+    join(imageRoot, "opt/foundry/broker"),
+  ]);
+  execFileSync("cp", [
+    "-R",
+    join(buildRoot, "plugins/broker"),
+    join(imageRoot, "opt/foundry/plugins/broker"),
   ]);
 });
 

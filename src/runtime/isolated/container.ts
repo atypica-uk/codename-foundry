@@ -15,8 +15,18 @@ import path from "node:path";
 import { GATE_OUTPUT_LIMIT_BYTES } from "../command";
 import { FoundryError, isFoundryError } from "../errors";
 import type { ResolvedIsolatedConfig } from "./config";
-import type { ExecutorEvent, ExecutorStep } from "../../plugins/contract";
-import { GUARD_PLUGIN_ID } from "./configFile";
+import type { BrokeredTool, ExecutorEvent, ExecutorStep } from "../../plugins/contract";
+import {
+  BROKER_MANIFEST_MOUNT,
+  BROKER_SOCKET_NAME,
+  BROKER_TOKEN_MOUNT,
+  createBrokerSessionRegistry,
+  generateBrokerToolManifest,
+  startBrokerServer,
+  type BrokerSessionRegistry,
+  type RunningBrokerServer,
+} from "./broker";
+import { BROKER_PLUGIN_ID, GUARD_PLUGIN_ID } from "./configFile";
 import { createControlClient } from "./controlClient";
 import {
   resolveCredentialValues,
@@ -156,6 +166,10 @@ export interface ContainerSetOptions {
   proxySocketTimeoutMs?: number;
   proxySocketIntervalMs?: number;
   controlProbe?: ControlProbe;
+  /** Brokered tools to advertise; the broker starts only when this is non-empty. */
+  brokeredTools?: readonly BrokeredTool[];
+  /** The host's active-run map used to resolve brokered calls. */
+  brokerSessions?: BrokerSessionRegistry;
   onEvent?: (event: ExecutorEvent) => void;
 }
 
@@ -793,6 +807,8 @@ function agentRunArgs(
     manifest: string;
     password: string;
     controlToken: string;
+    brokerToken?: string;
+    brokerManifest?: string;
     sockets: string;
   },
 ): string[] {
@@ -839,6 +855,18 @@ function agentRunArgs(
     `type=bind,source=${files.password},destination=/opt/foundry/secrets/server-password,readonly`,
     "--mount",
     `type=bind,source=${files.controlToken},destination=${CONTROL_TOKEN_MOUNT},readonly`,
+    ...(files.brokerToken === undefined
+      ? []
+      : [
+          "--mount",
+          `type=bind,source=${files.brokerToken},destination=${BROKER_TOKEN_MOUNT},readonly`,
+        ]),
+    ...(files.brokerManifest === undefined
+      ? []
+      : [
+          "--mount",
+          `type=bind,source=${files.brokerManifest},destination=${BROKER_MANIFEST_MOUNT},readonly`,
+        ]),
     "-e",
     "FOUNDRY_ROLE=agent",
     "-e",
@@ -851,6 +879,12 @@ function agentRunArgs(
     "FOUNDRY_PASSWORD_FILE=/opt/foundry/secrets/server-password",
     "-e",
     `FOUNDRY_CONTROL_TOKEN_FILE=${CONTROL_TOKEN_MOUNT}`,
+    ...(files.brokerToken === undefined
+      ? []
+      : ["-e", `FOUNDRY_BROKER_TOKEN_FILE=${BROKER_TOKEN_MOUNT}`]),
+    ...(files.brokerManifest === undefined
+      ? []
+      : ["-e", `FOUNDRY_BROKER_MANIFEST=${BROKER_MANIFEST_MOUNT}`]),
     "-e",
     "HOME=/home/foundry",
     "-e",
@@ -912,10 +946,8 @@ function unwrapList<T>(value: ReadinessList<T>): readonly T[] {
   return value;
 }
 
-function guardIsActive(plugins: readonly ReadinessPlugin[]): boolean {
-  return plugins.some(
-    (plugin) => plugin.id === GUARD_PLUGIN_ID && plugin.state.status === "active",
-  );
+function pluginIsActive(plugins: readonly ReadinessPlugin[], id: string): boolean {
+  return plugins.some((plugin) => plugin.id === id && plugin.state.status === "active");
 }
 
 function unwrapError(error: unknown): string {
@@ -954,7 +986,15 @@ function readinessFailure(
             throw new TypeError("plugin entry is missing state");
           }
         }
-        if (!guardIsActive(pluginList)) missing.push("guard plugin is not active");
+        if (!pluginIsActive(pluginList, GUARD_PLUGIN_ID)) {
+          missing.push("guard plugin is not active");
+        }
+        if (
+          (manifest.brokeredTools?.length ?? 0) > 0 &&
+          !pluginIsActive(pluginList, BROKER_PLUGIN_ID)
+        ) {
+          missing.push("broker plugin is not active");
+        }
         const listed = new Set(
           unwrapList(models).map((model) => `${model.providerID}/${model.modelID}`),
         );
@@ -1104,9 +1144,17 @@ export async function startContainerSet(
   const credentialsFile = path.join(secretsDir, "credentials.json");
   const controlSocketPath = path.join(socketsDir, CONTROL_SOCKET_NAME);
   const controlProbe = options.controlProbe ?? defaultControlProbe;
+  const brokeredTools = options.brokeredTools ?? [];
+  const brokerActive = brokeredTools.length > 0;
+  const brokerTokenFile = path.join(ipcDir, "broker-token");
+  const brokerManifestFile = path.join(ipcDir, "broker-tools.json");
+  const brokerSocketPath = path.join(socketsDir, BROKER_SOCKET_NAME);
+  const brokerSessions =
+    options.brokerSessions ?? createBrokerSessionRegistry();
   const runStep = createStepRunner(resolved.instanceID, options.onEvent);
 
   let closed: Promise<void> | undefined;
+  let broker: RunningBrokerServer | undefined;
   let refresher: CredentialRefresher | undefined;
   let networkCreated = false;
   let removeSignals: (() => void) | undefined;
@@ -1127,6 +1175,8 @@ export async function startContainerSet(
     closed = (async () => {
       refresher?.close();
       refresher = undefined;
+      await broker?.close().catch(() => undefined);
+      broker = undefined;
       await bestEffort(runner, ["rm", "-f", resolved.containerName]);
       await bestEffort(runner, ["rm", "-f", resolved.proxyName]);
       if (networkCreated) {
@@ -1166,6 +1216,15 @@ export async function startContainerSet(
     writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     writeFileSync(passwordFile, resolved.serverPassword, { mode: 0o600 });
     writeFileSync(controlTokenFile, resolved.controlToken, { mode: 0o600 });
+    if (brokerActive) {
+      if (resolved.brokerToken === undefined || resolved.brokerToken === "") {
+        throw bootFailed("Brokered tools require a broker token");
+      }
+      writeFileSync(brokerTokenFile, resolved.brokerToken, { mode: 0o600 });
+      writeFileSync(brokerManifestFile, generateBrokerToolManifest(brokeredTools), {
+        mode: 0o600,
+      });
+    }
 
     const initialCredentials = await resolveCredentialValues(resolved.credentials, {
       signal: AbortSignal.timeout(CREDENTIAL_RESOLUTION_TIMEOUT_MS),
@@ -1215,6 +1274,19 @@ export async function startContainerSet(
         options.proxySocketIntervalMs ?? READINESS_INTERVAL_MS,
       );
     });
+    if (brokerActive) {
+      await runStep("broker", async () => {
+        broker = await startBrokerServer({
+          socketPath: brokerSocketPath,
+          token: resolved.brokerToken!,
+          tools: brokeredTools,
+          sessions: brokerSessions,
+        });
+        if (!statSync(brokerSocketPath).isSocket()) {
+          throw bootFailed(`Broker socket did not appear: ${brokerSocketPath}`);
+        }
+      });
+    }
     await runStep("agent", () =>
       mustRun(
         runner,
@@ -1224,6 +1296,9 @@ export async function startContainerSet(
           manifest: manifestFile,
           password: passwordFile,
           controlToken: controlTokenFile,
+          ...(brokerActive
+            ? { brokerToken: brokerTokenFile, brokerManifest: brokerManifestFile }
+            : {}),
           sockets: socketsDir,
         }),
         "start the agent container",

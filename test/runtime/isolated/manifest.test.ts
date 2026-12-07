@@ -328,4 +328,54 @@ describe("buildManifest", () => {
     expect(Object.hasOwn(manifest.models, "toString")).toBe(true);
     expect(manifest.models.toString).toEqual(["third"]);
   });
+
+  it("allows declared brokered tools and records their aliases", () => {
+    const agent = defineAgent({
+      id: "worker",
+      description: "d",
+      system: "s",
+      tools: ["read", "lookup", "search"],
+    });
+    const manifest = buildManifest(policy, [agent], [
+      {
+        name: "lookup",
+        description: "Look up documentation.",
+        input: { type: "object" },
+        namespace: "docs",
+        execute: async () => ({ content: "ok" }),
+      },
+      {
+        name: "search",
+        description: "Search the web.",
+        input: { type: "object" },
+        execute: async () => ({ content: "ok" }),
+      },
+      {
+        name: "undeclared",
+        description: "Not requested.",
+        input: { type: "object" },
+        execute: async () => ({ content: "ok" }),
+      },
+    ]);
+
+    expect(manifest.agents.worker!.tools.allow).toEqual(["read", "lookup", "search"]);
+    expect(manifest.agents.worker!.tools.deny).not.toContain("lookup");
+    expect(manifest.agents.worker!.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "read", resource: "*", effect: "allow" },
+      { action: "lookup", resource: "*", effect: "allow" },
+      { action: "docs.lookup", resource: "*", effect: "allow" },
+      { action: "docs_lookup", resource: "*", effect: "allow" },
+      { action: "search", resource: "*", effect: "allow" },
+    ]);
+    expect(manifest.brokeredTools).toEqual([
+      {
+        name: "lookup",
+        namespace: "docs",
+        aliases: ["lookup", "docs.lookup", "docs_lookup"],
+      },
+      { name: "search", aliases: ["search"] },
+      { name: "undeclared", aliases: ["undeclared"] },
+    ]);
+  });
 });

@@ -14,8 +14,15 @@ import { DEFAULT_GATE_TIMEOUT_MS } from "../../../src/runtime/command";
 import { FoundryError } from "../../../src/runtime/errors";
 import { definePlugin } from "../../../src/plugins/definePlugin";
 import type { ExecutorEvent, FoundryPlugin, SinkEvent } from "../../../src/plugins/contract";
+import type {
+  BrokerSession,
+  BrokerSessionRegistry,
+} from "../../../src/runtime/isolated/broker";
 import type { FoundryEvent, RunInput, RunUsage } from "../../../src/runtime/events";
-import { waitForReadiness } from "../../../src/runtime/isolated/container";
+import {
+  waitForReadiness,
+  type ContainerSetOptions,
+} from "../../../src/runtime/isolated/container";
 import type { ResolvedIsolatedConfig } from "../../../src/runtime/isolated/config";
 import type {
   ControlClient,
@@ -315,7 +322,14 @@ interface BootInternals {
   __reapOrphans?: (resolved: ResolvedIsolatedConfig) => void | Promise<void>;
 }
 
-type ExecutorSource = Executor | (() => Executor);
+type ExecutorSource =
+  | Executor
+  | ((
+      resolved: ResolvedIsolatedConfig,
+      manifest: AgentManifest,
+      configContent: string,
+      options?: ContainerSetOptions,
+    ) => Executor);
 
 async function makeFoundry(
   source: ExecutorSource,
@@ -411,6 +425,54 @@ describe("createFoundry (isolated)", () => {
     expect(options[0]?.headers).toEqual({ Authorization: "Basic abc" });
     expect(options[0]?.fetch).toBeTypeOf("function");
     expect(options[0]?.fetch).not.toBe(globalThis.fetch);
+  });
+
+  it("registers the active broker session and clears it after the run", async () => {
+    let sessions: BrokerSessionRegistry | undefined;
+    let duringPrompt: BrokerSession | undefined;
+    const { client } = createFakeClient({
+      onPrompt: () => {
+        duringPrompt = sessions?.resolve("ses_1");
+      },
+    });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const tool = {
+      name: "lookup",
+      description: "Look something up.",
+      input: { type: "object" },
+      execute: async () => ({ content: "ok" }),
+    };
+    const agent = defineAgent({
+      id: "architect",
+      description: "d",
+      system: "s",
+      tools: ["read", "lookup"],
+    });
+    const plugin: FoundryPlugin = {
+      id: "atypica.wiring-broker",
+      apiVersion: 1,
+      brokeredTools: [tool],
+    };
+    const foundry = await makeFoundry(
+      (_resolved, _manifest, _config, options) => {
+        sessions = options?.brokerSessions;
+        return executor;
+      },
+      { agents: [agent], plugins: [plugin] },
+    );
+
+    const events = await collect(
+      foundry.stream("architect", { prompt: "design", directory: workspace }),
+    );
+
+    expect(events.at(-1)?.type).toBe("run.completed");
+    expect(duringPrompt).toMatchObject({
+      runID: expect.any(String),
+      agentID: "architect",
+      tools: ["lookup"],
+    });
+    expect(sessions?.resolve("ses_1")).toBeUndefined();
   });
 
   it("reaps orphans before starting the executor", async () => {

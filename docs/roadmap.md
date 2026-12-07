@@ -19,7 +19,7 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F16 | Plugin contract: provider routes, brokered tools and event sinks. Core skeleton #142, lifecycle events #134 and provider routes/credential sources #127 are done; brokered tools (#128) and first-party plugins (#137, #138, #139) follow. | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [credential addendum](superpowers/specs/2026-12-07-refreshing-credentials-addendum.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
+| F16 | Plugin contract: provider routes, brokered tools and event sinks. Core skeleton #142, lifecycle events #134, provider routes/credential sources #127 and brokered tools #128 are done; first-party plugins (#137, #138, #139) follow. | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [credential addendum](superpowers/specs/2026-12-07-refreshing-credentials-addendum.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
 
 ## Next
 
@@ -49,6 +49,7 @@ Nothing specced — pick the next item from `Later`.
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F17 | Move intra-plugin duplicate provider-route/brokered-tool and built-in shadowing checks into `definePlugin` so plugin authors catch them without `createFoundry`; v1 resolves them in `resolvePlugins`. | #142 review | — | S |
 | F18 | Assert the pack-smoke plugin fixture's `@types/node` against the root package (or drop its devDependency) to prevent drift. | #142 review | — | S |
+| F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
 
 ## Before going public
 
@@ -75,6 +76,15 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- F16 (#128): Brokered tools in isolated mode. Plugins declare host-executed
+  tools; the executor starts an authenticated broker socket only when needed,
+  mounts a read-only tool manifest and per-instance token, and keeps the agent
+  on `--network none`. The guard recognizes declared brokered names and skips
+  path rewriting, per-turn capabilities narrow them, and the host re-checks the
+  active run, declared tool, input/output bytes and deadline. Adds the
+  agent-side broker plugin, unit and gated integration coverage, and threat
+  model T18 ([spec](superpowers/specs/2026-12-07-plugin-contract-design.md) §5.4,
+  §7, §10.3; #128).
 - F10: Project reference workflow: Planner produces a validated task plan;
   `forEach` runs Engineer → Review → Verify → Fix per task with isolated
   artifacts; an integration review checks the combined result. Adds the Planner

@@ -79,9 +79,17 @@ export interface GuardHookContext {
   };
 }
 
+/** One brokered tool whose aliases the guard must recognize. */
+export interface GuardBrokeredTool {
+  name?: string;
+  namespace?: string;
+  aliases?: string[];
+}
+
 /** The per-agent allowlist and denials mounted into the agent container. */
 export interface GuardManifest {
   agents?: Record<string, { tools?: { allow?: string[]; deny?: string[] } }>;
+  brokeredTools?: GuardBrokeredTool[];
 }
 
 /** Options for building a guard instance. */
@@ -207,7 +215,37 @@ export function loadGuardManifest(path: string): GuardManifest {
   return record as GuardManifest;
 }
 
-function enforceAgentAllowlist(event: GuardToolEvent, manifest: GuardManifest): void {
+interface BrokerLookup {
+  byAlias: Map<string, string>;
+  aliases: Map<string, string[]>;
+  namespaces: Set<string>;
+}
+
+function brokerLookup(manifest: GuardManifest): BrokerLookup {
+  const byAlias = new Map<string, string>();
+  const aliases = new Map<string, string[]>();
+  const namespaces = new Set<string>();
+  for (const tool of manifest.brokeredTools ?? []) {
+    if (typeof tool.name !== "string" || tool.name === "") continue;
+    const names = [tool.name, ...(tool.aliases ?? [])].filter(
+      (name): name is string => typeof name === "string" && name !== "",
+    );
+    if (names.length === 0) continue;
+    const unique = [...new Set(names)];
+    aliases.set(tool.name, unique);
+    for (const alias of unique) byAlias.set(alias, tool.name);
+    if (typeof tool.namespace === "string" && tool.namespace !== "") {
+      namespaces.add(tool.namespace);
+    }
+  }
+  return { byAlias, aliases, namespaces };
+}
+
+function enforceAgentAllowlist(
+  event: GuardToolEvent,
+  manifest: GuardManifest,
+  brokered?: string,
+): void {
   if (typeof event.agent !== "string" || event.agent === "") {
     throw new GuardViolationError("tool call is missing an agent id");
   }
@@ -216,7 +254,11 @@ function enforceAgentAllowlist(event: GuardToolEvent, manifest: GuardManifest): 
     throw new GuardViolationError(`agent is not present in the guard manifest: ${event.agent}`);
   }
   const allow = agent.tools?.allow;
-  if (!Array.isArray(allow) || !allow.includes(event.tool)) {
+  const allowed =
+    Array.isArray(allow) &&
+    (allow.includes(event.tool) ||
+      (brokered !== undefined && allow.includes(brokered)));
+  if (!allowed) {
     throw new GuardViolationError(
       `tool is not allowed for agent "${event.agent}": ${event.tool}`,
     );
@@ -230,8 +272,12 @@ function enforceTool(
   manifest: GuardManifest,
   readCapabilities: (sessionID?: string) => CapabilityLookup,
 ): void {
-  enforceAgentAllowlist(event, manifest);
-  if (isToolDenied(event.tool)) throw new GuardViolationError(`tool is denied: ${event.tool}`);
+  const brokers = brokerLookup(manifest);
+  const brokered = brokers.byAlias.get(event.tool);
+  enforceAgentAllowlist(event, manifest, brokered);
+  if (brokered === undefined && isToolDenied(event.tool)) {
+    throw new GuardViolationError(`tool is denied: ${event.tool}`);
+  }
 
   const capabilities = readCapabilities(event.sessionID);
   if (capabilities.kind === "invalid") {
@@ -240,13 +286,26 @@ function enforceTool(
     );
   }
   const state = capabilities.kind === "caps" ? capabilities.state : undefined;
-  if (state?.tools !== undefined && !state.tools.includes(event.tool)) {
-    throw new GuardViolationError(
-      `tool is not allowed by the session capabilities: ${event.tool}`,
-    );
+  if (state?.tools !== undefined) {
+    const permitted =
+      brokered === undefined
+        ? state.tools.includes(event.tool)
+        : (brokers.aliases.get(brokered) ?? [brokered]).some((alias) =>
+            state.tools!.includes(alias),
+          );
+    if (!permitted) {
+      throw new GuardViolationError(
+        `tool is not allowed by the session capabilities: ${event.tool}`,
+      );
+    }
   }
   if (state?.allowShell === false && event.tool === "shell") {
     throw new GuardViolationError("shell is denied by the session capabilities");
+  }
+
+  if (brokered !== undefined) {
+    if (event.input === undefined) event.input = {};
+    return;
   }
 
   const input = requireRecord(event.input, "tool input");
@@ -284,10 +343,17 @@ function enforcePermission(
   event: GuardPermissionEvent,
   sessionDir: string,
   workspaceRoot: string,
+  manifest: GuardManifest,
   readCapabilities: (sessionID?: string) => CapabilityLookup,
 ): void {
   if (event.effect === "deny") return;
-  if (isToolDenied(event.action)) {
+  const brokers = brokerLookup(manifest);
+  const brokered = brokers.byAlias.get(event.action);
+  if (
+    brokered === undefined &&
+    !brokers.namespaces.has(event.action) &&
+    isToolDenied(event.action)
+  ) {
     event.effect = "deny";
     event.message = `permission action is denied: ${event.action}`;
     return;
@@ -375,7 +441,7 @@ export function createGuard(options: GuardOptions = {}): GuardPlugin {
           enforceTool(event, sessionDir, workspaceRoot, manifest, readCapabilities),
         ),
         context.permission.hook("evaluate", async (event) =>
-          enforcePermission(event, sessionDir, workspaceRoot, readCapabilities),
+          enforcePermission(event, sessionDir, workspaceRoot, manifest, readCapabilities),
         ),
         context.shell.hook("create.before", async (event) =>
           enforceShell(event, sessionDir, workspaceRoot),

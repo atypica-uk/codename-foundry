@@ -16,6 +16,9 @@ RUN npm run build \
   && test -f dist/guard/package.json \
   && test -f dist/plugins/guard/index.js \
   && test -f dist/plugins/guard/package.json \
+  && test -f dist/broker/client.js \
+  && test -f dist/plugins/broker/index.js \
+  && test -f dist/plugins/broker/package.json \
   && test -f dist/server.js \
   && test -f dist/proxy.js \
   && test -f dist/control.js \
@@ -41,6 +44,8 @@ WORKDIR /opt/foundry
 
 COPY --from=build /build/dist/guard /opt/foundry/guard
 COPY --from=build /build/dist/plugins/guard /opt/foundry/plugins/guard
+COPY --from=build /build/dist/broker /opt/foundry/broker
+COPY --from=build /build/dist/plugins/broker /opt/foundry/plugins/broker
 COPY --from=build /build/dist/server.js /opt/foundry/server.js
 COPY --from=build /build/dist/proxy.js /opt/foundry/proxy.js
 COPY --from=build /build/dist/control.js /opt/foundry/control.js
@@ -54,6 +59,9 @@ COPY config/curated /opt/foundry/config/curated
 
 RUN test -f /opt/foundry/plugins/guard/index.js \
   && test -f /opt/foundry/guard/index.js \
+  && test -f /opt/foundry/broker/client.js \
+  && test -f /opt/foundry/plugins/broker/index.js \
+  && test -f /opt/foundry/plugins/broker/package.json \
   && test -f /opt/foundry/server.js \
   && test -f /opt/foundry/control.js \
   && test -f /opt/foundry/capabilityState.js \

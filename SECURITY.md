@@ -130,9 +130,13 @@ starts. Event sinks run synchronously in the host process in every mode, receive
 text deltas, tool input and results, artifacts and usage, and may export them
 anywhere the host can reach. A throwing sink is isolated to `onError`, cannot
 fail a run, and is closed with a bounded timeout. Provider routes and brokered
-tools are reserved for later work (#127/#128) and are rejected in isolated mode
-until implemented. Review and pin plugin packages; a plugin's own credentials,
-egress and export destinations are its trust decision, not a Foundry boundary.
+tools are active in isolated mode and rejected in embedded/client. A brokered
+tool handler runs host-side with the caller's privileges and its own credentials
+and egress; the agent reaches it only through the authenticated broker socket
+and still has no network. The declared `egress` policy is not enforced against
+arbitrary host code in v1. Review and pin plugin packages; a plugin's own
+credentials, egress and export destinations are its trust decision, not a
+Foundry boundary.
 
 In embedded and client modes, opt-in budgets and the usage record include
 descendant/subagent sessions when the host exposes a session list. Descendants
@@ -176,10 +180,16 @@ and client mode rejects command workflows. A command inherits the container's
 trust domain and may be repository code; a timeout or abort kills its process
 group inside the container best-effort without tearing down the shared executor.
 A command that escapes its process group is not guaranteed to be stopped; a
-successful command also leaves no process-group state behind. Startup inspects
-the locally built image (it never pulls) and
-fails closed with `RUNTIME_BOOT_FAILED` unless the guard, agents, models and
-control health are ready.
+successful command also leaves no process-group state behind. When brokered
+tools are configured, the host runs an authenticated broker on `broker.sock`
+with a per-instance token mounted read-only; the host resolves every call to an
+active run, re-checks the agent's declared tools and capabilities, and bounds
+input, output and time. The agent container stays on `--network none`; the
+handler and its credentials live on the host, and the declared `egress` policy
+is not enforced against arbitrary handler code in v1. Startup inspects the
+locally built image (it never pulls) and
+fails closed with `RUNTIME_BOOT_FAILED` unless the guard, broker plugin (when
+active), agents, models and control health are ready.
 
 Even in isolated mode, the workspace is writable (including any `.env` or
 `.git/config` secrets), shell is arbitrary code inside the container, the local

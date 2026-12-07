@@ -201,6 +201,30 @@ mounted only into the proxy; the agent's generated configuration contains the
 per-instance proxy token instead, so the agent can reach the proxy but never sees
 a provider credential.
 
+### Brokered tools
+
+A plugin can add a **brokered tool**: a host-side handler the agent calls through
+an authenticated socket, without exposing credentials or network access to the
+agent container. The container stays on `--network none`; the only new interface
+is the broker socket next to the control and proxy sockets.
+
+- The broker starts only when at least one brokered tool is configured. It
+  creates a per-instance `broker.sock` and `broker-token`; the token is mounted
+  read-only and never appears in the generated OpenCode config or the agent
+  environment.
+- A brokered tool is callable only when the agent declares it in `tools` and the
+  active capability set permits it. The host resolves the call against its
+  active-run map by session id and checks the declared set again.
+- Input, output and time are bounded; a handler throw, rejection or timeout
+  becomes a failed tool call. Calls are counted in `RunUsage.tools`.
+- The agent-side broker plugin reads a read-only tool manifest and registers the
+  tools with OpenCode. It contains no handler and no credential.
+- `egress` on a brokered tool is declarative in v1. The handler is trusted host
+  code and can use any client; first-party handlers enforce their own allowlist.
+  See the [threat model](../security/threat-model.md#t18-brokered-tools-isolated).
+
+See the [plugins guide](plugins.md#brokered-tools) for the declaration shape.
+
 ### What isolated mode rejects
 
 Configuration and run inputs that cannot be made safe are rejected rather than
@@ -737,7 +761,8 @@ unsubscribe();
 ```
 
 `ExecutorEvent` covers the boot steps `image`, `reap`, `network`, `proxy`,
-`agent` and `readiness`: `executor.step.started` and
+`broker` (only when brokered tools are configured), `agent` and `readiness`:
+`executor.step.started` and
 `executor.step.completed` carry the step and duration, and
 `executor.step.failed` carries the `FoundryError` for the failed step. A
 `reap` failure is reported but does not fail the boot. Events also reach plugin
