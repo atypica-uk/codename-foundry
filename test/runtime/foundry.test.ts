@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFoundry } from "../../src/runtime/foundry";
 import { defineAgent } from "../../src/descriptors/agent";
+import { definePlugin } from "../../src/plugins/definePlugin";
+import type { SinkEvent } from "../../src/plugins/contract";
 import type { FoundryConfig } from "../../src/config/config";
 import type { FoundryEvent } from "../../src/runtime/events";
 import { FoundryError } from "../../src/runtime/errors";
@@ -2559,5 +2561,234 @@ describe("createFoundry capture without a control channel", () => {
     expect(error.message).toContain("control channel");
     expect(calls).toContain("create");
     expect(removed).toEqual(["ses_1"]);
+  });
+});
+
+describe("plugin run sinks", () => {
+  function sinkPlugin(seen: SinkEvent[], id = "atypica.test") {
+    return definePlugin({
+      id,
+      apiVersion: 1,
+      sinks: [{ id: "sink", onEvent: (event) => seen.push(event) }],
+    });
+  }
+
+  it("delivers run events with a run id and the same event objects", async () => {
+    const seen: SinkEvent[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [sinkPlugin(seen)] });
+
+    const streamed: FoundryEvent[] = [];
+    for await (const event of foundry.stream("architect", { prompt: "x" })) {
+      streamed.push(event);
+    }
+
+    const runEvents = seen.filter(
+      (event): event is Extract<SinkEvent, { scope: "run" }> => event.scope === "run",
+    );
+    expect(runEvents.map((event) => event.event.type)).toEqual(
+      streamed.map((event) => event.type),
+    );
+    expect(runEvents.every((event) => event.runID === runEvents[0]?.runID)).toBe(true);
+    runEvents.forEach((event, index) => expect(event.event).toBe(streamed[index]));
+
+    const started = runEvents.find((event) => event.event.type === "run.started");
+    if (started?.event.type !== "run.started") throw new Error("missing run.started");
+    expect(started.runID).toBe(started.event.runID);
+  });
+
+  it("does not change a completed run when a sink throws", async () => {
+    const errors: unknown[] = [];
+    const plugin = definePlugin({
+      id: "atypica.throw",
+      apiVersion: 1,
+      sinks: [
+        {
+          id: "thrower",
+          onEvent: () => {
+            throw new Error("boom");
+          },
+          onError: (error) => errors.push(error),
+        },
+      ],
+    });
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [plugin] });
+
+    const result = await foundry.run("architect", { prompt: "x" });
+
+    expect(result.status).toBe("completed");
+    expect(result.output).toBe("hi there");
+    expect(errors.length).toBeGreaterThan(0);
+  });
+
+  it("gives sequential and concurrent runs distinct run ids", async () => {
+    const seen: SinkEvent[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [sinkPlugin(seen)] });
+
+    await foundry.run("architect", { prompt: "first" });
+    await foundry.run("architect", { prompt: "second" });
+    await Promise.all([
+      foundry.run("architect", { prompt: "third" }),
+      foundry.run("architect", { prompt: "fourth" }),
+    ]);
+
+    const runIDs = new Set(
+      seen
+        .filter((event): event is Extract<SinkEvent, { scope: "run" }> => event.scope === "run")
+        .map((event) => event.runID),
+    );
+    expect(runIDs.size).toBe(4);
+  });
+
+  it("stops sink delivery when a stream is abandoned", async () => {
+    const seen: SinkEvent[] = [];
+    const { host } = fakeHost({
+      script: [
+        {
+          event: { type: "session.text.delta", data: { sessionID: "ses_1", delta: "late" } },
+          afterMs: 25,
+        },
+        { event: succeededEvent() },
+      ],
+    });
+    const foundry = await makeFoundry(host, { plugins: [sinkPlugin(seen)] });
+
+    const iterator = foundry.stream("architect", { prompt: "x" })[Symbol.asyncIterator]();
+    await iterator.next();
+    await iterator.return?.();
+    const delivered = seen.length;
+    await new Promise((resolve) => setTimeout(resolve, 70));
+
+    expect(seen.length).toBe(delivered);
+  });
+
+  it("delivers a run.failed with a run id before run.started", async () => {
+    const seen: SinkEvent[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [sinkPlugin(seen)] });
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "x",
+        capabilities: { tools: ["read"] },
+      }),
+    );
+
+    expect(events[0]?.type).toBe("run.failed");
+    const runEvents = seen.filter(
+      (event): event is Extract<SinkEvent, { scope: "run" }> => event.scope === "run",
+    );
+    expect(runEvents).toHaveLength(1);
+    expect(runEvents[0]?.event.type).toBe("run.failed");
+    expect(runEvents[0]?.runID.length).toBeGreaterThan(0);
+  });
+
+  it("rejects provider routes in embedded mode before using the host", async () => {
+    const { host } = fakeHost();
+    const plugin = definePlugin({
+      id: "atypica.route",
+      apiVersion: 1,
+      providerRoutes: [
+        {
+          providerID: "custom",
+          baseURL: "https://api.example.com/v1",
+          modelPaths: ["/chat/completions"],
+          auth: { type: "bearer" },
+          credential: "key",
+        },
+      ],
+    });
+
+    await expect(makeFoundry(host, { plugins: [plugin] })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+    });
+  });
+});
+
+describe("plugin sink close", () => {
+  function closePlugin(closed: string[], thrower = false) {
+    return definePlugin({
+      id: "atypica.close",
+      apiVersion: 1,
+      sinks: [
+        {
+          id: "a",
+          onEvent: () => {},
+          close: () => {
+            closed.push("a");
+            if (thrower) throw new Error("close boom");
+          },
+        },
+        {
+          id: "b",
+          onEvent: () => {},
+          close: () => {
+            closed.push("b");
+          },
+        },
+      ],
+    });
+  }
+
+  it("closes sinks in config order even when no run happened", async () => {
+    const closed: string[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [closePlugin(closed)] });
+
+    await foundry.close();
+
+    expect(closed).toEqual(["a", "b"]);
+  });
+
+  it("closes sinks once when close is called twice", async () => {
+    const closed: string[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [closePlugin(closed)] });
+
+    await foundry.close();
+    await foundry.close();
+
+    expect(closed).toEqual(["a", "b"]);
+  });
+
+  it("closes sinks when the host close throws", async () => {
+    const closed: string[] = [];
+    const { host } = fakeHost();
+    host.close = async () => {
+      throw new Error("host boom");
+    };
+    const foundry = await makeFoundry(host, { plugins: [closePlugin(closed)] });
+
+    await expect(foundry.close()).rejects.toThrow("host boom");
+
+    expect(closed).toEqual(["a", "b"]);
+  });
+
+  it("isolates a sink close error and still closes later sinks", async () => {
+    const closed: string[] = [];
+    const { host } = fakeHost();
+    const foundry = await makeFoundry(host, { plugins: [closePlugin(closed, true)] });
+
+    await expect(foundry.close()).resolves.toBeUndefined();
+
+    expect(closed).toEqual(["a", "b"]);
+  });
+
+  it("delivers no sink events after close", async () => {
+    const seen: SinkEvent[] = [];
+    const { host } = fakeHost();
+    const plugin = definePlugin({
+      id: "atypica.after",
+      apiVersion: 1,
+      sinks: [{ id: "s", onEvent: (event) => seen.push(event) }],
+    });
+    const foundry = await makeFoundry(host, { plugins: [plugin] });
+
+    await foundry.close();
+    await foundry.run("architect", { prompt: "x" });
+
+    expect(seen).toHaveLength(0);
   });
 });

@@ -12,6 +12,7 @@ import { defineWorkflow } from "../../../src/orchestration/workflow";
 import type { CapabilitySet } from "../../../src/runtime/capabilities";
 import { DEFAULT_GATE_TIMEOUT_MS } from "../../../src/runtime/command";
 import { FoundryError } from "../../../src/runtime/errors";
+import { definePlugin } from "../../../src/plugins/definePlugin";
 import type { FoundryEvent, RunInput, RunUsage } from "../../../src/runtime/events";
 import { waitForReadiness } from "../../../src/runtime/isolated/container";
 import type { ResolvedIsolatedConfig } from "../../../src/runtime/isolated/config";
@@ -1757,5 +1758,30 @@ describe("createFoundry (embedded regression)", () => {
     expect(events.at(-1)?.type).toBe("run.completed");
     expect(makeMock).not.toHaveBeenCalled();
     expect(closed).toBe(1);
+  });
+});
+
+describe("plugin sink close (isolated)", () => {
+  it("closes sinks when the isolated executor is torn down", async () => {
+    const closed: string[] = [];
+    const plugin = definePlugin({
+      id: "atypica.close",
+      apiVersion: 1,
+      sinks: [
+        {
+          id: "s",
+          onEvent: () => {},
+          close: () => {
+            closed.push("s");
+          },
+        },
+      ],
+    });
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor, { plugins: [plugin] });
+
+    await foundry.close();
+
+    expect(closed).toEqual(["s"]);
   });
 });

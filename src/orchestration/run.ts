@@ -43,6 +43,11 @@ import {
   type CapabilitySet,
 } from "../runtime/capabilities";
 import { newID } from "../runtime/ids";
+import {
+  dispatchSink,
+  knownBrokeredTools,
+  withSinkContext,
+} from "../plugins/sinkContext";
 
 interface StepTag {
   loopID?: string;
@@ -186,14 +191,18 @@ function resolveCapabilities(
   node: CapabilityNode,
   input: WorkflowInput,
   context: WorkflowContext,
+  knownTools: readonly string[],
 ): CapabilitySet | undefined {
   const workflow =
-    input.capabilities === undefined ? undefined : validateCapabilities(input.capabilities);
+    input.capabilities === undefined
+      ? undefined
+      : validateCapabilities(input.capabilities, { knownTools });
   const stepCaps =
     node.capabilities === undefined
       ? undefined
       : validateCapabilities(
           typeof node.capabilities === "function" ? node.capabilities(context) : node.capabilities,
+          { knownTools },
         );
   return intersectCapabilities(workflow, stepCaps);
 }
@@ -312,7 +321,7 @@ async function* executeStep(
 
   let capabilities: CapabilitySet | undefined;
   try {
-    capabilities = resolveCapabilities(step, input, promptContext);
+    capabilities = resolveCapabilities(step, input, promptContext, knownBrokeredTools(foundry));
   } catch (error) {
     const failure = capabilityFailure(workflow, step, error);
     yield { type: "step.failed", workflowID: workflow.id, stepID: step.id, error: failure, ...tagFields };
@@ -351,15 +360,25 @@ async function* executeStep(
 
   let result: RunResult | undefined;
   let usage: RunUsage | undefined;
-  for await (const event of foundry.stream(step.agent, {
-    prompt,
-    directory: input.directory,
-    files: input.files,
-    signal: input.signal,
-    capabilities,
-    ...(effectiveBudget !== undefined ? { budget: effectiveBudget } : {}),
-    ...(step.capture !== undefined ? { capture: step.capture } : {}),
-  })) {
+  for await (const event of foundry.stream(
+    step.agent,
+    withSinkContext(
+      {
+        prompt,
+        directory: input.directory,
+        files: input.files,
+        signal: input.signal,
+        capabilities,
+        ...(effectiveBudget !== undefined ? { budget: effectiveBudget } : {}),
+        ...(step.capture !== undefined ? { capture: step.capture } : {}),
+      },
+      {
+        workflowID: workflow.id,
+        stepID: step.id,
+        ...(tagFields.parallelID === undefined ? {} : { parallelID: tagFields.parallelID }),
+      },
+    ),
+  )) {
     yield { type: "step.event", workflowID: workflow.id, stepID: step.id, event, ...tagFields };
     if (event.type === "run.completed") {
       result = event.result;
@@ -695,7 +714,7 @@ async function* executeVerify(
 
   let capabilities: CapabilitySet | undefined;
   try {
-    capabilities = resolveCapabilities(verify, input, promptContext);
+    capabilities = resolveCapabilities(verify, input, promptContext, knownBrokeredTools(foundry));
   } catch (error) {
     const failure = capabilityFailure(workflow, verify, error);
     yield {
@@ -768,6 +787,11 @@ async function* executeVerify(
     budget: verify.budget,
     capabilities,
     concurrency: verify.concurrency ?? 4,
+    sinkContext: {
+      workflowID: workflow.id,
+      stepID: verify.id,
+      ...(tagFields.parallelID === undefined ? {} : { parallelID: tagFields.parallelID }),
+    },
     onFindingCompleted: (event) => {
       queue.push({
         type: "verify.finding.completed",
@@ -1200,6 +1224,17 @@ async function runBranch(
  * predicate is false.
  */
 export async function* streamWorkflow(
+  foundry: Foundry,
+  workflow: WorkflowDescriptor,
+  input: WorkflowInput,
+): AsyncIterable<WorkflowEvent> {
+  for await (const event of streamWorkflowInternal(foundry, workflow, input)) {
+    dispatchSink(foundry, { scope: "workflow", event });
+    yield event;
+  }
+}
+
+async function* streamWorkflowInternal(
   foundry: Foundry,
   workflow: WorkflowDescriptor,
   input: WorkflowInput,

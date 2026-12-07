@@ -5,6 +5,8 @@ import type { FoundryConfig, HostCaptureOptions, RuntimeOptions } from "../confi
 import { defineAgent } from "../descriptors/agent";
 import { defineModelPolicy, type ModelPolicy } from "../descriptors/model";
 import { defineTool, type ToolDescriptor } from "../descriptors/tool";
+import type { FoundryPlugin } from "../plugins/contract";
+import { resolvePlugins } from "../plugins/resolve";
 import { FoundryError, isFoundryError } from "../runtime/errors";
 import { MAX_HOST_CAPTURE_TIMEOUT_MS } from "../runtime/hostCapture";
 import { resolveRetryConfig, type RetryConfig } from "../runtime/resilience";
@@ -31,6 +33,7 @@ const CONFIG_KEYS = new Set(
     modelPolicy: true,
     agents: true,
     tools: true,
+    plugins: true,
     runtime: true,
     retry: true,
     validateModels: true,
@@ -266,6 +269,21 @@ function validateConfig(value: unknown, path: string): FoundryConfig {
     }
   }
 
+  let plugins: FoundryConfig["plugins"];
+  if (value.plugins !== undefined) {
+    if (!Array.isArray(value.plugins)) {
+      invalid(`Foundry config "${path}" has an invalid "plugins" value`);
+    }
+    try {
+      plugins = resolvePlugins(value.plugins as FoundryPlugin[], {
+        mode: runtime?.mode ?? "embedded",
+        customToolNames: (tools ?? []).map((tool) => tool.name),
+      }).plugins;
+    } catch (error) {
+      invalidValue(path, '"plugins" entry', error);
+    }
+  }
+
   let retry: FoundryConfig["retry"];
   if (value.retry !== undefined) {
     try {
@@ -283,6 +301,7 @@ function validateConfig(value: unknown, path: string): FoundryConfig {
     modelPolicy,
     ...(agents === undefined ? {} : { agents }),
     ...(tools === undefined ? {} : { tools }),
+    ...(plugins === undefined ? {} : { plugins }),
     ...(runtime === undefined ? {} : { runtime }),
     ...(retry === undefined ? {} : { retry }),
     ...(value.validateModels === undefined
@@ -298,9 +317,9 @@ function validateConfig(value: unknown, path: string): FoundryConfig {
  * `process.cwd()`); parent directories are not searched. The file must
  * default-export a {@link FoundryConfig}, usually via `defineConfig`. A relative
  * `agents` directory is resolved against the config file. The loader validates
- * the model policy, inline agents and tools, runtime options, retry policy and
- * `validateModels`. The module is imported once per process by Node's module
- * cache.
+ * the model policy, inline agents and tools, plugins, runtime options, retry
+ * policy and `validateModels`. The module is imported once per process by
+ * Node's module cache.
  *
  * `.ts`/`.mts`/`.mjs` configs are ESM; a `.js` config follows the nearest
  * package's module type. Node's built-in TypeScript stripping loads `.ts`

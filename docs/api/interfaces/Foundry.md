@@ -18,7 +18,7 @@ The runtime handle: run/stream agents over the configured catalog and model poli
 
 ### mode
 
-> `readonly` **mode**: `"isolated"` \| `"embedded"` \| `"client"`
+> `readonly` **mode**: `"embedded"` \| `"client"` \| `"isolated"`
 
 The configured runtime mode.
 

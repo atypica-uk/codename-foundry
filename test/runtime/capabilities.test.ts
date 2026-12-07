@@ -46,6 +46,18 @@ describe("validateCapabilities", () => {
     expect(validateCapabilities({ tools: ["patch", "cd"] })).toEqual({ tools: ["patch", "cd"] });
   });
 
+  it("accepts configured brokered names only with knownTools", () => {
+    expect(
+      validateCapabilities({ tools: ["lookup"] }, { knownTools: ["lookup"] }),
+    ).toEqual({ tools: ["lookup"] });
+    expect(
+      validateCapabilities({ tools: ["read", "lookup"] }, { knownTools: ["lookup"] }),
+    ).toEqual({ tools: ["read", "lookup"] });
+    expectInvalid(() => validateCapabilities({ tools: ["lookup"] }));
+    expectInvalid(() => validateCapabilities({ tools: ["lookup"] }, { knownTools: ["other"] }));
+    expect(KNOWN_TOOLS).not.toContain("lookup");
+  });
+
   it("rejects non-object inputs", () => {
     for (const input of [undefined, null, "read", 42, true, [], ["read"]]) {
       expectInvalid(() => validateCapabilities(input));

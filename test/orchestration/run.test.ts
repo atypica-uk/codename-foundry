@@ -6,6 +6,13 @@ import type { VerifyResult } from "../../src/orchestration/verify";
 import { defineAgent } from "../../src/descriptors/agent";
 import { FoundryError } from "../../src/runtime/errors";
 import type { Foundry } from "../../src/runtime/foundry";
+import { createSinkDispatcher } from "../../src/plugins/dispatcher";
+import type { SinkEvent } from "../../src/plugins/contract";
+import {
+  BROKERED_TOOL_NAMES,
+  SINK_DISPATCH,
+  readSinkContext,
+} from "../../src/plugins/sinkContext";
 import type { FoundryEvent, RunInput, RunResult, RunUsage } from "../../src/runtime/events";
 import type { CapabilitySet } from "../../src/runtime/capabilities";
 import type { RepoState } from "../../src/runtime/repoState";
@@ -139,6 +146,8 @@ interface FakeFoundryOptions {
   agents?: string[];
   stream?: FakeStreamHandler | Record<string, FakeStreamHandler>;
   run?: (agent: string, input: RunInput, call: number) => Promise<RunResult>;
+  sink?: (event: SinkEvent) => void;
+  brokeredToolNames?: readonly string[];
 }
 
 function fakeFoundry(
@@ -210,6 +219,15 @@ function fakeFoundry(
     },
     close: async () => {},
   };
+  if (options.sink !== undefined) {
+    (foundry as Foundry & { [SINK_DISPATCH]?: (event: SinkEvent) => void })[SINK_DISPATCH] =
+      options.sink;
+  }
+  if (options.brokeredToolNames !== undefined) {
+    (
+      foundry as Foundry & { [BROKERED_TOOL_NAMES]?: readonly string[] }
+    )[BROKERED_TOOL_NAMES] = options.brokeredToolNames;
+  }
   return { foundry, prompts, capabilities, captures, budgets, calls, runs, commandCalls, commandCounts };
 }
 
@@ -4310,5 +4328,142 @@ describe("streamWorkflow verify", () => {
     expect(result?.output).toEqual(aggregate);
     expect(result?.artifacts.verified).toEqual(aggregate);
     expect(result?.usage).toMatchObject({ totalTokens: 2, turns: 2, reported: true });
+  });
+});
+
+describe("plugin workflow sinks", () => {
+  function workflowWithStep(capabilities?: CapabilitySet) {
+    return defineWorkflow({
+      id: "wf",
+      steps: [
+        {
+          id: "step",
+          agent: "agent-a",
+          produces: { name: "out" },
+          prompt: () => "x",
+          ...(capabilities !== undefined ? { capabilities } : {}),
+        },
+      ],
+    });
+  }
+
+  it("dispatches workflow events in order", async () => {
+    const seen: SinkEvent[] = [];
+    const workflow = workflowWithStep();
+    const { foundry } = fakeFoundry(
+      { "agent-a": completed("A") },
+      { sink: (event) => seen.push(event) },
+    );
+
+    const events: WorkflowEvent[] = [];
+    for await (const event of streamWorkflow(foundry, workflow, { prompt: "go" })) {
+      events.push(event);
+    }
+
+    expect(seen.map((entry) => entry.scope)).toEqual(events.map(() => "workflow"));
+    expect(seen.map((entry) => entry.event)).toEqual(events);
+  });
+
+  it("attaches workflow and step context to a step run", async () => {
+    const workflow = workflowWithStep();
+    const { foundry, calls } = fakeFoundry({ "agent-a": completed("A") });
+
+    await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(readSinkContext(calls[0]!.input)).toEqual({
+      workflowID: "wf",
+      stepID: "step",
+    });
+  });
+
+  it("attaches the parallel branch id to a branch run", async () => {
+    const workflow = defineWorkflow({
+      id: "wf",
+      steps: [
+        {
+          type: "parallel",
+          id: "group",
+          steps: [
+            { id: "a", agent: "agent-a", produces: { name: "one" }, prompt: () => "a" },
+            { id: "b", agent: "agent-b", produces: { name: "two" }, prompt: () => "b" },
+          ],
+        },
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({
+      "agent-a": completed("A"),
+      "agent-b": completed("B"),
+    });
+
+    await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    const contexts = calls.map((call) => readSinkContext(call.input));
+    expect(contexts).toContainEqual({ workflowID: "wf", stepID: "a", parallelID: "group" });
+    expect(contexts).toContainEqual({ workflowID: "wf", stepID: "b", parallelID: "group" });
+  });
+
+  it("attaches the verify id to a verifier run", async () => {
+    const workflow = defineWorkflow({
+      id: "wf",
+      steps: [
+        {
+          type: "verify",
+          id: "check",
+          agent: "verifier",
+          findings: () => ["a finding"],
+          produces: { name: "verified" },
+        },
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({
+      verifier: [verdictEvent("confirmed", "real")],
+    });
+
+    await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(readSinkContext(calls[0]!.input)).toEqual({
+      workflowID: "wf",
+      stepID: "check",
+    });
+  });
+
+  it("validates step capabilities against configured brokered tools", async () => {
+    const workflow = workflowWithStep({ tools: ["lookup"] });
+    const configured = fakeFoundry(
+      { "agent-a": completed("A") },
+      { brokeredToolNames: ["lookup"] },
+    );
+
+    const result = await runWorkflow(configured.foundry, workflow, { prompt: "go" });
+    expect(result.output).toBe("A");
+
+    const unconfigured = fakeFoundry({ "agent-a": completed("A") });
+    await expect(
+      runWorkflow(unconfigured.foundry, workflow, { prompt: "go" }),
+    ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+  });
+
+  it("keeps the workflow alive when a sink throws", async () => {
+    const dispatcher = createSinkDispatcher([
+      {
+        pluginID: "atypica.test",
+        sink: {
+          id: "thrower",
+          onEvent: () => {
+            throw new Error("boom");
+          },
+          onError: () => {},
+        },
+      },
+    ]);
+    const workflow = workflowWithStep();
+    const { foundry } = fakeFoundry(
+      { "agent-a": completed("A") },
+      { sink: dispatcher.emit },
+    );
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.output).toBe("A");
   });
 });

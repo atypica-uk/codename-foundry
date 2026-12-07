@@ -43,6 +43,9 @@ otherwise.
 - Foundry's own code: descriptors, the bridge plugin, runtime and orchestration,
   loaders and default configurations, including project config loading
   (`loadFoundryConfig`).
+- The plugin contract (`definePlugin` and `plugins` validation) and host-side
+  event sink delivery, including mode support, error isolation and close
+  semantics.
 - The isolated executor: configuration validation, container lifecycle and the
   orphan reaper, the guard plugin, the per-turn capability control channel and
   state, repository-state capture (the container module and CLI, the control
@@ -70,6 +73,9 @@ otherwise.
 - Vulnerabilities in OpenCode, model providers, models or third-party plugins;
   report those upstream. Flaws in how Foundry loads or constrains them remain
   in scope.
+- A plugin's own credentials, network egress and export destinations. Plugins
+  are trusted host code; flaws in how Foundry validates, delivers or closes them
+  remain in scope.
 - Vulnerabilities in Docker/Podman, the container daemon or the host kernel.
   Flaws in how Foundry configures containers remain in scope.
 - A malicious or compromised `image` or `containerCommand` chosen by the caller:
@@ -115,6 +121,18 @@ their output is sensitive.
 **Client.** Foundry connects to a remote OpenCode server. Local `tools` and
 `permissions` are inert; the remote server's configuration runs, and its
 isolation and credentials are the operator's responsibility.
+
+**Plugins.** `plugins` are imported host code, trusted only if you trust their
+source. `definePlugin` validates ids, sections, API version, provider routes,
+brokered-tool shapes and event sinks; `resolvePlugins` rejects duplicate or
+shadowed names and unsupported mode/section pairs before a host or container
+starts. Event sinks run synchronously in the host process in every mode, receive
+text deltas, tool input and results, artifacts and usage, and may export them
+anywhere the host can reach. A throwing sink is isolated to `onError`, cannot
+fail a run, and is closed with a bounded timeout. Provider routes and brokered
+tools are reserved for later work (#127/#128) and are rejected in isolated mode
+until implemented. Review and pin plugin packages; a plugin's own credentials,
+egress and export destinations are its trust decision, not a Foundry boundary.
 
 In embedded and client modes, opt-in budgets and the usage record include
 descendant/subagent sessions when the host exposes a session list. Descendants

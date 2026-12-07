@@ -65,6 +65,7 @@ await foundry.close();
 - [Workflows](https://github.com/atypica-uk/foundry/blob/main/docs/guide/workflows.md)
 - [Control flow](https://github.com/atypica-uk/foundry/blob/main/docs/guide/control-flow.md)
 - [Runtime](https://github.com/atypica-uk/foundry/blob/main/docs/guide/runtime.md)
+- [Plugins](https://github.com/atypica-uk/foundry/blob/main/docs/guide/plugins.md)
 - [Agent library](https://github.com/atypica-uk/foundry/blob/main/docs/guide/agent-library.md)
 - [API reference](https://github.com/atypica-uk/foundry/blob/main/docs/api/README.md)
 

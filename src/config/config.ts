@@ -1,6 +1,7 @@
 import type { AgentDescriptor } from "../descriptors/agent";
 import type { ModelPolicy } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
+import type { FoundryPlugin } from "../plugins/contract";
 import type { RetryConfig } from "../runtime/resilience";
 
 /** Options for the credential-free container runtime; the agent has no network and uses an executor-owned Unix-socket IPC directory. */
@@ -44,6 +45,8 @@ export interface FoundryConfig {
   modelPolicy: ModelPolicy;
   agents?: AgentsConfig;
   tools?: ToolDescriptor[];
+  /** Host-side plugin extensions; provider routes and brokered tools are isolated-only. */
+  plugins?: FoundryPlugin[];
   runtime?: RuntimeOptions;
   /** Check every configured model against the host before the first run in a directory. Defaults to `true`. */
   validateModels?: boolean;

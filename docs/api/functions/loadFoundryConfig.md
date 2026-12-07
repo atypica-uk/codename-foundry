@@ -14,9 +14,9 @@ With no `path`, the default filenames are tried in `cwd` (default
 `process.cwd()`); parent directories are not searched. The file must
 default-export a [FoundryConfig](../interfaces/FoundryConfig.md), usually via `defineConfig`. A relative
 `agents` directory is resolved against the config file. The loader validates
-the model policy, inline agents and tools, runtime options, retry policy and
-`validateModels`. The module is imported once per process by Node's module
-cache.
+the model policy, inline agents and tools, plugins, runtime options, retry
+policy and `validateModels`. The module is imported once per process by
+Node's module cache.
 
 `.ts`/`.mts`/`.mjs` configs are ESM; a `.js` config follows the nearest
 package's module type. Node's built-in TypeScript stripping loads `.ts`

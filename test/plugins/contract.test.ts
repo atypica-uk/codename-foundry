@@ -1,0 +1,387 @@
+import { describe, expect, it } from "vitest";
+import {
+  PLUGIN_API_VERSION,
+  type BrokeredTool,
+  type CredentialSource,
+  type EventSink,
+  type FoundryPlugin,
+  type ProviderAuth,
+  type ProviderRoute,
+} from "../../src/plugins/contract";
+import { definePlugin } from "../../src/plugins/definePlugin";
+import { FoundryError } from "../../src/runtime/errors";
+
+function sink(overrides: Partial<EventSink> = {}): EventSink {
+  return { id: "s", onEvent() {}, ...overrides };
+}
+
+function plugin(overrides: Partial<FoundryPlugin> = {}): FoundryPlugin {
+  return { id: "atypica.test", apiVersion: 1, sinks: [sink()], ...overrides };
+}
+
+function expectInvalid(fn: () => unknown, pattern?: RegExp): void {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(FoundryError);
+    expect((error as FoundryError).code).toBe("INVALID_DESCRIPTOR");
+    if (pattern) expect((error as Error).message).toMatch(pattern);
+    return;
+  }
+  throw new Error("expected definePlugin to throw");
+}
+
+describe("plugin contract", () => {
+  it("exposes contract version 1", () => {
+    expect(PLUGIN_API_VERSION).toBe(1);
+  });
+
+  it("returns the same plugin object", () => {
+    const input = plugin();
+    expect(definePlugin(input)).toBe(input);
+  });
+
+  it("accepts a minimal sinks-only plugin", () => {
+    expect(() => definePlugin(plugin())).not.toThrow();
+  });
+
+  it("rejects a missing or empty id", () => {
+    expectInvalid(() => definePlugin(plugin({ id: "" })), /id/);
+    expectInvalid(() => definePlugin(plugin({ id: "Bad ID" })), /id/);
+  });
+
+  it("rejects an unknown apiVersion", () => {
+    expectInvalid(
+      () => definePlugin({ ...plugin(), apiVersion: 2 } as unknown as FoundryPlugin),
+      /apiVersion/,
+    );
+  });
+
+  it("names the plugin and supported version for an unknown apiVersion", () => {
+    try {
+      definePlugin({ ...plugin(), apiVersion: 2 } as unknown as FoundryPlugin);
+    } catch (error) {
+      expect((error as Error).message).toContain("atypica.test");
+      expect((error as Error).message).toContain("supported versions: 1");
+      return;
+    }
+    throw new Error("expected definePlugin to throw");
+  });
+
+  it("rejects a plugin with no declared section", () => {
+    expectInvalid(() => definePlugin({ id: "atypica.test", apiVersion: 1 }), /section/);
+  });
+
+  it("rejects an empty section", () => {
+    expectInvalid(() => definePlugin(plugin({ sinks: [] })), /sink/);
+  });
+
+  it("rejects duplicate sink ids within a plugin", () => {
+    expectInvalid(
+      () => definePlugin(plugin({ sinks: [sink({ id: "dup" }), sink({ id: "dup" })] })),
+      /duplicate|dup/i,
+    );
+  });
+
+  it("rejects a sink without onEvent", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          plugin({ sinks: [{ id: "s" } as unknown as EventSink] }),
+        ),
+      /onEvent/,
+    );
+  });
+
+  it("rejects an unknown sink scope", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          plugin({ sinks: [sink({ scopes: ["nope"] as unknown as EventSink["scopes"] })] }),
+        ),
+      /scope/,
+    );
+  });
+
+  it("rejects a non-string sink type filter", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          plugin({ sinks: [sink({ types: [1 as unknown as string] })] }),
+        ),
+      /type/,
+    );
+  });
+
+  it("rejects unknown plugin keys", () => {
+    expectInvalid(
+      () => definePlugin({ ...plugin(), extra: true } as unknown as FoundryPlugin),
+      /unknown|extra/i,
+    );
+  });
+
+  it("rejects unknown sink keys", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          plugin({ sinks: [{ ...sink(), extra: true } as unknown as EventSink] }),
+        ),
+      /unknown|extra/i,
+    );
+  });
+});
+
+function route(overrides: Partial<ProviderRoute> = {}): ProviderRoute {
+  return {
+    providerID: "custom",
+    baseURL: "https://api.example.com/v1",
+    modelPaths: ["/chat/completions"],
+    auth: { type: "bearer" },
+    credential: "key",
+    ...overrides,
+  };
+}
+
+function tool(overrides: Partial<BrokeredTool> = {}): BrokeredTool {
+  return {
+    name: "lookup",
+    description: "Look something up.",
+    input: { type: "object" },
+    execute: async () => ({ content: "ok" }),
+    ...overrides,
+  };
+}
+
+function pluginWithRoutes(routes: ProviderRoute[]): FoundryPlugin {
+  return { id: "atypica.route", apiVersion: 1, providerRoutes: routes };
+}
+
+function pluginWithTools(tools: BrokeredTool[]): FoundryPlugin {
+  return { id: "atypica.tool", apiVersion: 1, brokeredTools: tools };
+}
+
+describe("provider route validation", () => {
+  it("accepts bearer, header, query, none and token-source routes", () => {
+    const routes: ProviderRoute[] = [
+      route(),
+      route({
+        providerID: "header",
+        auth: {
+          type: "header",
+          header: "x-api-key",
+          headers: { "anthropic-version": "2023-06-01" },
+        },
+      }),
+      route({ providerID: "query", auth: { type: "query", parameter: "key" } }),
+      route({ providerID: "none", auth: { type: "none" }, credential: undefined }),
+      route({
+        providerID: "refresh",
+        credential: { getToken: async () => ({ token: "t" }) },
+      }),
+    ];
+    expect(() => definePlugin(pluginWithRoutes(routes))).not.toThrow();
+  });
+
+  it("rejects an invalid provider id", () => {
+    expectInvalid(() => definePlugin(pluginWithRoutes([route({ providerID: "bad id" })])), /providerID/);
+  });
+
+  it("rejects unix sockets and non-http base URLs", () => {
+    expectInvalid(
+      () => definePlugin(pluginWithRoutes([route({ baseURL: "unix:/tmp/x" })])),
+      /baseURL|http/,
+    );
+  });
+
+  it("rejects base URLs with a query, fragment or embedded credentials", () => {
+    for (const baseURL of [
+      "https://api.example.com/v1?q=1",
+      "https://api.example.com/v1#frag",
+      "https://user:pass@api.example.com/v1",
+    ]) {
+      expectInvalid(() => definePlugin(pluginWithRoutes([route({ baseURL })])), /baseURL/);
+    }
+  });
+
+  it("rejects empty model paths", () => {
+    expectInvalid(
+      () => definePlugin(pluginWithRoutes([route({ modelPaths: [] })])),
+      /modelPaths/,
+    );
+  });
+
+  it("requires a credential for non-none auth", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithRoutes([route({ auth: { type: "bearer" }, credential: undefined })]),
+        ),
+      /credential/,
+    );
+  });
+
+  it("rejects a credential with none auth", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithRoutes([
+            route({ auth: { type: "none" } as ProviderAuth, credential: "key" }),
+          ]),
+        ),
+      /credential/,
+    );
+  });
+
+  it("requires header and query auth fields", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithRoutes([
+            route({ auth: { type: "header" } as unknown as ProviderAuth }),
+          ]),
+        ),
+      /header/,
+    );
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithRoutes([
+            route({ auth: { type: "query" } as unknown as ProviderAuth }),
+          ]),
+        ),
+      /parameter/,
+    );
+  });
+
+  it("rejects empty static credentials and non-function token sources", () => {
+    expectInvalid(
+      () => definePlugin(pluginWithRoutes([route({ credential: "" })])),
+      /credential/,
+    );
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithRoutes([
+            route({
+              credential: { getToken: "nope" } as unknown as CredentialSource,
+            }),
+          ]),
+        ),
+      /getToken/,
+    );
+  });
+
+  it("rejects OAuth-shaped static credentials", () => {
+    for (const credential of [
+      "oauth:token",
+      "oauth2:token",
+      JSON.stringify({ access_token: "token" }),
+      JSON.stringify({ refresh_token: "token", client_id: "id" }),
+    ]) {
+      expectInvalid(
+        () => definePlugin(pluginWithRoutes([route({ credential })])),
+        /oauth/i,
+      );
+    }
+  });
+});
+
+describe("brokered tool validation", () => {
+  it("accepts minimal, namespaced, egress and bounded tools", () => {
+    const tools: BrokeredTool[] = [
+      tool(),
+      tool({ name: "namespaced", namespace: "docs" }),
+      tool({
+        name: "egress",
+        egress: { hosts: ["docs.example.com"], methods: ["GET"] },
+      }),
+      tool({
+        name: "bounded",
+        timeoutMs: 300_000,
+        maxInputBytes: 1_048_576,
+        maxOutputBytes: 4_194_304,
+      }),
+    ];
+    expect(() => definePlugin(pluginWithTools(tools))).not.toThrow();
+  });
+
+  it("rejects an invalid tool name", () => {
+    expectInvalid(() => definePlugin(pluginWithTools([tool({ name: "bad name" })])), /name/);
+  });
+
+  it("rejects an empty description", () => {
+    expectInvalid(
+      () => definePlugin(pluginWithTools([tool({ description: "" })])),
+      /description/,
+    );
+  });
+
+  it("rejects a non-object input schema", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithTools([tool({ input: [] as unknown as BrokeredTool["input"] })]),
+        ),
+      /input/,
+    );
+  });
+
+  it("rejects a non-function execute", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithTools([
+            tool({ execute: "nope" as unknown as BrokeredTool["execute"] }),
+          ]),
+        ),
+      /execute/,
+    );
+  });
+
+  it("rejects an invalid namespace", () => {
+    expectInvalid(
+      () => definePlugin(pluginWithTools([tool({ namespace: "bad namespace" })])),
+      /namespace/,
+    );
+  });
+
+  it("rejects invalid egress hosts", () => {
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithTools([tool({ egress: { hosts: [] } })]),
+        ),
+      /hosts/,
+    );
+    expectInvalid(
+      () =>
+        definePlugin(
+          pluginWithTools([
+            tool({ egress: { hosts: [1 as unknown as string] } }),
+          ]),
+        ),
+      /hosts/,
+    );
+  });
+
+  it("rejects out-of-range bounds", () => {
+    for (const timeoutMs of [0, 300_001, 1.5]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ timeoutMs })])),
+        /timeoutMs/,
+      );
+    }
+    for (const maxInputBytes of [0, 1_048_577]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ maxInputBytes })])),
+        /maxInputBytes/,
+      );
+    }
+    for (const maxOutputBytes of [0, 4_194_305]) {
+      expectInvalid(
+        () => definePlugin(pluginWithTools([tool({ maxOutputBytes })])),
+        /maxOutputBytes/,
+      );
+    }
+  });
+});

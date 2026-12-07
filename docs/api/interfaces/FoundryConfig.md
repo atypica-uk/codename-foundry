@@ -42,6 +42,14 @@ The top-level configuration for `createFoundry`.
 
 ***
 
+### plugins?
+
+> `optional` **plugins?**: [`FoundryPlugin`](FoundryPlugin.md)[]
+
+Host-side plugin extensions; provider routes and brokered tools are isolated-only.
+
+***
+
 ### retry?
 
 > `optional` **retry?**: `Partial`\<[`RetryConfig`](RetryConfig.md)\>

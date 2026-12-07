@@ -14,6 +14,10 @@ import type { Attachment, RunInput, RunResult, RunUsage } from "../runtime/event
 import { FoundryError, normalizeError } from "../runtime/errors";
 import type { Foundry } from "../runtime/foundry";
 import { addRunUsage, emptyRunUsage, usageToJson } from "../runtime/usage";
+import {
+  withSinkContext,
+  type SinkContext,
+} from "../plugins/sinkContext";
 import type { Json } from "../types";
 import { parseArtifact } from "./artifacts";
 import type { WorkflowContext } from "./workflow";
@@ -96,6 +100,8 @@ export interface RunVerifiersInput {
   budget?: Budget;
   capabilities?: CapabilitySet;
   concurrency: number;
+  /** Hidden workflow context for the sink dispatcher. */
+  sinkContext?: SinkContext;
   onFindingCompleted?: (event: VerifyFindingEvent) => void;
 }
 
@@ -440,7 +446,13 @@ async function runPool(
         ...(input.capabilities !== undefined ? { capabilities: input.capabilities } : {}),
       };
 
-      const observation = await observeRun(input.foundry, input.agent, runInput);
+      const observation = await observeRun(
+        input.foundry,
+        input.agent,
+        input.sinkContext === undefined
+          ? runInput
+          : withSinkContext(runInput, input.sinkContext),
+      );
       if (observation.usage !== undefined) {
         usage = addRunUsage(usage, observation.usage);
         onUsage(usage);

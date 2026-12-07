@@ -1016,8 +1016,12 @@ const result = await foundry.run("assistant", {
 
 ## See also
 
+- [Plugins](plugins.md) — host-side event sinks, provider routes and brokered tools
 - [API reference: `createFoundry`](../api/functions/createFoundry.md)
 - [API reference: `FoundryConfig`](../api/interfaces/FoundryConfig.md)
+- [API reference: `definePlugin`](../api/functions/definePlugin.md)
+- [API reference: `FoundryPlugin`](../api/interfaces/FoundryPlugin.md)
+- [API reference: `EventSink`](../api/interfaces/EventSink.md)
 - [API reference: `IsolatedRuntimeOptions`](../api/interfaces/IsolatedRuntimeOptions.md)
 - [API reference: `FoundryEvent`](../api/type-aliases/FoundryEvent.md)
 - [API reference: `FoundryError`](../api/classes/FoundryError.md)

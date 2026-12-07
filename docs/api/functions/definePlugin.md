@@ -1,0 +1,27 @@
+[**@atypica/foundry**](../README.md)
+
+***
+
+[@atypica/foundry](../README.md) / definePlugin
+
+# Function: definePlugin()
+
+> **definePlugin**(`plugin`): [`FoundryPlugin`](../interfaces/FoundryPlugin.md)
+
+Validates and returns a plugin unchanged.
+
+Throws `FoundryError("INVALID_DESCRIPTOR")` for an unsupported `apiVersion`,
+a malformed id, unknown keys, a plugin with no section, an empty section, a
+duplicate sink id, a malformed sink, an OAuth-shaped static credential, or a
+malformed provider-route or brokered-tool entry. Cross-plugin duplicate and
+shadowing checks, and runtime mode support, are resolved by `resolvePlugins`.
+
+## Parameters
+
+### plugin
+
+[`FoundryPlugin`](../interfaces/FoundryPlugin.md)
+
+## Returns
+
+[`FoundryPlugin`](../interfaces/FoundryPlugin.md)
