@@ -11,11 +11,11 @@
   "packageManager": "pnpm@9.15.9",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/atypica-uk/codename-foundry.git"
+    "url": "git+https://github.com/atypica-uk/foundry.git"
   },
-  "homepage": "https://github.com/atypica-uk/codename-foundry#readme",
+  "homepage": "https://github.com/atypica-uk/foundry#readme",
   "bugs": {
-    "url": "https://github.com/atypica-uk/codename-foundry/issues"
+    "url": "https://github.com/atypica-uk/foundry/issues"
   },
   "keywords": [
     "llm",

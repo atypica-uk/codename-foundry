@@ -17,7 +17,7 @@ there. There are no backports or long-term support branches.
 
 Use GitHub's **private security advisory** flow:
 
-<https://github.com/atypica-uk/codename-foundry/security/advisories/new>
+<https://github.com/atypica-uk/foundry/security/advisories/new>
 
 Do not open a public issue for a suspected vulnerability. Private reporting must
 be enabled by a repository maintainer; it is on the release checklist. If the
