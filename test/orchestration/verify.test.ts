@@ -95,6 +95,7 @@ function fakeFoundry(handler: Handler) {
     runCommand: async () => {
       throw new Error("not used");
     },
+    subscribeExecutor: () => () => {},
     stream: (agent, input) => {
       const call: FakeCall = { agent: String(agent), input, ordinal: calls.length };
       calls.push(call);

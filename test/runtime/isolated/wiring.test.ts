@@ -13,6 +13,7 @@ import type { CapabilitySet } from "../../../src/runtime/capabilities";
 import { DEFAULT_GATE_TIMEOUT_MS } from "../../../src/runtime/command";
 import { FoundryError } from "../../../src/runtime/errors";
 import { definePlugin } from "../../../src/plugins/definePlugin";
+import type { ExecutorEvent, FoundryPlugin, SinkEvent } from "../../../src/plugins/contract";
 import type { FoundryEvent, RunInput, RunUsage } from "../../../src/runtime/events";
 import { waitForReadiness } from "../../../src/runtime/isolated/container";
 import type { ResolvedIsolatedConfig } from "../../../src/runtime/isolated/config";
@@ -27,7 +28,7 @@ import type {
   ReadinessClient,
 } from "../../../src/runtime/isolated/executor";
 import { createUnixFetch, type UnixFetchOptions } from "../../../src/runtime/isolated/fetch";
-import { buildManifest } from "../../../src/runtime/isolated/manifest";
+import { buildManifest, type AgentManifest } from "../../../src/runtime/isolated/manifest";
 import type { RepoCapture, RepoState } from "../../../src/runtime/repoState";
 import type { Host } from "../../../src/runtime/runtime";
 
@@ -1783,5 +1784,114 @@ describe("plugin sink close (isolated)", () => {
     await foundry.close();
 
     expect(closed).toEqual(["s"]);
+  });
+});
+
+describe("executor event subscription", () => {
+  function isolatedConfig(plugins: FoundryPlugin[] = []) {
+    return {
+      modelPolicy: policy,
+      agents,
+      plugins,
+      runtime: {
+        mode: "isolated" as const,
+        workspace,
+        proxy: { credentials: { openai: "sk-test" } },
+      },
+    };
+  }
+
+  function factory(executor: Executor, emitted: ExecutorEvent[]) {
+    return (
+      _resolved: ResolvedIsolatedConfig,
+      _manifest: AgentManifest,
+      _content: string,
+      options?: { onEvent?: (event: ExecutorEvent) => void },
+    ) => {
+      for (const event of emitted) options?.onEvent?.(event);
+      return executor;
+    };
+  }
+
+  it("delivers boot events to public listeners and plugin sinks", async () => {
+    const { executor } = createFakeExecutor();
+    const sinkEvents: SinkEvent[] = [];
+    const plugin = definePlugin({
+      id: "atypica.exec",
+      apiVersion: 1,
+      sinks: [
+        {
+          id: "executor",
+          scopes: ["executor"],
+          onEvent: (event) => sinkEvents.push(event),
+        },
+      ],
+    });
+    const emitted: ExecutorEvent[] = [
+      { type: "executor.step.started", executorID: "exec", step: "agent" },
+      {
+        type: "executor.step.completed",
+        executorID: "exec",
+        step: "agent",
+        durationMs: 1,
+      },
+    ];
+    const foundry = await createFoundry(isolatedConfig([plugin]), {
+      __createExecutor: factory(executor, emitted),
+      __reapOrphans: async () => {},
+    });
+    const seen: ExecutorEvent[] = [];
+    foundry.subscribeExecutor((event) => seen.push(event));
+
+    await foundry.runCommand({ command: "true", directory: workspace });
+
+    expect(seen.some((event) => event.step === "reap")).toBe(true);
+    expect(seen.some((event) => event.step === "agent")).toBe(true);
+    expect(sinkEvents.some((event) => event.scope === "executor")).toBe(true);
+    await foundry.close();
+  });
+
+  it("isolates a throwing listener and does not replay past events", async () => {
+    const { executor } = createFakeExecutor();
+    const emitted: ExecutorEvent[] = [
+      { type: "executor.step.started", executorID: "exec", step: "agent" },
+    ];
+    const foundry = await createFoundry(isolatedConfig(), {
+      __createExecutor: factory(executor, emitted),
+      __reapOrphans: async () => {},
+    });
+    const seen: ExecutorEvent[] = [];
+    foundry.subscribeExecutor(() => {
+      throw new Error("listener boom");
+    });
+    foundry.subscribeExecutor((event) => seen.push(event));
+
+    await foundry.runCommand({ command: "true", directory: workspace });
+
+    expect(seen.length).toBeGreaterThan(0);
+    const late: ExecutorEvent[] = [];
+    foundry.subscribeExecutor((event) => late.push(event));
+    await foundry.runCommand({ command: "true", directory: workspace });
+    expect(late).toHaveLength(0);
+    await foundry.close();
+  });
+
+  it("stops delivery after unsubscribe", async () => {
+    const { executor } = createFakeExecutor();
+    const emitted: ExecutorEvent[] = [
+      { type: "executor.step.started", executorID: "exec", step: "agent" },
+    ];
+    const foundry = await createFoundry(isolatedConfig(), {
+      __createExecutor: factory(executor, emitted),
+      __reapOrphans: async () => {},
+    });
+    const seen: ExecutorEvent[] = [];
+    const unsubscribe = foundry.subscribeExecutor((event) => seen.push(event));
+    unsubscribe();
+
+    await foundry.runCommand({ command: "true", directory: workspace });
+
+    expect(seen).toHaveLength(0);
+    await foundry.close();
   });
 });

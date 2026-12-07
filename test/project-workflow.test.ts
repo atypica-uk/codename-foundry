@@ -64,6 +64,7 @@ function scriptedFoundry(options: {
     runCommand: async () => {
       throw new Error("not used");
     },
+    subscribeExecutor: () => () => {},
     stream: (agent, input: RunInput) => {
       const id = String(agent);
       calls[id] = (calls[id] ?? 0) + 1;

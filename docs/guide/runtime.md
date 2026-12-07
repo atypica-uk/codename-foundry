@@ -689,6 +689,33 @@ before moving to the next candidate model; it names the failed `from` model, the
 `to` model and the error. Both events can precede `run.started` for a
 prepare-phase failure.
 
+### Executor events
+
+An isolated runtime boots lazily on the first run or command. Subscribe to its
+boot timeline with `foundry.subscribeExecutor`:
+
+```ts
+const unsubscribe = foundry.subscribeExecutor((event) => {
+  if (event.type === "executor.step.completed") {
+    console.log(event.step, event.durationMs);
+  }
+});
+
+// later
+unsubscribe();
+```
+
+`ExecutorEvent` covers the boot steps `image`, `reap`, `network`, `proxy`,
+`agent` and `readiness`: `executor.step.started` and
+`executor.step.completed` carry the step and duration, and
+`executor.step.failed` also carries the `FoundryError` that failed the boot.
+Events also reach plugin sinks with scope `"executor"`.
+
+Subscriptions are live-only: events emitted before `subscribeExecutor` are not
+replayed, a listener error is swallowed and cannot fail the boot, and
+`Foundry.close()` clears the listeners. `control` and `models` are reserved for
+finer readiness instrumentation; readiness currently covers them.
+
 ## How a run ends
 
 OpenCode's execution events are authoritative for whether a run succeeded,

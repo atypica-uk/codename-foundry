@@ -42,6 +42,7 @@ function scriptedFoundry(options: {
     runCommand: async () => {
       throw new Error("not used");
     },
+    subscribeExecutor: () => () => {},
     stream: (agent, input) => {
       const id = String(agent);
       (prompts[id] ??= []).push(input.prompt);

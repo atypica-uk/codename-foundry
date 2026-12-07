@@ -96,6 +96,13 @@ export interface Foundry {
   stream(agent: AgentDescriptor | string, input: RunInput): AsyncIterable<FoundryEvent>;
   /** Runs a command in the runtime's trust domain. */
   runCommand(input: CommandInput): Promise<CommandResult>;
+  /**
+   * Subscribes to isolated executor boot-step events. Returns an unsubscribe
+   * function. Listeners are live-only: events emitted before the subscription
+   * are not replayed, listener errors are swallowed, and no event is delivered
+   * after `close()`.
+   */
+  subscribeExecutor(listener: (event: ExecutorEvent) => void): () => void;
   close(): Promise<void>;
 }
 
@@ -459,8 +466,16 @@ export async function createFoundry(
   });
   const sinkDispatcher = createSinkDispatcher(resolvedPlugins.sinks);
   const brokeredToolNames = resolvedPlugins.brokeredToolNames;
+  let closed = false;
+  const executorListeners = new Set<(event: ExecutorEvent) => void>();
   const emitExecutorEvent = (event: ExecutorEvent): void => {
+    if (closed) return;
     sinkDispatcher.emit({ scope: "executor", event });
+    for (const listener of [...executorListeners]) {
+      try {
+        listener(event);
+      } catch {}
+    }
   };
 
   let isolated: ResolvedIsolatedConfig | undefined;
@@ -502,7 +517,6 @@ export async function createFoundry(
   let executorPromise: Promise<BootedExecutor> | undefined;
   let executorGeneration = 0;
   let controlClient: ControlClient | undefined;
-  let closed = false;
   let reapedOrphans = false;
 
   function isolatedClosed(): FoundryError {
@@ -1823,12 +1837,21 @@ export async function createFoundry(
     return { ...output, cwd };
   }
 
+  function subscribeExecutor(listener: (event: ExecutorEvent) => void): () => void {
+    if (closed) return () => {};
+    executorListeners.add(listener);
+    return () => {
+      executorListeners.delete(listener);
+    };
+  }
+
   return {
     agents: catalog,
     mode,
     run,
     stream,
     runCommand,
+    subscribeExecutor,
     async close() {
       if (closed) return;
       closed = true;
@@ -1852,6 +1875,7 @@ export async function createFoundry(
         }
         if (host) await host.close();
       } finally {
+        executorListeners.clear();
         await sinkDispatcher.close();
       }
     },
