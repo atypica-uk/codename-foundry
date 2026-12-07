@@ -49,7 +49,7 @@ const MAX_UNIX_SOCKET_PATH_BYTES = 100;
 
 /** The proxy-only credentials file inside the IPC directory and container. */
 const CREDENTIALS_SOCKET_DIR = "secrets";
-const CONTAINER_CREDENTIALS_FILE = "/run/foundry/secrets/credentials.json";
+const CONTAINER_CREDENTIALS_FILE = "/run/foundry-secrets/credentials.json";
 const CREDENTIAL_RESOLUTION_TIMEOUT_MS = 30_000;
 
 /** The workspace mount and readiness directory inside the agent container. */
@@ -761,7 +761,7 @@ function proxyRunArgs(
     "--mount",
     `type=bind,source=${socketsDir},destination=${CONTAINER_IPC_DIR}`,
     "--mount",
-    `type=bind,source=${secretsDir},destination=/run/foundry/secrets,readonly`,
+    `type=bind,source=${secretsDir},destination=/run/foundry-secrets,readonly`,
     "--env-file",
     envFile,
     "-e",

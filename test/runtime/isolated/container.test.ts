@@ -315,7 +315,7 @@ describe("startContainerSet", () => {
       "--mount",
       `type=bind,source=${socketsDir},destination=/run/foundry`,
       "--mount",
-      `type=bind,source=${path.join(container.ipcDir, "secrets")},destination=/run/foundry/secrets,readonly`,
+      `type=bind,source=${path.join(container.ipcDir, "secrets")},destination=/run/foundry-secrets,readonly`,
       "--env-file",
       envFile,
       "-e",
@@ -456,7 +456,7 @@ describe("startContainerSet", () => {
     expect(JSON.parse(envLines.FOUNDRY_ROUTES!)).toEqual(resolved.routes);
     expect(envLines.FOUNDRY_CREDENTIALS).toBeUndefined();
     expect(envLines.FOUNDRY_CREDENTIALS_FILE).toBe(
-      "/run/foundry/secrets/credentials.json",
+      "/run/foundry-secrets/credentials.json",
     );
     const secretsDir = path.join(container.ipcDir, "secrets");
     const credentialsFile = path.join(secretsDir, "credentials.json");
@@ -542,7 +542,7 @@ describe("startContainerSet", () => {
     );
     expect(env.FOUNDRY_CREDENTIALS).toBeUndefined();
     expect(env.FOUNDRY_CREDENTIALS_FILE).toBe(
-      "/run/foundry/secrets/credentials.json",
+      "/run/foundry-secrets/credentials.json",
     );
   });
 
