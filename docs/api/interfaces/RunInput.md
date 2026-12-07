@@ -75,3 +75,11 @@ policy or an agent descriptor.
 ### signal?
 
 > `optional` **signal?**: `AbortSignal`
+
+***
+
+### system?
+
+> `optional` **system?**: [`RunSystemInstruction`](RunSystemInstruction.md)
+
+Additional system instructions for this run; appended to the agent's system prompt.

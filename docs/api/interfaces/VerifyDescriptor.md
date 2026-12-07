@@ -100,6 +100,14 @@ Builds the scenario for one finding; the framework appends the reply suffix.
 
 ***
 
+### system?
+
+> `optional` **system?**: [`RunSystemInstruction`](RunSystemInstruction.md)
+
+Extra system instructions for each verifier run; append only.
+
+***
+
 ### type
 
 > **type**: `"verify"`

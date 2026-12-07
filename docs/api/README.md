@@ -43,6 +43,7 @@
 - [RetryConfig](interfaces/RetryConfig.md)
 - [RunInput](interfaces/RunInput.md)
 - [RunResult](interfaces/RunResult.md)
+- [RunSystemInstruction](interfaces/RunSystemInstruction.md)
 - [RunUsage](interfaces/RunUsage.md)
 - [SessionUsage](interfaces/SessionUsage.md)
 - [SessionUsageEntry](interfaces/SessionUsageEntry.md)
@@ -145,3 +146,4 @@
 - [validateBudget](functions/validateBudget.md)
 - [validateCapabilities](functions/validateCapabilities.md)
 - [validateRepoCapture](functions/validateRepoCapture.md)
+- [validateRunSystem](functions/validateRunSystem.md)

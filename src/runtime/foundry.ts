@@ -43,6 +43,11 @@ import {
   type SessionUsage,
 } from "./usage";
 import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
+import {
+  systemPrompt,
+  validateRunSystem,
+  type RunSystemInstruction,
+} from "./system";
 import { adaptClientToHost, createClient, createHost, type Host } from "./runtime";
 import {
   createBrokerSessionRegistry,
@@ -1190,6 +1195,19 @@ export async function createFoundry(
       durationMs: Date.now() - runStartedAt,
     });
     const tried: ConcreteModel[] = [];
+    let system: RunSystemInstruction | undefined;
+    if (input.system !== undefined) {
+      try {
+        system = validateRunSystem(input.system);
+      } catch (error) {
+        yield {
+          type: "run.failed",
+          error: normalizeError(error, "INVALID_DESCRIPTOR", "Invalid system instruction"),
+          usage: terminalUsage(),
+        };
+        return;
+      }
+    }
     let budget: Budget | undefined;
     if (input.budget !== undefined) {
       try {
@@ -1583,6 +1601,8 @@ export async function createFoundry(
           let setupFailure: FoundryError | undefined;
           let capabilitiesSet = false;
           let brokerRegistered = false;
+          let instructionsSet = false;
+          let promptText = input.prompt;
 
           if (brokeredToolNames.length > 0) {
             const declared = new Set(descriptor.tools ?? []);
@@ -1620,6 +1640,28 @@ export async function createFoundry(
               }
             }
 
+            if (
+              system !== undefined &&
+              !setupAborted &&
+              setupFailure === undefined
+            ) {
+              const instructions = runtime.sessions.instructions;
+              if (instructions === undefined) {
+                promptText = systemPrompt(input.prompt, system);
+              } else {
+                try {
+                  await instructions.put({
+                    sessionID,
+                    key: `foundry-run-${runID}`,
+                    value: system.append,
+                  });
+                  instructionsSet = true;
+                } catch {
+                  promptText = systemPrompt(input.prompt, system);
+                }
+              }
+            }
+
             if (!setupAborted && setupFailure === undefined) {
               if (input.signal?.aborted) {
                 setupAborted = true;
@@ -1638,6 +1680,7 @@ export async function createFoundry(
                   runStartedAt,
                   runDeadline,
                   budgetState,
+                  promptText,
                 )) {
                   yield event;
                 }
@@ -1682,6 +1725,14 @@ export async function createFoundry(
               }
             }
           } finally {
+            if (instructionsSet && runtime.sessions.instructions) {
+              try {
+                await runtime.sessions.instructions.remove({
+                  sessionID,
+                  key: `foundry-run-${runID}`,
+                });
+              } catch {}
+            }
             if (brokerRegistered) brokerSessions.clear(sessionID);
             if (capabilitiesSet && controlClient) {
               try {

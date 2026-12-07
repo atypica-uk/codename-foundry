@@ -53,6 +53,41 @@ const foundryFromDir = await createFoundry({ modelPolicy, agents: "./agents" });
 
 Files are read in sorted order and the resulting descriptors are sorted by `id`.
 
+## Per-run and per-step system instructions
+
+An agent's `system` is the baseline prompt. For a stage-specific addition, pass
+`system: { append }` on the run or step instead of defining one agent per stage:
+
+```ts
+await foundry.run("reviewer", {
+  prompt,
+  system: { append: "You are reviewing the security stage. Be terse." },
+});
+```
+
+`append` is non-empty text; unknown keys and an empty value are
+`INVALID_DESCRIPTOR`. Only `append` is supported in v1 — there is no `replace`,
+so tools, permissions and the baseline system prompt stay intact. Retries and
+model fallback keep the same instruction for the run.
+
+On a workflow step, `system` may be a constant or a function of the step context:
+
+```ts
+{
+  id: "review",
+  agent: "reviewer",
+  produces: { name: "review" },
+  prompt: (ctx) => `Review ${ctx.artifacts.plan}`,
+  system: (ctx) => ({ append: `Focus on ${String(ctx.item ?? "the whole change")}.` }),
+}
+```
+
+When the host exposes OpenCode's instruction-entry API, the text is installed as
+a per-run instruction entry and removed after the run. Older hosts fall back to
+a delimited `<system_append>` block prepended to the prompt. Client-mode
+behaviour therefore depends on the remote server's OpenCode version; embedded
+and isolated mode support it directly.
+
 ## Model tiers vs explicit refs
 
 An agent's `model` is a `ModelRef`, which is either:

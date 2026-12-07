@@ -66,6 +66,7 @@ interface FakeClientOptions {
   timeline?: string[];
   events?: ReadonlyArray<ReadonlyArray<Record<string, unknown>>>;
   onPrompt?: () => void;
+  instructions?: boolean;
 }
 
 function createFakeClient(options: FakeClientOptions = {}) {
@@ -76,6 +77,11 @@ function createFakeClient(options: FakeClientOptions = {}) {
     prompts: [] as string[],
     removed: [] as string[],
     subscribed: 0,
+    instructions: [] as Array<{
+      op: "put" | "remove";
+      key: string;
+      value?: unknown;
+    }>,
   };
 
   const client = {
@@ -123,6 +129,28 @@ function createFakeClient(options: FakeClientOptions = {}) {
         return { data: [{ providerID: "openai", modelID: "gpt-4o" }] };
       },
     },
+    ...(options.instructions === false
+      ? {}
+      : {
+          experimental: {
+            session: {
+              instructions: {
+                entry: {
+                  put: async (input: { sessionID: string; key: string; value: unknown }) => {
+                    calls.instructions.push({
+                      op: "put",
+                      key: input.key,
+                      value: input.value,
+                    });
+                  },
+                  remove: async (input: { sessionID: string; key: string }) => {
+                    calls.instructions.push({ op: "remove", key: input.key });
+                  },
+                },
+              },
+            },
+          },
+        }),
     event: {
       subscribe: (_input?: { signal?: AbortSignal }) => {
         const index = calls.subscribed;
@@ -502,6 +530,54 @@ describe("createFoundry (isolated)", () => {
     if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
     expect(terminal.error.code).toBe("BUDGET_EXCEEDED");
     expect(terminal.usage?.wrapUp).toBe(true);
+  });
+
+  it("applies per-run system instructions through the instruction entry API", async () => {
+    const { client, calls } = createFakeClient();
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "design",
+        directory: workspace,
+        system: { append: "Stage-specific instructions." },
+      }),
+    );
+
+    expect(events.at(-1)?.type).toBe("run.completed");
+    expect(calls.prompts).toEqual(["design"]);
+    expect(calls.instructions).toHaveLength(2);
+    expect(calls.instructions[0]).toMatchObject({
+      op: "put",
+      value: "Stage-specific instructions.",
+    });
+    expect(calls.instructions[1]).toMatchObject({
+      op: "remove",
+      key: calls.instructions[0]!.key,
+    });
+  });
+
+  it("falls back to a system prefix when the host has no instruction API", async () => {
+    const { client, calls } = createFakeClient({ instructions: false });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "design",
+        directory: workspace,
+        system: { append: "Stage-specific instructions." },
+      }),
+    );
+
+    expect(events.at(-1)?.type).toBe("run.completed");
+    expect(calls.prompts[0]).toContain("<system_append>");
+    expect(calls.prompts[0]).toContain("Stage-specific instructions.");
+    expect(calls.prompts[0]).toContain("design");
+    expect(calls.instructions).toEqual([]);
   });
 
   it("exposes the instance ID after the isolated executor starts", async () => {

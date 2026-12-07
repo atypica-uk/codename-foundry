@@ -79,6 +79,10 @@ export {
   type FoundryErrorOptions,
 } from "./runtime/errors";
 export {
+  validateRunSystem,
+  type RunSystemInstruction,
+} from "./runtime/system";
+export {
   DEFAULT_RETRY,
   classifyRunError,
   resolveRetryConfig,

@@ -3,6 +3,10 @@ import { FoundryError } from "../runtime/errors";
 import { validateBudget, type Budget } from "../runtime/budget";
 import type { CapabilitySet } from "../runtime/capabilities";
 import type { Attachment } from "../runtime/events";
+import {
+  validateRunSystem,
+  type RunSystemInstruction,
+} from "../runtime/system";
 import { validateRepoCapture, type RepoCapture } from "../runtime/repoState";
 import { MAX_GATE_TIMEOUT_MS } from "../runtime/command";
 import { modelRefSchema, type ModelRef } from "../descriptors/model";
@@ -49,6 +53,8 @@ export interface StepDescriptor {
   produces: ArtifactSpec;
   prompt: (ctx: WorkflowContext) => string;
   when?: (ctx: WorkflowContext) => boolean;
+  /** Extra system instructions for this step's run; append only. */
+  system?: RunSystemInstruction | ((ctx: WorkflowContext) => RunSystemInstruction);
   /** Narrow this step's capabilities; resolved after `when` and intersected with the workflow baseline. */
   capabilities?: CapabilitySet | ((ctx: WorkflowContext) => CapabilitySet);
   /** Limits for this step's run, composed narrow-only with the remaining workflow budget. */
@@ -96,6 +102,8 @@ export interface VerifyDescriptor {
   produces: ArtifactSpec;
   /** Builds the scenario for one finding; the framework appends the reply suffix. */
   prompt?: (ctx: VerifyPromptContext) => string;
+  /** Extra system instructions for each verifier run; append only. */
+  system?: RunSystemInstruction;
   /**
    * Overrides the verifier agent's model for this node's runs. In isolated mode
    * the model must already be configured through the policy or an agent
@@ -262,6 +270,14 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     ) {
       invalid(`Step "${step.id}" capabilities must be a capability set or a function`);
     }
+    if (step.system !== undefined && typeof step.system !== "function") {
+      try {
+        validateRunSystem(step.system);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        invalid(`Step "${step.id}" has invalid system instruction: ${detail}`);
+      }
+    }
     if (step.budget !== undefined) {
       try {
         validateBudget(step.budget);
@@ -393,6 +409,14 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
     }
     if (verify.prompt !== undefined && typeof verify.prompt !== "function") {
       invalid(`Verify "${verify.id}" prompt must be a function`);
+    }
+    if (verify.system !== undefined) {
+      try {
+        validateRunSystem(verify.system);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        invalid(`Verify "${verify.id}" has invalid system instruction: ${detail}`);
+      }
     }
     if (verify.model !== undefined && !modelRefSchema.safeParse(verify.model).success) {
       invalid(`Verify "${verify.id}" model must be a tier or an explicit provider/model pair`);

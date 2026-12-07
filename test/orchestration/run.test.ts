@@ -284,6 +284,53 @@ describe("streamWorkflow", () => {
     expect(result?.output).toBe("B");
   });
 
+  it("passes constant and contextual step system instructions to runs", async () => {
+    const workflow = defineWorkflow({
+      id: "system",
+      steps: [
+        {
+          id: "constant",
+          agent: "agent-a",
+          produces: { name: "one" },
+          prompt: () => "do a",
+          system: { append: "Constant stage." },
+        },
+        {
+          id: "contextual",
+          agent: "agent-a",
+          consumes: ["one"],
+          produces: { name: "two" },
+          prompt: () => "do b",
+          system: (ctx) => ({ append: `After ${String(ctx.artifacts.one)}.` }),
+        },
+      ],
+    });
+    const { foundry, calls } = fakeFoundry({ "agent-a": completed("A") });
+
+    const result = await runWorkflow(foundry, workflow, { prompt: "go" });
+
+    expect(result.status).toBe("completed");
+    expect(calls[0]?.input.system).toEqual({ append: "Constant stage." });
+    expect(calls[1]?.input.system).toEqual({ append: "After A." });
+  });
+
+  it("rejects an invalid constant step system instruction", () => {
+    expect(() =>
+      defineWorkflow({
+        id: "bad-system",
+        steps: [
+          {
+            id: "bad",
+            agent: "agent-a",
+            produces: { name: "one" },
+            prompt: () => "do",
+            system: { append: "" },
+          },
+        ],
+      }),
+    ).toThrow(/system instruction/);
+  });
+
   it("passes consumed artifacts into the next step's prompt", async () => {
     const workflow = defineWorkflow({
       id: "w",

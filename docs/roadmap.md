@@ -23,12 +23,7 @@ L ≈ needs its own spec first.
 
 ## Next
 
-Near-specced work queued after the remaining F16 plugins. The order is a
-suggestion; hardening items come first.
-
-| ID | Item | Closes / source | Depends on | Size |
-|----|------|-----------------|------------|------|
-| F20 | Per-run system instructions on `RunInput` and steps (`append`, and decide on `replace`), for stage-specific prompts without defining one agent per stage. | [#132](https://github.com/atypica-uk/foundry/issues/132) | — | S |
+Nothing specced — pick the next item from `Later`.
 
 ## Later
 
@@ -84,6 +79,12 @@ suggestion; hardening items come first.
 
 ## Done
 
+- F20: Per-run and per-step system instructions. `RunInput.system` and
+  `StepDescriptor.system` accept `{ append }` (constant or a step-context
+  function); verify nodes accept it too. The runtime installs a per-session
+  instruction entry and removes it after the run, falling back to a delimited
+  prompt prefix on hosts without that API. Append-only in v1, with no effect on
+  tools or permissions ([#132](https://github.com/atypica-uk/foundry/issues/132)).
 - F23: Budget wrap-up. `Budget.wrapUp` sets a soft fraction of every defined
   limit; crossing it emits `run.wrapUp`, interrupts the turn and sends a
   final-answer prompt in the same session. Hard limits still apply to the
