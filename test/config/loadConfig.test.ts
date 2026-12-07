@@ -354,4 +354,65 @@ describe("loadFoundryConfig", () => {
       message: expect.stringContaining('"plugins" entry'),
     });
   });
+
+  it("accepts a proxy credential source and an isolated provider route", async () => {
+    const directory = tempDir();
+    const workspace = join(directory, "workspace");
+    mkdirSync(workspace);
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  runtime: {
+    mode: "isolated",
+    workspace: ${JSON.stringify(workspace)},
+    proxy: {
+      credentials: {
+        anthropic: { getToken: async () => ({ token: "token", expiresAt: new Date() }) },
+      },
+    },
+  },
+  plugins: [{
+    id: "atypica.route",
+    apiVersion: 1,
+    providerRoutes: [{
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+      credential: "acme-key",
+    }],
+  }],
+};
+`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+    const runtime = config.runtime;
+    if (runtime?.mode !== "isolated") throw new Error("expected isolated runtime");
+    expect(runtime.proxy?.credentials?.anthropic).toMatchObject({
+      getToken: expect.any(Function),
+    });
+    expect(config.plugins?.[0]?.providerRoutes?.[0]?.providerID).toBe("acme");
+  });
+
+  it("rejects an invalid proxy credential source", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  runtime: {
+    mode: "isolated",
+    proxy: { credentials: { anthropic: { getToken: "nope" } } },
+  },
+};
+`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining("credentials"),
+    });
+  });
 });

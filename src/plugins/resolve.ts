@@ -137,8 +137,11 @@ export function resolvePlugins(
   }
 
   for (const plugin of checked) {
-    if ((plugin.providerRoutes?.length ?? 0) > 0) {
-      sectionUnsupported(plugin.id, "providerRoutes", options.mode);
+    if ((plugin.providerRoutes?.length ?? 0) > 0 && options.mode !== "isolated") {
+      invalid(
+        `Plugin "${plugin.id}" declares providerRoutes, which is not supported in ${options.mode} mode; it is supported in isolated mode only`,
+        { plugin: plugin.id, section: "providerRoutes", mode: options.mode },
+      );
     }
     if ((plugin.brokeredTools?.length ?? 0) > 0) {
       sectionUnsupported(plugin.id, "brokeredTools", options.mode);

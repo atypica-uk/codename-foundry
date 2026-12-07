@@ -186,16 +186,17 @@ describe("resolvePlugins", () => {
     }
   });
 
-  it("rejects provider routes and brokered tools in isolated mode until #127/#128", () => {
-    expectInvalid(
-      () =>
-        resolvePlugins(
-          [plugin("atypica.route", { sinks: undefined, providerRoutes: [route("custom")] })],
-          { mode: "isolated" },
-        ),
-      /not implemented|#127/i,
-      { plugin: "atypica.route", section: "providerRoutes", mode: "isolated" },
+  it("accepts provider routes in isolated mode", () => {
+    const result = resolvePlugins(
+      [plugin("atypica.route", { sinks: undefined, providerRoutes: [route("custom")] })],
+      { mode: "isolated" },
     );
+
+    expect(result.providerRoutes).toHaveLength(1);
+    expect(result.providerRoutes[0]?.providerID).toBe("custom");
+  });
+
+  it("rejects brokered tools in isolated mode until #128", () => {
     expectInvalid(
       () =>
         resolvePlugins(

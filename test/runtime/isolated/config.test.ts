@@ -19,6 +19,7 @@ import {
   type IsolatedRuntimeOptions,
 } from "../../../src/runtime/isolated/config";
 import { buildManifest } from "../../../src/runtime/isolated/manifest";
+import type { CredentialSource, ProviderRoute } from "../../../src/plugins/contract";
 
 const policy = {
   tiers: {
@@ -647,5 +648,140 @@ describe("resolveIsolatedConfig", () => {
         runtime: { mode: "isolated", workspace: path.join(root, "missing") },
       }),
     ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+  });
+
+  it("accepts a plugin route with a static credential", () => {
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+      credential: "acme-key",
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("acme"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(resolved.routes.acme).toEqual({
+      baseURL: "https://acme.test/v1",
+      auth: { type: "bearer" },
+      modelPaths: ["/v1/chat"],
+    });
+    expect(resolved.credentials).toEqual({ acme: "acme-key" });
+  });
+
+  it("applies runtime overrides after a plugin route", () => {
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://plugin.test/v1",
+      modelPaths: ["/plugin/chat"],
+      auth: { type: "header", header: "x-api-key" },
+      credential: "plugin-key",
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options({
+        proxy: {
+          providerBaseURLs: { acme: "https://runtime.test/v1" },
+          credentials: { acme: "runtime-key" },
+        },
+      }),
+      singleProviderPolicy("acme"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(resolved.routes.acme).toEqual({
+      baseURL: "https://runtime.test/v1",
+      auth: { type: "header", header: "x-api-key" },
+      modelPaths: ["/plugin/chat"],
+    });
+    expect(resolved.credentials).toEqual({ acme: "runtime-key" });
+  });
+
+  it("stores a token source without calling it during resolution", () => {
+    let calls = 0;
+    const source: CredentialSource = {
+      getToken: async () => {
+        calls += 1;
+        return { token: "token" };
+      },
+    };
+    const route: ProviderRoute = {
+      providerID: "acme",
+      baseURL: "https://acme.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options({ proxy: { credentials: { acme: source } } }),
+      singleProviderPolicy("acme"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(resolved.credentials.acme).toBe(source);
+    expect(calls).toBe(0);
+  });
+
+  it("does not call a source for an inert route", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    let calls = 0;
+    const source: CredentialSource = {
+      getToken: async () => {
+        calls += 1;
+        return { token: "token" };
+      },
+    };
+    const route: ProviderRoute = {
+      providerID: "unused",
+      baseURL: "https://unused.test/v1",
+      modelPaths: ["/v1/chat"],
+      auth: { type: "bearer" },
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options({ proxy: { credentials: { unused: source } } }),
+      singleProviderPolicy("anthropic"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(resolved.routes.unused).toBeUndefined();
+    expect(resolved.credentials.unused).toBeUndefined();
+    expect(calls).toBe(0);
+  });
+
+  it("accepts a plugin route with none auth and no credential", () => {
+    const route: ProviderRoute = {
+      providerID: "local",
+      baseURL: "http://127.0.0.1:11434/v1",
+      modelPaths: ["*"],
+      auth: { type: "none" },
+    };
+
+    const resolved = resolveIsolatedConfig(
+      options(),
+      singleProviderPolicy("local"),
+      agents,
+      [],
+      [route],
+    );
+
+    expect(resolved.routes.local).toEqual({
+      baseURL: "http://127.0.0.1:11434/v1",
+      auth: { type: "none" },
+      modelPaths: ["*"],
+    });
+    expect(resolved.credentials.local).toBeUndefined();
   });
 });

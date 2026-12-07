@@ -1,7 +1,7 @@
 import type { AgentDescriptor } from "../descriptors/agent";
 import type { ModelPolicy } from "../descriptors/model";
 import type { ToolDescriptor } from "../descriptors/tool";
-import type { FoundryPlugin } from "../plugins/contract";
+import type { CredentialSource, FoundryPlugin } from "../plugins/contract";
 import type { RetryConfig } from "../runtime/resilience";
 
 /** Options for the credential-free container runtime; the agent has no network and uses an executor-owned Unix-socket IPC directory. */
@@ -12,7 +12,7 @@ export interface IsolatedRuntimeOptions {
   workspace?: string;
   proxy?: {
     providerBaseURLs?: Record<string, string>;
-    credentials?: Record<string, string>;
+    credentials?: Record<string, string | CredentialSource>;
   };
 }
 

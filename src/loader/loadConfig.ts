@@ -103,6 +103,16 @@ function stringRecord(value: unknown): boolean {
   return Object.values(value).every((entry) => typeof entry === "string");
 }
 
+function credentialRecord(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  return Object.values(value).every((entry) => {
+    if (typeof entry === "string") return true;
+    if (!isPlainObject(entry)) return false;
+    const keys = Object.keys(entry);
+    return keys.length === 1 && keys[0] === "getToken" && typeof entry.getToken === "function";
+  });
+}
+
 function validateCaptureSandbox(value: unknown): void {
   if (!isPlainObject(value)) invalid('"captureSandbox" must be an object');
   for (const key of Object.keys(value)) {
@@ -165,11 +175,11 @@ function validateRuntime(value: unknown): RuntimeOptions {
           invalid(`"runtime.proxy" has unknown key "${key}"`);
         }
       }
-      for (const key of PROXY_KEYS) {
-        const record = value.proxy[key];
-        if (record !== undefined && !stringRecord(record)) {
-          invalid(`"runtime.proxy.${key}" must be a record of strings`);
-        }
+      if (value.proxy.providerBaseURLs !== undefined && !stringRecord(value.proxy.providerBaseURLs)) {
+        invalid('"runtime.proxy.providerBaseURLs" must be a record of strings');
+      }
+      if (value.proxy.credentials !== undefined && !credentialRecord(value.proxy.credentials)) {
+        invalid('"runtime.proxy.credentials" must be a record of strings or getToken sources');
       }
     }
   }

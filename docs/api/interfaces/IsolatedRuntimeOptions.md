@@ -34,7 +34,7 @@ Options for the credential-free container runtime; the agent has no network and 
 
 #### credentials?
 
-> `optional` **credentials?**: `Record`\<`string`, `string`\>
+> `optional` **credentials?**: `Record`\<`string`, [`CredentialSource`](../type-aliases/CredentialSource.md)\>
 
 #### providerBaseURLs?
 
