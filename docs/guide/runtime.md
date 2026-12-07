@@ -644,6 +644,13 @@ type FoundryEvent =
       delayMs: number;
       error: FoundryError;
     }
+  | {
+      type: "run.fallback";
+      runID: string;
+      from: ConcreteModel;
+      to: ConcreteModel;
+      error: FoundryError;
+    }
   | { type: "text.delta"; text: string }
   | { type: "tool.started"; tool: string; input: Json }
   | { type: "tool.completed"; tool: string; result: { content: string; isError?: boolean } }
@@ -674,11 +681,41 @@ session, so `run.completed` reports the session of the attempt the run ends on
 that session is the just-failed attempt's, which has already been removed. An
 abort before the first attempt still emits `run.started`, naming the prepared
 session, which has also been removed. A
-`run.retrying` event is emitted just before the next attempt — after the
-backoff sleep for a retry, or immediately with a `delayMs` of `0` for a
-fallback. It names the attempt about to start, the model it will use, the delay
-already waited, and the error that triggered it; it carries no session ID,
-because the session may have changed.
+`run.retrying` event is emitted just before a retry attempt — after the
+backoff sleep. It names the attempt about to start, the model it will use, the
+delay already waited, and the error that triggered it; it carries no session ID,
+because the session may have changed. A `run.fallback` event is emitted just
+before moving to the next candidate model; it names the failed `from` model, the
+`to` model and the error. Both events can precede `run.started` for a
+prepare-phase failure.
+
+### Executor events
+
+An isolated runtime boots lazily on the first run or command. Subscribe to its
+boot timeline with `foundry.subscribeExecutor`:
+
+```ts
+const unsubscribe = foundry.subscribeExecutor((event) => {
+  if (event.type === "executor.step.completed") {
+    console.log(event.step, event.durationMs);
+  }
+});
+
+// later
+unsubscribe();
+```
+
+`ExecutorEvent` covers the boot steps `image`, `reap`, `network`, `proxy`,
+`agent` and `readiness`: `executor.step.started` and
+`executor.step.completed` carry the step and duration, and
+`executor.step.failed` carries the `FoundryError` for the failed step. A
+`reap` failure is reported but does not fail the boot. Events also reach plugin
+sinks with scope `"executor"`.
+
+Subscriptions are live-only: events emitted before `subscribeExecutor` are not
+replayed, a listener error is swallowed and cannot fail the boot, and
+`Foundry.close()` clears the listeners. `control` and `models` are reserved for
+finer readiness instrumentation; readiness currently covers them.
 
 ## How a run ends
 
@@ -790,7 +827,7 @@ Values are validated when the foundry is created: `attempts` must be a positive
 integer and the delays must be non-negative, otherwise `INVALID_DESCRIPTOR`
 is thrown. Aborting during the backoff sleep ends the run as an aborted
 `run.completed` and emits no `run.retrying` event. A prepare-phase fallback can
-emit `run.retrying` before `run.started`, because `run.started` waits for the
+emit `run.fallback` before `run.started`, because `run.started` waits for the
 first successful preparation.
 
 When a run finally fails, its `FoundryError` carries
@@ -916,7 +953,12 @@ example one driven by their own timeout.
 ## Errors
 
 All failures across the foundation normalize to a single `FoundryError` with a
-`code`, a `message`, optional `details`, a `kind`, and a `retryable` flag:
+`code`, a `message`, optional `details`, a `kind`, and a `retryable` flag.
+
+`FoundryErrorCode` and `FoundryErrorKind` are a stable, bounded label set for
+metrics and logs. Adding a code or kind is a minor-version change; renaming,
+removing or changing the meaning of one is breaking. Consumers should tolerate
+unknown labels from newer versions rather than treating the set as closed.
 
 | Code | Meaning |
 | --- | --- |

@@ -192,6 +192,7 @@ function fakeFoundry(
       if (typeof script === "function") return script(input, commandCounts[input.command]!);
       return script;
     },
+    subscribeExecutor: () => () => {},
     stream: (agent, input) => {
       const id = String(agent);
       counts[id] = (counts[id] ?? 0) + 1;
@@ -533,6 +534,7 @@ function scriptedFoundry(outputs: Record<string, (call: number) => string>): Fou
     runCommand: async () => {
       throw new Error("unused");
     },
+    subscribeExecutor: () => () => {},
     stream: (agent) => {
       const id = String(agent);
       calls[id] = (calls[id] ?? 0) + 1;

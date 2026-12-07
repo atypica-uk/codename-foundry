@@ -106,7 +106,8 @@ interface EventSink {
   This makes deltas and tool events attributable under concurrent runs.
 - **Workflow and executor scopes** are separate; a workflow step's run appears
   once as a run event and, nested, inside its `step.event` workflow event. That
-  is intentional and not deduplicated.
+  is intentional and not deduplicated. The executor scope receives the isolated
+  boot-step events described in the [runtime guide](runtime.md#executor-events).
 - **A sink cannot fail a run.** A throw is passed to `onError`; a throw there is
   swallowed, and later sinks still receive the event. Sinks have no API to
   change a run's status, output or usage. Events are passed by reference, so

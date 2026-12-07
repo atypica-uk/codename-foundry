@@ -89,3 +89,24 @@ Runs a command in the runtime's trust domain.
 #### Returns
 
 `AsyncIterable`\<[`FoundryEvent`](../type-aliases/FoundryEvent.md)\>
+
+***
+
+### subscribeExecutor()
+
+> **subscribeExecutor**(`listener`): () => `void`
+
+Subscribes to isolated executor boot-step events. Returns an unsubscribe
+function. Listeners are live-only: events emitted before the subscription
+are not replayed, listener errors are swallowed, and no event is delivered
+after `close()`.
+
+#### Parameters
+
+##### listener
+
+(`event`) => `void`
+
+#### Returns
+
+() => `void`

@@ -5,7 +5,7 @@ import { modelRefSchema, resolveModels, type ConcreteModel } from "../descriptor
 import { buildBridgePlan, validateToolReferences } from "../bridge/plan";
 import { createBridgePlugin } from "../bridge/plugin";
 import { createSinkDispatcher } from "../plugins/dispatcher";
-import type { SinkEvent } from "../plugins/contract";
+import type { ExecutorEvent, SinkEvent } from "../plugins/contract";
 import { resolvePlugins } from "../plugins/resolve";
 import {
   BROKERED_TOOL_NAMES,
@@ -43,7 +43,11 @@ import { adaptClientToHost, createClient, createHost, type Host } from "./runtim
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
 import { generateOpenCodeConfig } from "./isolated/configFile";
 import { mapCapabilitySet } from "./isolated/capabilities";
-import { createContainerRunner, createExecutor } from "./isolated/container";
+import {
+  createContainerRunner,
+  createExecutor,
+  type ContainerSetOptions,
+} from "./isolated/container";
 import {
   createControlClient,
   type ControlClient,
@@ -92,6 +96,13 @@ export interface Foundry {
   stream(agent: AgentDescriptor | string, input: RunInput): AsyncIterable<FoundryEvent>;
   /** Runs a command in the runtime's trust domain. */
   runCommand(input: CommandInput): Promise<CommandResult>;
+  /**
+   * Subscribes to isolated executor boot-step events. Returns an unsubscribe
+   * function. Listeners are live-only: events emitted before the subscription
+   * are not replayed, listener errors are swallowed, and no event is delivered
+   * after `close()`.
+   */
+  subscribeExecutor(listener: (event: ExecutorEvent) => void): () => void;
   close(): Promise<void>;
 }
 
@@ -101,6 +112,7 @@ interface FoundryInternals {
     resolved: ResolvedIsolatedConfig,
     manifest: AgentManifest,
     configContent: string,
+    options?: ContainerSetOptions,
   ) => Executor;
   __reapOrphans?: (resolved: ResolvedIsolatedConfig) => void | Promise<void>;
   __unixFetch?: typeof createUnixFetch;
@@ -454,6 +466,17 @@ export async function createFoundry(
   });
   const sinkDispatcher = createSinkDispatcher(resolvedPlugins.sinks);
   const brokeredToolNames = resolvedPlugins.brokeredToolNames;
+  let closed = false;
+  const executorListeners = new Set<(event: ExecutorEvent) => void>();
+  const emitExecutorEvent = (event: ExecutorEvent): void => {
+    if (closed) return;
+    sinkDispatcher.emit({ scope: "executor", event });
+    for (const listener of [...executorListeners]) {
+      try {
+        listener(event);
+      } catch {}
+    }
+  };
 
   let isolated: ResolvedIsolatedConfig | undefined;
   let isolatedDeps:
@@ -494,7 +517,6 @@ export async function createFoundry(
   let executorPromise: Promise<BootedExecutor> | undefined;
   let executorGeneration = 0;
   let controlClient: ControlClient | undefined;
-  let closed = false;
   let reapedOrphans = false;
 
   function isolatedClosed(): FoundryError {
@@ -508,8 +530,10 @@ export async function createFoundry(
     if (!isolatedDeps) throw isolatedClosed();
     const { resolved, manifest, configContent } = isolatedDeps;
     return internals.__createExecutor
-      ? internals.__createExecutor(resolved, manifest, configContent)
-      : createExecutor(resolved, manifest, configContent);
+      ? internals.__createExecutor(resolved, manifest, configContent, {
+          onEvent: emitExecutorEvent,
+        })
+      : createExecutor(resolved, manifest, configContent, { onEvent: emitExecutorEvent });
   }
 
   async function closeExecutor(): Promise<void> {
@@ -542,6 +566,12 @@ export async function createFoundry(
             reapedOrphans = true;
             const resolved = isolatedDeps?.resolved;
             if (resolved !== undefined) {
+              const reapStarted = Date.now();
+              emitExecutorEvent({
+                type: "executor.step.started",
+                executorID: resolved.instanceID,
+                step: "reap",
+              });
               try {
                 const reap =
                   internals.__reapOrphans ??
@@ -556,7 +586,25 @@ export async function createFoundry(
                       },
                     ));
                 await reap(resolved);
-              } catch {}
+                emitExecutorEvent({
+                  type: "executor.step.completed",
+                  executorID: resolved.instanceID,
+                  step: "reap",
+                  durationMs: Date.now() - reapStarted,
+                });
+              } catch (error) {
+                emitExecutorEvent({
+                  type: "executor.step.failed",
+                  executorID: resolved.instanceID,
+                  step: "reap",
+                  durationMs: Date.now() - reapStarted,
+                  error: normalizeError(
+                    error,
+                    "RUNTIME_BOOT_FAILED",
+                    "Failed to reap orphaned isolated resources",
+                  ),
+                });
+              }
             }
           }
           if (closed || generation !== executorGeneration) throw isolatedClosed();
@@ -1346,11 +1394,10 @@ export async function createFoundry(
               const next = models[index + 1];
               if (next) {
                 yield {
-                  type: "run.retrying",
+                  type: "run.fallback",
                   runID,
-                  attempt: 1,
-                  model: next,
-                  delayMs: 0,
+                  from: model,
+                  to: next,
                   error: prepared.error,
                 };
                 break;
@@ -1653,11 +1700,10 @@ export async function createFoundry(
               const next = models[index + 1];
               if (next) {
                 yield {
-                  type: "run.retrying",
+                  type: "run.fallback",
                   runID,
-                  attempt: 1,
-                  model: next,
-                  delayMs: 0,
+                  from: model,
+                  to: next,
                   error,
                 };
                 break;
@@ -1791,12 +1837,21 @@ export async function createFoundry(
     return { ...output, cwd };
   }
 
+  function subscribeExecutor(listener: (event: ExecutorEvent) => void): () => void {
+    if (closed) return () => {};
+    executorListeners.add(listener);
+    return () => {
+      executorListeners.delete(listener);
+    };
+  }
+
   return {
     agents: catalog,
     mode,
     run,
     stream,
     runCommand,
+    subscribeExecutor,
     async close() {
       if (closed) return;
       closed = true;
@@ -1820,6 +1875,7 @@ export async function createFoundry(
         }
         if (host) await host.close();
       } finally {
+        executorListeners.clear();
         await sinkDispatcher.close();
       }
     },
