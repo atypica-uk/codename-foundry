@@ -399,6 +399,16 @@ async function* executeStep(
         ...(system !== undefined ? { system } : {}),
         capabilities,
         ...(effectiveBudget !== undefined ? { budget: effectiveBudget } : {}),
+        ...(step.produces.schema !== undefined
+          ? {
+              output: {
+                schema: step.produces.schema,
+                ...(step.produces.repair === undefined
+                  ? {}
+                  : { repair: step.produces.repair }),
+              },
+            }
+          : {}),
         ...(step.capture !== undefined ? { capture: step.capture } : {}),
       },
       {
@@ -462,7 +472,10 @@ async function* executeStep(
     return { outcome: "failed", error, usage };
   }
 
-  const parsed = parseArtifact(step.produces, result.output);
+  const parsed =
+    step.produces.schema !== undefined && Object.hasOwn(result, "value")
+      ? { ok: true as const, value: result.value }
+      : parseArtifact(step.produces, result.output);
   if (!parsed.ok) {
     const error = new WorkflowError({
       code: "ARTIFACT_VALIDATION_FAILED",

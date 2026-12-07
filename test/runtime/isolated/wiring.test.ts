@@ -3,6 +3,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { performServerHandshake } from "../../../isolated/src/handshake";
 import { createFoundry } from "../../../src/runtime/foundry";
 import { defineAgent } from "../../../src/descriptors/agent";
@@ -530,6 +531,129 @@ describe("createFoundry (isolated)", () => {
     if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
     expect(terminal.error.code).toBe("BUDGET_EXCEEDED");
     expect(terminal.usage?.wrapUp).toBe(true);
+  });
+
+  it("returns a validated run output value", async () => {
+    const { client } = createFakeClient({
+      events: [
+        [
+          { type: "session.text.delta", data: { delta: '{"answer":"ok"}' } },
+          { type: "session.execution.succeeded", data: {} },
+        ],
+      ],
+    });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const result = await foundry.run("architect", {
+      prompt: "answer",
+      directory: workspace,
+      output: { schema: z.object({ answer: z.string() }) },
+    });
+
+    expect(result.status).toBe("completed");
+    expect(result.value).toEqual({ answer: "ok" });
+    expect(result.usage?.repairs).toBeUndefined();
+  });
+
+  it("repairs invalid structured output in the same session", async () => {
+    const { client, calls } = createFakeClient({
+      events: [
+        [
+          { type: "session.text.delta", data: { delta: '{"answer":1}' } },
+          { type: "session.execution.succeeded", data: {} },
+        ],
+        [
+          { type: "session.text.delta", data: { delta: '{"answer":"fixed"}' } },
+          { type: "session.execution.succeeded", data: {} },
+        ],
+      ],
+    });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "answer",
+        directory: workspace,
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.prompts).toHaveLength(2);
+    expect(calls.prompts[1]).toContain("failed schema validation");
+    expect(events).toContainEqual({
+      type: "run.repair",
+      runID: expect.any(String),
+      attempt: 1,
+      maxRepairs: 1,
+      message: expect.stringContaining("schema validation"),
+    });
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.completed");
+    if (terminal?.type !== "run.completed") throw new Error("expected run.completed");
+    expect(terminal.result.value).toEqual({ answer: "fixed" });
+    expect(terminal.result.usage?.repairs).toBe(1);
+  });
+
+  it("fails with ARTIFACT_VALIDATION_FAILED when repairs are exhausted", async () => {
+    const invalid = [
+      { type: "session.text.delta", data: { delta: "still not json" } },
+      { type: "session.execution.succeeded", data: {} },
+    ];
+    const { client, calls } = createFakeClient({ events: [invalid, invalid] });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "answer",
+        directory: workspace,
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.prompts).toHaveLength(2);
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.failed");
+    if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+    expect(terminal.error.code).toBe("ARTIFACT_VALIDATION_FAILED");
+    expect(terminal.usage?.repairs).toBe(1);
+  });
+
+  it("fails BUDGET_EXCEEDED when the repair turn exhausts the budget", async () => {
+    const { client, calls } = createFakeClient({
+      events: [
+        [
+          { type: "session.step.started", data: {} },
+          { type: "session.text.delta", data: { delta: "not json" } },
+          { type: "session.execution.succeeded", data: {} },
+        ],
+        [{ type: "session.step.started", data: {} }],
+      ],
+    });
+    serve(client);
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry(executor);
+
+    const events = await collect(
+      foundry.stream("architect", {
+        prompt: "answer",
+        directory: workspace,
+        budget: { maxTurns: 2 },
+        output: { schema: z.object({ answer: z.string() }) },
+      }),
+    );
+
+    expect(calls.prompts).toHaveLength(2);
+    const terminal = events.at(-1);
+    expect(terminal?.type).toBe("run.failed");
+    if (terminal?.type !== "run.failed") throw new Error("expected run.failed");
+    expect(terminal.error.code).toBe("BUDGET_EXCEEDED");
+    expect(terminal.usage?.repairs).toBe(1);
   });
 
   it("applies per-run system instructions through the instruction entry API", async () => {

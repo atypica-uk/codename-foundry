@@ -60,6 +60,14 @@ policy or an agent descriptor.
 
 ***
 
+### output?
+
+> `optional` **output?**: [`StructuredOutputSpec`](StructuredOutputSpec.md)
+
+Validate the final output and optionally send bounded repair turns.
+
+***
+
 ### prompt
 
 > **prompt**: `string`
