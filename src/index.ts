@@ -29,6 +29,7 @@ export {
   type FoundryConfig,
   type RuntimeOptions,
   type IsolatedRuntimeOptions,
+  type IsolatedWorkspaceOptions,
   type HostCaptureOptions,
   type AgentsConfig,
 } from "./config/config";

@@ -31,6 +31,7 @@ const resolved: ResolvedIsolatedConfig = {
   image: "foundry/isolated:dev",
   command: "docker",
   workspace: "/tmp/foundry-project",
+  workspaceReadOnly: false,
   serverPassword: "server-password-secret",
   proxyToken: "proxy-token-secret",
   controlToken: "control-token-secret",

@@ -191,8 +191,10 @@ locally built image (it never pulls) and
 fails closed with `RUNTIME_BOOT_FAILED` unless the guard, broker plugin (when
 active), agents, models and control health are ready.
 
-Even in isolated mode, the workspace is writable (including any `.env` or
-`.git/config` secrets), shell is arbitrary code inside the container, the local
+Even in isolated mode, the workspace is writable by default (including any
+`.env` or `.git/config` secrets); `workspace: { path, readOnly: true }` mounts
+it read-only and rejects agents declaring `write`/`edit`. Shell is arbitrary
+code inside the container, the local
 server API and its tokens (including the control token) are reachable by the
 agent, the proxy key can be used for any allowed model path while the run lives,
 and the container daemon and a caller-supplied image are trusted. A credential

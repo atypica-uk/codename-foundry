@@ -2005,6 +2005,119 @@ describeIntegration("isolated container integration", () => {
     }
   }, 900_000);
 
+  it("mounts a read-only workspace, rejects write/edit agents, and keeps read-only git working", async () => {
+    ensureImage();
+    const workspace = mkdtempSync(join(tmpdir(), "foundry-readonly-integration-"));
+    let foundry: Awaited<ReturnType<typeof createFoundry>> | undefined;
+
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: workspace });
+      execFileSync("git", ["config", "user.name", "Read Only"], {
+        cwd: workspace,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["config", "user.email", "readonly@foundry.test"], {
+        cwd: workspace,
+        stdio: "pipe",
+      });
+      writeFileSync(join(workspace, "tracked.txt"), "one\n");
+      execFileSync("git", ["add", "tracked.txt"], { cwd: workspace });
+      execFileSync("git", ["commit", "-q", "-m", "one"], { cwd: workspace });
+      const head = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: workspace,
+        encoding: "utf8",
+      }).trim();
+      writeFileSync(join(workspace, "tracked.txt"), "one\ntwo\n");
+
+      const policy = defineModelPolicy({
+        tiers: {
+          fast: primaryModel,
+          balanced: primaryModel,
+          powerful: secondaryModel,
+        },
+        defaultTier: "balanced",
+      });
+      const writer = defineAgent({
+        id: "writer",
+        description: "Read-only writer probe",
+        system: "You write.",
+        tools: ["read", "write"],
+        mode: "primary",
+      });
+      await expect(
+        createFoundry({
+          modelPolicy: policy,
+          agents: [writer],
+          runtime: {
+            mode: "isolated",
+            workspace: { path: workspace, readOnly: true },
+            image,
+            proxy: { credentials: { [providerName]: providerKey } },
+          },
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_DESCRIPTOR" });
+
+      const reader = defineAgent({
+        id: "reader",
+        description: "Read-only probe",
+        system: "You inspect the checkout.",
+        tools: ["read", "grep", "glob", "shell"],
+        mode: "primary",
+      });
+      foundry = await createFoundry({
+        modelPolicy: policy,
+        agents: [reader],
+        runtime: {
+          mode: "isolated",
+          workspace: { path: workspace, readOnly: true },
+          image,
+          proxy: { credentials: { [providerName]: providerKey } },
+        },
+      });
+
+      const write = await foundry.runCommand({
+        command: "sh",
+        args: ["-c", "echo written > /workspace/readonly-write.txt"],
+        directory: workspace,
+        timeoutMs: 30_000,
+      });
+      expect(write.exitCode).not.toBe(0);
+      expect(existsSync(join(workspace, "readonly-write.txt"))).toBe(false);
+
+      const log = await foundry.runCommand({
+        command: "env",
+        args: ["GIT_OPTIONAL_LOCKS=0", "git", "log", "-1", "--format=%H"],
+        directory: workspace,
+        timeoutMs: 30_000,
+      });
+      expect(log.exitCode).toBe(0);
+      expect(log.stdout.trim()).toBe(head);
+
+      const diff = await foundry.runCommand({
+        command: "env",
+        args: ["GIT_OPTIONAL_LOCKS=0", "git", "diff", "--stat"],
+        directory: workspace,
+        timeoutMs: 30_000,
+      });
+      expect(diff.exitCode).toBe(0);
+      expect(diff.stdout).toContain("tracked.txt");
+
+      const status = await foundry.runCommand({
+        command: "env",
+        args: ["GIT_OPTIONAL_LOCKS=0", "git", "status", "--porcelain"],
+        directory: workspace,
+        timeoutMs: 30_000,
+      });
+      expect(status.exitCode).toBe(0);
+      expect(status.stdout).toContain("tracked.txt");
+    } finally {
+      try {
+        await foundry?.close();
+      } catch {}
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 900_000);
+
   it("runs declared brokered tools in a no-network agent and denies undeclared ones", async () => {
     ensureImage();
     const workspace = mkdtempSync(join(tmpdir(), "foundry-broker-integration-"));

@@ -2,7 +2,10 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
-import type { IsolatedRuntimeOptions } from "../../config/config";
+import type {
+  IsolatedRuntimeOptions,
+  IsolatedWorkspaceOptions,
+} from "../../config/config";
 import type { AgentDescriptor } from "../../descriptors/agent";
 import type { ModelPolicy } from "../../descriptors/model";
 import type { ToolDescriptor } from "../../descriptors/tool";
@@ -95,6 +98,8 @@ export interface ResolvedIsolatedConfig {
   image: string;
   command: string;
   workspace: string;
+  /** Whether the workspace is bind-mounted read-only into the agent container. */
+  workspaceReadOnly: boolean;
   serverPassword: string;
   proxyToken: string;
   controlToken: string;
@@ -329,6 +334,36 @@ function assertStringOption(name: string, value: unknown, fallback: string): str
   return value;
 }
 
+function resolveWorkspaceOption(value: unknown): {
+  path: string;
+  readOnly: boolean;
+} {
+  if (value === undefined) return { path: process.cwd(), readOnly: false };
+  if (typeof value === "string") {
+    if (value.trim() === "") {
+      invalid('Isolated runtime option "workspace" must be a non-empty string');
+    }
+    return { path: value, readOnly: false };
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    invalid('Isolated runtime option "workspace" must be a string or an object');
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== "path" && key !== "readOnly") {
+      invalid(`Isolated runtime option "workspace" has unknown key "${key}"`);
+    }
+  }
+  const candidate = record as unknown as IsolatedWorkspaceOptions;
+  if (typeof candidate.path !== "string" || candidate.path.trim() === "") {
+    invalid('Isolated runtime option "workspace.path" must be a non-empty string');
+  }
+  if (candidate.readOnly !== undefined && typeof candidate.readOnly !== "boolean") {
+    invalid('Isolated runtime option "workspace.readOnly" must be a boolean');
+  }
+  return { path: candidate.path, readOnly: candidate.readOnly ?? false };
+}
+
 function overrideURL(overrides: Record<string, unknown>, providerID: string): string | undefined {
   if (!Object.hasOwn(overrides, providerID)) return undefined;
   const value = overrides[providerID];
@@ -371,9 +406,19 @@ export function resolveIsolatedConfig(
     }
   }
 
-  const workspace = resolveWorkspace(
-    assertStringOption("workspace", options.workspace, process.cwd()),
-  );
+  const workspaceOption = resolveWorkspaceOption(options.workspace);
+  const workspace = resolveWorkspace(workspaceOption.path);
+  const workspaceReadOnly = workspaceOption.readOnly;
+  if (workspaceReadOnly) {
+    for (const agent of agents) {
+      const requested = agent.tools ?? [];
+      if (requested.includes("write") || requested.includes("edit")) {
+        invalid(
+          `Agent "${agent.id}" requests write/edit tools, which are not supported with a read-only workspace`,
+        );
+      }
+    }
+  }
   const image = assertStringOption("image", options.image, DEFAULT_ISOLATED_IMAGE);
   const command = assertStringOption(
     "containerCommand",
@@ -485,6 +530,7 @@ export function resolveIsolatedConfig(
     image,
     command,
     workspace,
+    workspaceReadOnly,
     serverPassword: randomBytes(32).toString("base64url"),
     proxyToken: randomBytes(32).toString("base64url"),
     controlToken: randomBytes(32).toString("base64url"),

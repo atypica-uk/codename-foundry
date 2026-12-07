@@ -844,7 +844,9 @@ function agentRunArgs(
     "--mount",
     `type=bind,source=${files.sockets},destination=${CONTAINER_IPC_DIR}`,
     "--mount",
-    `type=bind,source=${resolved.workspace},destination=${CONTAINER_WORKSPACE}`,
+    `type=bind,source=${resolved.workspace},destination=${CONTAINER_WORKSPACE}${
+      resolved.workspaceReadOnly ? ",readonly" : ""
+    }`,
     "--mount",
     `type=bind,source=${files.config},destination=/opt/foundry/config/opencode.json,readonly`,
     "--mount",

@@ -396,6 +396,50 @@ describe("loadFoundryConfig", () => {
     expect(config.plugins?.[0]?.providerRoutes?.[0]?.providerID).toBe("acme");
   });
 
+  it("accepts a read-only workspace object and rejects malformed workspace options", async () => {
+    const directory = tempDir();
+    const workspace = join(directory, "workspace");
+    mkdirSync(workspace);
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  runtime: {
+    mode: "isolated",
+    workspace: { path: ${JSON.stringify(workspace)}, readOnly: true },
+  },
+};
+`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+    expect(config.runtime).toMatchObject({
+      mode: "isolated",
+      workspace: { path: workspace, readOnly: true },
+    });
+
+    for (const workspaceValue of [
+      `{ path: ${JSON.stringify(workspace)}, readOnly: "yes" }`,
+      `{ path: "", readOnly: true }`,
+      `{ path: ${JSON.stringify(workspace)}, extra: true }`,
+      "42",
+    ]) {
+      const caseDirectory = tempDir();
+      writeFileSync(
+        join(caseDirectory, "foundry.config.mjs"),
+        `export default {
+  modelPolicy: ${policy},
+  runtime: { mode: "isolated", workspace: ${workspaceValue} },
+};
+`,
+      );
+      await expect(loadFoundryConfig({ cwd: caseDirectory })).rejects.toMatchObject({
+        code: "INVALID_DESCRIPTOR",
+        message: expect.stringContaining("workspace"),
+      });
+    }
+  });
+
   it("rejects an invalid proxy credential source", async () => {
     const directory = tempDir();
     writeFileSync(

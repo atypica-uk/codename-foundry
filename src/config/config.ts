@@ -4,12 +4,21 @@ import type { ToolDescriptor } from "../descriptors/tool";
 import type { CredentialSource, FoundryPlugin } from "../plugins/contract";
 import type { RetryConfig } from "../runtime/resilience";
 
+/** The isolated workspace path, optionally mounted read-only for review/audit runs. */
+export interface IsolatedWorkspaceOptions {
+  /** The absolute host directory mounted at `/workspace`. */
+  path: string;
+  /** Mount the workspace read-only. Defaults to `false`. */
+  readOnly?: boolean;
+}
+
 /** Options for the credential-free container runtime; the agent has no network and uses an executor-owned Unix-socket IPC directory. */
 export interface IsolatedRuntimeOptions {
   mode: "isolated";
   image?: string;
   containerCommand?: string;
-  workspace?: string;
+  /** The workspace path, or an object enabling a read-only mount. */
+  workspace?: string | IsolatedWorkspaceOptions;
   proxy?: {
     providerBaseURLs?: Record<string, string>;
     credentials?: Record<string, string | CredentialSource>;

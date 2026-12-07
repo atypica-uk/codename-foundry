@@ -73,6 +73,7 @@ function makeResolved(overrides: Partial<ResolvedIsolatedConfig> = {}): Resolved
     image: "foundry/isolated:dev",
     command: "docker",
     workspace: makeWorkspace(),
+    workspaceReadOnly: false,
     serverPassword: "server-password-secret",
     proxyToken: "proxy-token-secret",
     controlToken: "control-token-secret",
@@ -423,6 +424,26 @@ describe("startContainerSet", () => {
     expect(container.headers).toEqual({
       Authorization: `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
     });
+
+    await container.close();
+  });
+
+  it("mounts the workspace read-only when configured", async () => {
+    const runner = new RecordingRunner();
+    const resolved = makeResolved({ workspaceReadOnly: true });
+    const container = await startContainerSet(
+      resolved,
+      makeManifest(),
+      "{}",
+      options(runner.run),
+    );
+
+    const agent = runner.runCall(resolved.containerName);
+    expect(mountSource(agent.args, "/workspace")).toBe(resolved.workspace);
+    const mount = valuesAfter(agent.args, "--mount").find((value) =>
+      value.split(",").includes("destination=/workspace"),
+    );
+    expect(mount).toContain(",readonly");
 
     await container.close();
   });
