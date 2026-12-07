@@ -147,6 +147,7 @@ artifact named by the workflow's `output`. To observe progress live, iterate
 - [Workflows](workflows.md) — steps, artifacts, and streaming results.
 - [Control flow](control-flow.md) — conditions, loops, and parallel groups.
 - [Runtime](runtime.md) — embedded vs client modes, providers, events, and errors.
+- [Plugins](plugins.md) — host-side event sinks, provider routes and brokered tools.
 - [Local models with Ollama](local-models.md) — run Foundry entirely on your machine.
 - [Agent library](agent-library.md) — the runnable Product/Architect/Engineer/Reviewer/Security factory.
 - [API reference](../api/README.md) — the generated reference for every export.

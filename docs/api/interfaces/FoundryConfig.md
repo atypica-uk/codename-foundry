@@ -44,7 +44,7 @@ The top-level configuration for `createFoundry`.
 
 ### plugins?
 
-> `optional` **plugins?**: `FoundryPlugin`[]
+> `optional` **plugins?**: [`FoundryPlugin`](FoundryPlugin.md)[]
 
 Host-side plugin extensions; provider routes and brokered tools are isolated-only.
 

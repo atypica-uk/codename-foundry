@@ -33,6 +33,22 @@ export {
   type AgentsConfig,
 } from "./config/config";
 
+export {
+  PLUGIN_API_VERSION,
+  type BrokeredTool,
+  type BrokeredToolContext,
+  type CredentialSource,
+  type EventSink,
+  type ExecutorEvent,
+  type ExecutorStep,
+  type FoundryPlugin,
+  type ProviderAuth,
+  type ProviderRoute,
+  type SinkEvent,
+  type SinkScope,
+} from "./plugins/contract";
+export { definePlugin } from "./plugins/definePlugin";
+
 export { loadAgents } from "./loader/loadAgents";
 export {
   DEFAULT_FOUNDRY_CONFIG_FILES,

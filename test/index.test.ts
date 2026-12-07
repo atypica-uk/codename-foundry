@@ -18,8 +18,17 @@ describe("public API", () => {
     expect(version.version).toBe(pkg.version);
   });
 
-  it("exposes the core functions", () => {
-    for (const name of [
+  it("exposes the plugin contract", () => {
+    expect(api.PLUGIN_API_VERSION).toBe(1);
+    const plugin = {
+      id: "atypica.test",
+      apiVersion: 1 as const,
+      sinks: [{ id: "s", onEvent() {} }],
+    };
+    expect(api.definePlugin(plugin)).toBe(plugin);
+  });
+
+  it("exposes the core functions", () => {    for (const name of [
       "createFoundry",
       "defineAgent",
       "defineConfig",

@@ -25,6 +25,7 @@ on and how the caller configures agents and tools.
 | Target repository content | **Untrusted** | May contain prompt injection **and OpenCode project configuration, plugins and MCP servers**. |
 | Agent markdown | Trusted only if you trust its source | Parsed into descriptors and prompts; it is instructions, not executable code. |
 | Custom tools and OpenCode plugins | Trusted only if you trust their source | Executed in-process in embedded/client mode; isolated mode rejects custom tools and does not load repository plugins. |
+| Plugin event sinks | Trusted only if you trust their source | Run host-side in every mode; receive sensitive events and can export them anywhere the host can reach. |
 | OpenCode host (embedded) | Runs with the caller's privileges | Same process, filesystem, environment and credentials. |
 | OpenCode server (client mode) | A remote service you trust | Owns agents, tools, permissions and configuration; Foundry adds no protection. |
 | Isolated agent container | **Untrusted** | No provider credentials and no network; the workspace is read-write; shell is arbitrary inside the container. |
@@ -155,6 +156,8 @@ session operations, and receives events.
   leave labelled containers, the network and the IPC directory behind; the next
   isolated startup reaps dead-owner resources and old IPC directories
   best-effort, with a short command timeout. Manual cleanup is still available.
+- Plugin event sinks run in the host process, not in the agent container; they
+  do not change the agent's `--network none` boundary or the proxy's egress.
 
 **It protects:** host credentials and files outside the workspace; repository
 OpenCode configuration, plugins, MCP servers and instruction files; general
@@ -318,7 +321,10 @@ caller-supplied image is trusted exactly as supplied.
 rendered output and transcripts can therefore contain code and secrets.
 
 **Today:** consumers are responsible for storing and sharing these streams in
-every mode.
+every mode. A plugin event sink is a consumer inside the host process: it can
+persist or forward any event, including text, tool input and results, artifacts
+and usage. Sinks are trusted host code and a deliberate export path; a sink
+failure cannot fail a run.
 
 ### T11. Cost and denial of service
 
@@ -534,6 +540,8 @@ For every mode:
 3. Use the smallest `tools` allowlist that can do the job.
 4. Review the agent's changes and tool activity before trusting the result.
 5. Treat event streams and logs as sensitive.
+6. Review and pin plugin packages; treat event sinks as sensitive-data
+   exporters and brokered tools as intentional egress.
 
 For harness command gates in every mode: treat the descriptor as code, review
 `command`/`args`, expect the command to mutate the workspace, and treat its
@@ -688,6 +696,10 @@ Isolated mode:
   guarantee; remove leftovers by the `foundry.instance` label and delete any
   leftover `foundry-ipc-*` directory (it contains the proxy env-file with
   provider keys) with the container CLI or `rm -rf`.
+- **Plugin event sinks.** Sinks run host-side and can export text, tool input
+  and results, artifacts and usage anywhere the host can reach. They have no API
+  to mutate or abort a run; events are passed by reference, so non-mutation is a
+  trusted-code rule. A sink failure is isolated and cannot fail a run.
 - **Hard budget enforcement.** Budgets are operational guardrails: an in-flight
   provider step can overshoot before the next event, a custom or compromised
   provider can under-report usage, and an ignored interrupt lets the agent keep
