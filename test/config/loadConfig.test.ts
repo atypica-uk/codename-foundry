@@ -297,4 +297,61 @@ describe("loadFoundryConfig", () => {
       message: expect.stringContaining("Failed to load Foundry config"),
     });
   });
+
+  it("loads a sinks-only plugin", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  plugins: [{ id: "atypica.test", apiVersion: 1, sinks: [{ id: "s", onEvent() {} }] }],
+};
+`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+
+    expect(config.plugins?.[0]?.id).toBe("atypica.test");
+    expect(config.plugins?.[0]?.sinks?.[0]?.id).toBe("s");
+  });
+
+  it("rejects a non-array plugins value", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default { modelPolicy: ${policy}, plugins: {} };\n`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining('"plugins"'),
+    });
+  });
+
+  it("rejects plugin provider routes in embedded mode", async () => {
+    const directory = tempDir();
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  plugins: [{
+    id: "atypica.route",
+    apiVersion: 1,
+    providerRoutes: [{
+      providerID: "custom",
+      baseURL: "https://api.example.com/v1",
+      modelPaths: ["/chat/completions"],
+      auth: { type: "bearer" },
+      credential: "key",
+    }],
+  }],
+};
+`,
+    );
+
+    await expect(loadFoundryConfig({ cwd: directory })).rejects.toMatchObject({
+      code: "INVALID_DESCRIPTOR",
+      message: expect.stringContaining('"plugins" entry'),
+    });
+  });
 });

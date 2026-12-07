@@ -32,7 +32,7 @@ Per-loop status; a loop inside `forEach` is keyed `<forEachID>:<itemIndex>:<loop
 
 ### status
 
-> **status**: `"aborted"` \| `"completed"`
+> **status**: `"completed"` \| `"aborted"`
 
 ***
 
