@@ -88,6 +88,7 @@ function fakeFoundry(handler: Handler) {
   let maxActive = 0;
   const foundry: Foundry = {
     mode: "embedded",
+    instanceID: undefined,
     agents: new Map([["verifier", defineAgent({ id: "verifier", description: "d", system: "s" })]]),
     run: async () => {
       throw new Error("not used");

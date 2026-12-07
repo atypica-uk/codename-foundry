@@ -16,6 +16,15 @@ The runtime handle: run/stream agents over the configured catalog and model poli
 
 ***
 
+### instanceID
+
+> `readonly` **instanceID**: `string` \| `undefined`
+
+The isolated executor instance ID after the first isolated start; undefined
+in embedded/client mode and before the isolated runtime starts.
+
+***
+
 ### mode
 
 > `readonly` **mode**: `"embedded"` \| `"client"` \| `"isolated"`

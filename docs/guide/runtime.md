@@ -29,7 +29,8 @@ type RuntimeOptions =
       mode: "isolated";
       image?: string;
       containerCommand?: string;
-      workspace?: string;
+      workspace?: string | { path: string; readOnly?: boolean };
+      labels?: Record<string, string>;
       proxy?: {
         providerBaseURLs?: Record<string, string>;
         credentials?: Record<string, string>;
@@ -130,6 +131,22 @@ const foundry = await createFoundry({
   kill (`SIGKILL`, crash or host reboot) can still leave labelled resources or an
   IPC directory behind until the next startup or manual cleanup; the IPC
   directory contains `proxy.env`, so do not leave it indefinitely.
+- **Instance ID, labels and standalone cleanup.** `foundry.instanceID` is
+  available after the isolated executor starts (and is `undefined` in embedded
+  or client mode). Add caller labels with `runtime.labels`; keys must not start
+  with `foundry.`. For a supervisor that cannot await `foundry.close()` — for
+  example a watchdog in another process after the host is wedged — capture the
+  instance ID and call the standalone, idempotent helper:
+
+  ```ts
+  import { removeIsolatedResources } from "@atypica/foundry";
+
+  await removeIsolatedResources({ instanceID, containerCommand: "docker" });
+  ```
+
+  It removes `foundry-<instanceID>-agent`, `foundry-<instanceID>-proxy`, the
+  matching network and the `foundry-ipc-<instanceID>-*` directory. It is
+  best-effort and does not check whether the owner process is still alive.
 - **Image.** Build the default image with `mise run isolated-image`, which builds
   `foundry/isolated:dev` from `isolated/`. The executor only inspects the local
   image; it never pulls. A missing image fails with `RUNTIME_BOOT_FAILED` and an

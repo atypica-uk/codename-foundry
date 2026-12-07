@@ -36,6 +36,8 @@
 - [ParallelDescriptor](interfaces/ParallelDescriptor.md)
 - [ProviderRoute](interfaces/ProviderRoute.md)
 - [RawEvent](interfaces/RawEvent.md)
+- [RemovedIsolatedResources](interfaces/RemovedIsolatedResources.md)
+- [RemoveIsolatedResourcesOptions](interfaces/RemoveIsolatedResourcesOptions.md)
 - [RepoState](interfaces/RepoState.md)
 - [RetryConfig](interfaces/RetryConfig.md)
 - [RunInput](interfaces/RunInput.md)
@@ -92,6 +94,7 @@
 
 ## Variables
 
+- [CLEANUP\_COMMAND\_TIMEOUT\_MS](variables/CLEANUP_COMMAND_TIMEOUT_MS.md)
 - [DEFAULT\_FOUNDRY\_CONFIG\_FILES](variables/DEFAULT_FOUNDRY_CONFIG_FILES.md)
 - [DEFAULT\_GATE\_TIMEOUT\_MS](variables/DEFAULT_GATE_TIMEOUT_MS.md)
 - [DEFAULT\_RETRY](variables/DEFAULT_RETRY.md)
@@ -126,6 +129,7 @@
 - [loadAgents](functions/loadAgents.md)
 - [loadFoundryConfig](functions/loadFoundryConfig.md)
 - [remainingBudget](functions/remainingBudget.md)
+- [removeIsolatedResources](functions/removeIsolatedResources.md)
 - [resolveModel](functions/resolveModel.md)
 - [resolveModels](functions/resolveModels.md)
 - [resolveRetryConfig](functions/resolveRetryConfig.md)

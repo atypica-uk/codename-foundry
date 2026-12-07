@@ -675,6 +675,7 @@ function createIpcDirectory(
   workspace: string,
   roots: readonly string[],
   ownerPID: number,
+  instanceID: string,
 ): string {
   let workspaceReal: string;
   try {
@@ -695,7 +696,9 @@ function createIpcDirectory(
 
     let directory: string;
     try {
-      directory = mkdtempSync(path.join(root, IPC_DIRECTORY_PREFIX));
+      directory = mkdtempSync(
+        path.join(root, `${IPC_DIRECTORY_PREFIX}${instanceID}-`),
+      );
     } catch {
       continue;
     }
@@ -738,6 +741,10 @@ function labelArgs(resolved: ResolvedIsolatedConfig, ownerPID: number): string[]
     `${FOUNDRY_INSTANCE_LABEL}=${instance}`,
     "--label",
     `${FOUNDRY_OWNER_LABEL}=${ownerPID}`,
+    ...Object.entries(resolved.labels).flatMap(([key, value]) => [
+      "--label",
+      `${key}=${value}`,
+    ]),
   ];
 }
 
@@ -1134,6 +1141,7 @@ export async function startContainerSet(
     resolved.workspace,
     options.ipcRoots ?? defaultIpcRoots(),
     ownerPID,
+    resolved.instanceID,
   );
   const socketsDir = path.join(ipcDir, "sockets");
   const configFile = path.join(ipcDir, "opencode.json");

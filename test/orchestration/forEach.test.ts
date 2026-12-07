@@ -37,6 +37,7 @@ function fakeFoundry(
   );
   const foundry: Foundry = {
     mode,
+    instanceID: undefined,
     agents,
     run: async () => {
       throw new Error("not used");

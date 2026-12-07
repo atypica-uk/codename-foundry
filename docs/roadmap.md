@@ -28,7 +28,6 @@ suggestion; hardening items come first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F22 | Expose the isolated executor instance ID and extra labels, and export a standalone `removeIsolatedResources` cleanup helper safe for a watchdog in another thread/process. | [#135](https://github.com/atypica-uk/foundry/issues/135) | — | S |
 | F23 | Budget wrap-up: at a soft threshold, interrupt the turn and ask the agent to finish within the hard budget; emit `run.wrapUp` and count it in usage. | [#136](https://github.com/atypica-uk/foundry/issues/136) | — | S |
 | F20 | Per-run system instructions on `RunInput` and steps (`append`, and decide on `replace`), for stage-specific prompts without defining one agent per stage. | [#132](https://github.com/atypica-uk/foundry/issues/132) | — | S |
 
@@ -86,6 +85,12 @@ suggestion; hardening items come first.
 
 ## Done
 
+- F22: Public isolated instance ID, caller labels and standalone cleanup.
+  `Foundry.instanceID` is available after the executor starts,
+  `runtime.labels` adds non-reserved labels to containers/network, and
+  `removeIsolatedResources({ instanceID })` removes the instance's containers,
+  network and `foundry-ipc-<instanceID>-*` directory for a watchdog in another
+  process ([#135](https://github.com/atypica-uk/foundry/issues/135)).
 - H21: Optional read-only isolated workspace. `workspace: { path, readOnly: true }`
   mounts `/workspace` read-only, rejects agents that declare `write`/`edit`,
   keeps read-only Git and repository capture working with `GIT_OPTIONAL_LOCKS=0`,

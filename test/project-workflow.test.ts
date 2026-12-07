@@ -57,6 +57,7 @@ function scriptedFoundry(options: {
   );
   const foundry: Foundry = {
     mode: "embedded",
+    instanceID: undefined,
     agents,
     run: async () => {
       throw new Error("not used");

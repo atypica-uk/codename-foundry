@@ -19,6 +19,8 @@ export interface IsolatedRuntimeOptions {
   containerCommand?: string;
   /** The workspace path, or an object enabling a read-only mount. */
   workspace?: string | IsolatedWorkspaceOptions;
+  /** Extra labels applied to the agent/proxy containers and network; keys must not start with `foundry.`. */
+  labels?: Record<string, string>;
   proxy?: {
     providerBaseURLs?: Record<string, string>;
     credentials?: Record<string, string | CredentialSource>;
