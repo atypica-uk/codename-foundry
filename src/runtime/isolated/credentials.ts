@@ -10,10 +10,61 @@ export interface ResolvedCredentials {
 /** The floor for a refresh timer, so an already-expired token is retried soon. */
 export const MIN_CREDENTIAL_REFRESH_DELAY_MS = 1_000;
 
+/** The default deadline for one credential source call. */
+export const DEFAULT_CREDENTIAL_SOURCE_TIMEOUT_MS = 30_000;
+
 type TokenSource = Extract<CredentialSource, object>;
 
 function invalidToken(providerID: string): Error {
   return new Error(`Provider "${providerID}" credential source returned an empty token`);
+}
+
+function checkedExpiry(providerID: string, value: unknown): Date | undefined {
+  if (value === undefined) return undefined;
+  if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
+    throw new Error(
+      `Provider "${providerID}" credential source returned an invalid expiresAt`,
+    );
+  }
+  return value;
+}
+
+async function callToken(
+  providerID: string,
+  source: TokenSource,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<{ token: string; expiresAt?: Date }> {
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CREDENTIAL_SOURCE_TIMEOUT_MS;
+  const signal =
+    options.signal === undefined
+      ? controller.signal
+      : AbortSignal.any([controller.signal, options.signal]);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const credential = await Promise.race([
+      source.getToken({ signal }),
+      new Promise<never>((_, reject) => {
+        const onAbort = () =>
+          reject(new Error(`Provider "${providerID}" credential source timed out`));
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+    if (typeof credential?.token !== "string" || credential.token.trim() === "") {
+      throw invalidToken(providerID);
+    }
+    const expiresAt = checkedExpiry(providerID, credential.expiresAt);
+    return {
+      token: credential.token,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -25,11 +76,10 @@ function invalidToken(providerID: string): Error {
  */
 export async function resolveCredentialValues(
   sources: Record<string, string | CredentialSource>,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<ResolvedCredentials> {
   const values: Record<string, string> = Object.create(null);
   const expiries: Record<string, Date | undefined> = Object.create(null);
-  const signal = options.signal ?? new AbortController().signal;
 
   for (const [providerID, source] of Object.entries(sources)) {
     if (typeof source === "string") {
@@ -37,10 +87,7 @@ export async function resolveCredentialValues(
       continue;
     }
     try {
-      const credential = await source.getToken({ signal });
-      if (typeof credential?.token !== "string" || credential.token.trim() === "") {
-        throw invalidToken(providerID);
-      }
+      const credential = await callToken(providerID, source, options);
       values[providerID] = credential.token;
       if (credential.expiresAt !== undefined) {
         expiries[providerID] = credential.expiresAt;
@@ -69,6 +116,7 @@ export interface CredentialRefreshOptions {
   setTimer?: (callback: () => void, milliseconds: number) => unknown;
   clearTimer?: (handle: unknown) => void;
   minDelayMs?: number;
+  timeoutMs?: number;
 }
 
 /** A running refresher; `close` stops all future timers. */
@@ -98,7 +146,14 @@ export function startCredentialRefresh(
   const values = { ...options.values };
   const expiries = { ...options.expiries };
   const timers = new Map<string, unknown>();
+  const controllers = new Map<string, AbortController>();
   let closed = false;
+
+  const safeWrite = (next: Record<string, string>): void => {
+    try {
+      options.write({ ...next });
+    } catch {}
+  };
 
   const schedule = (providerID: string, source: TokenSource): void => {
     if (closed) return;
@@ -117,27 +172,29 @@ export function startCredentialRefresh(
   const refresh = async (providerID: string, source: TokenSource): Promise<void> => {
     if (closed) return;
     timers.delete(providerID);
+    const controller = new AbortController();
+    controllers.set(providerID, controller);
     try {
-      const credential = await source.getToken({
-        signal: new AbortController().signal,
+      const credential = await callToken(providerID, source, {
+        signal: controller.signal,
+        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       });
       if (closed) return;
-      if (typeof credential?.token !== "string" || credential.token.trim() === "") {
-        throw invalidToken(providerID);
-      }
       values[providerID] = credential.token;
       if (credential.expiresAt === undefined) {
         delete expiries[providerID];
       } else {
         expiries[providerID] = credential.expiresAt;
       }
-      options.write({ ...values });
+      safeWrite(values);
       schedule(providerID, source);
     } catch {
       if (closed) return;
       delete values[providerID];
       delete expiries[providerID];
-      options.write({ ...values });
+      safeWrite(values);
+    } finally {
+      controllers.delete(providerID);
     }
   };
 
@@ -151,6 +208,8 @@ export function startCredentialRefresh(
       closed = true;
       for (const handle of timers.values()) clearTimer(handle);
       timers.clear();
+      for (const controller of controllers.values()) controller.abort();
+      controllers.clear();
     },
   };
 }

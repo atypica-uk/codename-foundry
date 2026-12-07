@@ -153,10 +153,16 @@ function assertCredentialSource(
   if (
     typeof value === "object" &&
     value !== null &&
-    !Array.isArray(value) &&
-    typeof (value as { getToken?: unknown }).getToken === "function"
+    !Array.isArray(value)
   ) {
-    return value as CredentialSource;
+    const keys = Object.keys(value);
+    if (
+      keys.length === 1 &&
+      keys[0] === "getToken" &&
+      typeof (value as { getToken?: unknown }).getToken === "function"
+    ) {
+      return value as CredentialSource;
+    }
   }
   invalid(
     `Provider "${providerID}" credential must be a non-empty API key or a getToken source`,

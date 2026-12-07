@@ -47,7 +47,6 @@ export const IPC_OWNER_FILE = "owner";
 
 const MAX_UNIX_SOCKET_PATH_BYTES = 100;
 
-/** The proxy-only credentials file inside the IPC directory and container. */
 const CREDENTIALS_SOCKET_DIR = "secrets";
 const CONTAINER_CREDENTIALS_FILE = "/run/foundry-secrets/credentials.json";
 const CREDENTIAL_RESOLUTION_TIMEOUT_MS = 30_000;

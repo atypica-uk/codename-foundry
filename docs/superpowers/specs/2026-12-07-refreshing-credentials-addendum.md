@@ -43,14 +43,14 @@ configured without editing core.
 The host writes `secrets/credentials.json` under the executor-owned IPC
 directory (mode `0600`, `secrets/` mode `0700`) and atomically replaces it on
 refresh. The `secrets/` directory is bind-mounted **only** into the proxy
-container at `/run/foundry/secrets`; the agent container mounts only `sockets/`
+container at `/run/foundry-secrets`; the agent container mounts only `sockets/`
 at `/run/foundry`, so it cannot read the file. The proxy reads the file per
 request, which makes a refresh visible without a signal, control endpoint or
 restart.
 
 The proxy environment keeps the proxy token and routes. Credentials are no
 longer serialized into `FOUNDRY_CREDENTIALS`; it receives
-`FOUNDRY_CREDENTIALS_FILE=/run/foundry/secrets/credentials.json`. The proxy still
+`FOUNDRY_CREDENTIALS_FILE=/run/foundry-secrets/credentials.json`. The proxy still
 supports `FOUNDRY_CREDENTIALS` for tests and compatibility when no file is set.
 
 Startup validation reads the initial file. At request time, a missing credential

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer as createNetServer } from "node:net";
-import { request as httpRequest } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,10 +48,6 @@ const stubScript = join(repoRoot, "test/integration/isolated-stub-provider.mjs")
 const capabilitiesStubScript = join(
   repoRoot,
   "test/integration/isolated-capabilities-stub-provider.mjs",
-);
-const refreshStubScript = join(
-  repoRoot,
-  "test/integration/isolated-refresh-stub-provider.mjs",
 );
 const image = "foundry/isolated:dev";
 const providerKey = "integration-provider-key";
@@ -282,12 +278,12 @@ async function pollUntil<T>(
   label: string,
   timeoutMs: number,
   intervalMs: number,
-  probe: () => T | undefined,
+  probe: () => T | undefined | Promise<T | undefined>,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
-      const value = probe();
+      const value = await probe();
       if (value !== undefined) return value;
     } catch {
       if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
@@ -1912,10 +1908,23 @@ describeIntegration("isolated container integration", () => {
   }, 900_000);
 
   it("refreshes a provider credential without restarting the executor", async () => {
+    ensureImage();
     const workspace = mkdtempSync(join(tmpdir(), "foundry-refresh-integration-"));
-    const stubID = randomBytes(6).toString("hex");
-    const stubName = `foundry-${stubID}-refresh-stub`;
     let container: IsolatedContainer | undefined;
+    const seen: string[] = [];
+    let allowFresh = false;
+    const stub = createHttpServer((request, response) => {
+      const authorization = request.headers.authorization ?? "";
+      seen.push(authorization);
+      const ok = authorization === "Bearer fresh-token";
+      response.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok }));
+    });
+    await new Promise<void>((resolve) => stub.listen(0, "0.0.0.0", resolve));
+    const address = stub.address();
+    if (typeof address !== "object" || address === null) {
+      throw new Error("credential stub has no port");
+    }
     try {
       const policy = {
         tiers: {
@@ -1938,9 +1947,9 @@ describeIntegration("isolated container integration", () => {
       const source = {
         async getToken() {
           calls += 1;
-          return calls === 1
-            ? { token: "expired-token", expiresAt: new Date(Date.now() + 2_000) }
-            : { token: "fresh-token", expiresAt: new Date(Date.now() + 60_000) };
+          return allowFresh
+            ? { token: "fresh-token", expiresAt: new Date(Date.now() + 60_000) }
+            : { token: "expired-token", expiresAt: new Date(Date.now() + 10_000) };
         },
       };
       const resolved = resolveIsolatedConfig(
@@ -1950,7 +1959,9 @@ describeIntegration("isolated container integration", () => {
           image,
           proxy: {
             credentials: { [providerName]: source },
-            providerBaseURLs: { [providerName]: `http://${stubName}:8080/v1` },
+            providerBaseURLs: {
+              [providerName]: `http://host.docker.internal:${address.port}/v1`,
+            },
           },
         },
         policy,
@@ -1966,34 +1977,26 @@ describeIntegration("isolated container integration", () => {
           ipcRoots: [realpathSync("/tmp")],
         },
       );
-      const instance = resolved.networkName.replace(/^foundry-/, "");
-      startStub({
-        name: stubName,
-        network: resolved.networkName,
-        instance,
-        image: resolved.image,
-        script: refreshStubScript,
-      });
-      await waitForStub(stubName);
-      const proxySocket = join(
-        container.ipcDir,
-        "sockets",
-        PROXY_SOCKET_NAME,
-      );
+      const proxySocket = join(container.ipcDir, "sockets", PROXY_SOCKET_NAME);
 
-      await pollUntil("credential refresh", 15_000, 250, async () => {
+      const initial = await proxyCall(proxySocket, resolved.proxyToken);
+      expect(initial.status).toBe(401);
+      expect(seen).toContain("Bearer expired-token");
+
+      allowFresh = true;
+      await pollUntil("credential refresh", 30_000, 250, async () => {
         const response = await proxyCall(proxySocket, resolved.proxyToken);
         return response.status === 200 ? true : undefined;
       });
 
       expect(calls).toBeGreaterThanOrEqual(2);
-      expect(docker(["logs", stubName])).toContain("Bearer fresh-token");
+      expect(seen).toContain("Bearer fresh-token");
     } finally {
-      bestEffortDocker(["rm", "-f", stubName]);
+      await new Promise<void>((resolve) => stub.close(() => resolve()));
       try {
         await container?.close();
       } catch {}
       rmSync(workspace, { recursive: true, force: true });
     }
-  }, 120_000);
+  }, 900_000);
 });
