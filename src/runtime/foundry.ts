@@ -96,6 +96,11 @@ export interface Foundry {
   readonly agents: ReadonlyMap<string, AgentDescriptor>;
   /** The configured runtime mode. */
   readonly mode: "embedded" | "client" | "isolated";
+  /**
+   * The isolated executor instance ID after the first isolated start; undefined
+   * in embedded/client mode and before the isolated runtime starts.
+   */
+  readonly instanceID: string | undefined;
   run(agent: AgentDescriptor | string, input: RunInput): Promise<RunResult>;
   stream(agent: AgentDescriptor | string, input: RunInput): AsyncIterable<FoundryEvent>;
   /** Runs a command in the runtime's trust domain. */
@@ -472,6 +477,7 @@ export async function createFoundry(
   const brokeredToolNames = resolvedPlugins.brokeredToolNames;
   const brokerSessions: BrokerSessionRegistry = createBrokerSessionRegistry();
   let closed = false;
+  let isolatedStarted = false;
   const executorListeners = new Set<(event: ExecutorEvent) => void>();
   const emitExecutorEvent = (event: ExecutorEvent): void => {
     if (closed) return;
@@ -629,6 +635,7 @@ export async function createFoundry(
           if (closed || generation !== executorGeneration) throw isolatedClosed();
           created = createIsolatedExecutor();
           const started = await created.start();
+          isolatedStarted = true;
           if (closed || generation !== executorGeneration) throw isolatedClosed();
           const booted = { executor: created, started };
           executorState = booted;
@@ -1891,6 +1898,9 @@ export async function createFoundry(
   return {
     agents: catalog,
     mode,
+    get instanceID() {
+      return isolatedStarted ? isolated?.instanceID : undefined;
+    },
     run,
     stream,
     runCommand,

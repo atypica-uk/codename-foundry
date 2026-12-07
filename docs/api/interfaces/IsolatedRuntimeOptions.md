@@ -22,6 +22,14 @@ Options for the credential-free container runtime; the agent has no network and 
 
 ***
 
+### labels?
+
+> `optional` **labels?**: `Record`\<`string`, `string`\>
+
+Extra labels applied to the agent/proxy containers and network; keys must not start with `foundry.`.
+
+***
+
 ### mode
 
 > **mode**: `"isolated"`

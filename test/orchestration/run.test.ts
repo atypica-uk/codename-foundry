@@ -177,6 +177,7 @@ function fakeFoundry(
   );
   const foundry: Foundry = {
     mode: options.mode ?? "embedded",
+    instanceID: undefined,
     agents,
     run: async (agent, input) => {
       runs.push({ agent: String(agent), input });
@@ -527,6 +528,7 @@ function scriptedFoundry(outputs: Record<string, (call: number) => string>): Fou
   const calls: Record<string, number> = {};
   return {
     mode: "embedded",
+    instanceID: undefined,
     agents: new Map(Object.keys(outputs).map((id) => [id, defineAgent({ id, description: "d", system: "s" })])),
     run: async () => {
       throw new Error("unused");

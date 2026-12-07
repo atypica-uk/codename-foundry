@@ -100,6 +100,8 @@ export interface ResolvedIsolatedConfig {
   workspace: string;
   /** Whether the workspace is bind-mounted read-only into the agent container. */
   workspaceReadOnly: boolean;
+  /** Extra caller-supplied labels applied to containers and the network. */
+  labels: Record<string, string>;
   serverPassword: string;
   proxyToken: string;
   controlToken: string;
@@ -334,6 +336,27 @@ function assertStringOption(name: string, value: unknown, fallback: string): str
   return value;
 }
 
+function resolveLabels(value: unknown): Record<string, string> {
+  if (value === undefined) return Object.create(null) as Record<string, string>;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    invalid('Isolated runtime option "labels" must be a record of strings');
+  }
+  const labels: Record<string, string> = Object.create(null);
+  for (const [key, label] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)) {
+      invalid(`Isolated runtime option "labels" has an invalid key "${key}"`);
+    }
+    if (key.startsWith("foundry.")) {
+      invalid('Isolated runtime option "labels" must not use the reserved "foundry." prefix');
+    }
+    if (typeof label !== "string" || label.trim() === "") {
+      invalid(`Isolated runtime option "labels.${key}" must be a non-empty string`);
+    }
+    labels[key] = label;
+  }
+  return labels;
+}
+
 function resolveWorkspaceOption(value: unknown): {
   path: string;
   readOnly: boolean;
@@ -409,6 +432,7 @@ export function resolveIsolatedConfig(
   const workspaceOption = resolveWorkspaceOption(options.workspace);
   const workspace = resolveWorkspace(workspaceOption.path);
   const workspaceReadOnly = workspaceOption.readOnly;
+  const labels = resolveLabels(options.labels);
   if (workspaceReadOnly) {
     for (const agent of agents) {
       const requested = agent.tools ?? [];
@@ -531,6 +555,7 @@ export function resolveIsolatedConfig(
     command,
     workspace,
     workspaceReadOnly,
+    labels,
     serverPassword: randomBytes(32).toString("base64url"),
     proxyToken: randomBytes(32).toString("base64url"),
     controlToken: randomBytes(32).toString("base64url"),

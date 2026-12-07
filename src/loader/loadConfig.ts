@@ -58,6 +58,7 @@ const RUNTIME_MODE_KEYS: Record<RuntimeOptions["mode"], ReadonlySet<string>> = {
     "image",
     "containerCommand",
     "workspace",
+    "labels",
     "proxy",
   ]),
 };
@@ -193,6 +194,23 @@ function validateRuntime(value: unknown): RuntimeOptions {
         }
       } else {
         invalid('"runtime.workspace" must be a string or an object');
+      }
+    }
+    if (value.labels !== undefined) {
+      const labels = value.labels;
+      if (!isPlainObject(labels)) {
+        invalid('"runtime.labels" must be a record of strings');
+      }
+      for (const [key, label] of Object.entries(labels)) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)) {
+          invalid(`"runtime.labels" has an invalid key "${key}"`);
+        }
+        if (key.startsWith("foundry.")) {
+          invalid('"runtime.labels" must not use the reserved "foundry." prefix');
+        }
+        if (typeof label !== "string" || label.trim() === "") {
+          invalid(`"runtime.labels.${key}" must be a non-empty string`);
+        }
       }
     }
     if (value.proxy !== undefined) {

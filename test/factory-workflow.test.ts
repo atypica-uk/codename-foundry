@@ -35,6 +35,7 @@ function scriptedFoundry(options: {
   const securityReviews = options.securityReviews ?? ['{"verdict":"clean","summary":"ok"}'];
   const foundry: Foundry = {
     mode: "embedded",
+    instanceID: undefined,
     agents,
     run: async () => {
       throw new Error("not used");

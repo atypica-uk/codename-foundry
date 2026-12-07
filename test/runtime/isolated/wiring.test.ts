@@ -427,6 +427,22 @@ describe("createFoundry (isolated)", () => {
     expect(options[0]?.fetch).not.toBe(globalThis.fetch);
   });
 
+  it("exposes the instance ID after the isolated executor starts", async () => {
+    const { client } = createFakeClient();
+    serve(client);
+    let resolvedID: string | undefined;
+    const { executor } = createFakeExecutor();
+    const foundry = await makeFoundry((resolved) => {
+      resolvedID = resolved.instanceID;
+      return executor;
+    });
+
+    expect(foundry.instanceID).toBeUndefined();
+    await collect(foundry.stream("architect", { prompt: "design", directory: workspace }));
+    expect(resolvedID).toBeTypeOf("string");
+    expect(foundry.instanceID).toBe(resolvedID);
+  });
+
   it("registers the active broker session and clears it after the run", async () => {
     let sessions: BrokerSessionRegistry | undefined;
     let duringPrompt: BrokerSession | undefined;

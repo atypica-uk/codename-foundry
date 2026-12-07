@@ -440,6 +440,49 @@ describe("loadFoundryConfig", () => {
     }
   });
 
+  it("accepts extra isolated labels and rejects reserved labels", async () => {
+    const directory = tempDir();
+    const workspace = join(directory, "workspace");
+    mkdirSync(workspace);
+    writeFileSync(
+      join(directory, "foundry.config.mjs"),
+      `export default {
+  modelPolicy: ${policy},
+  runtime: {
+    mode: "isolated",
+    workspace: ${JSON.stringify(workspace)},
+    labels: { "com.example.team": "foundry" },
+  },
+};
+`,
+    );
+
+    const config = await loadFoundryConfig({ cwd: directory });
+    expect(config.runtime).toMatchObject({
+      labels: { "com.example.team": "foundry" },
+    });
+
+    for (const labels of [
+      `{ "foundry.instance": "spoof" }`,
+      `{ "com.example.team": "" }`,
+      `{ "com.example.team": 42 }`,
+    ]) {
+      const caseDirectory = tempDir();
+      writeFileSync(
+        join(caseDirectory, "foundry.config.mjs"),
+        `export default {
+  modelPolicy: ${policy},
+  runtime: { mode: "isolated", workspace: ${JSON.stringify(workspace)}, labels: ${labels} },
+};
+`,
+      );
+      await expect(loadFoundryConfig({ cwd: caseDirectory })).rejects.toMatchObject({
+        code: "INVALID_DESCRIPTOR",
+        message: expect.stringContaining("labels"),
+      });
+    }
+  });
+
   it("rejects an invalid proxy credential source", async () => {
     const directory = tempDir();
     writeFileSync(

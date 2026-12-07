@@ -651,6 +651,39 @@ describe("resolveIsolatedConfig", () => {
     }
   });
 
+  it("accepts extra labels and rejects reserved or malformed labels", () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
+    const resolved = resolveIsolatedConfig(
+      options({ labels: { "com.example.team": "foundry", "com.example.run": "audit" } }),
+      singleProviderPolicy("anthropic"),
+      agents,
+    );
+    expect(resolved.labels).toEqual({
+      "com.example.team": "foundry",
+      "com.example.run": "audit",
+    });
+
+    for (const labels of [
+      { "foundry.instance": "spoof" },
+      { "com.example.empty": "" },
+      { "": "value" },
+      { "bad key": "value" },
+      { "bad=key": "value" },
+      { "com.example.number": 42 },
+      [],
+    ]) {
+      expectCode(
+        () =>
+          resolveIsolatedConfig(
+            options({ labels: labels as never }),
+            singleProviderPolicy("anthropic"),
+            agents,
+          ),
+        "INVALID_DESCRIPTOR",
+      );
+    }
+  });
+
   it("rejects write and edit tools with a read-only workspace", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant");
     for (const tool of ["write", "edit"]) {

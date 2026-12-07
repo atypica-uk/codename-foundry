@@ -74,6 +74,7 @@ function makeResolved(overrides: Partial<ResolvedIsolatedConfig> = {}): Resolved
     command: "docker",
     workspace: makeWorkspace(),
     workspaceReadOnly: false,
+    labels: {},
     serverPassword: "server-password-secret",
     proxyToken: "proxy-token-secret",
     controlToken: "control-token-secret",
@@ -424,6 +425,38 @@ describe("startContainerSet", () => {
     expect(container.headers).toEqual({
       Authorization: `Basic ${Buffer.from(`opencode:${resolved.serverPassword}`).toString("base64")}`,
     });
+
+    await container.close();
+  });
+
+  it("applies caller-supplied labels to the network and containers", async () => {
+    const runner = new RecordingRunner();
+    const resolved = makeResolved({
+      labels: { "com.example.team": "foundry", "com.example.run": "audit" },
+    });
+    const container = await startContainerSet(
+      resolved,
+      makeManifest(),
+      "{}",
+      options(runner.run),
+    );
+
+    const network = runner.calls[1]!.args;
+    expect(valuesAfter(network, "--label")).toEqual(
+      expect.arrayContaining([
+        "foundry.instance=abc123",
+        `foundry.owner=${OWNER_PID}`,
+        "com.example.team=foundry",
+        "com.example.run=audit",
+      ]),
+    );
+    const agent = runner.runCall(resolved.containerName);
+    expect(valuesAfter(agent.args, "--label")).toEqual(
+      expect.arrayContaining([
+        "com.example.team=foundry",
+        "com.example.run=audit",
+      ]),
+    );
 
     await container.close();
   });

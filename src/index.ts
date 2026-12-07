@@ -59,6 +59,12 @@ export {
 
 export { createFoundry, type Foundry } from "./runtime/foundry";
 export {
+  CLEANUP_COMMAND_TIMEOUT_MS,
+  removeIsolatedResources,
+  type RemoveIsolatedResourcesOptions,
+  type RemovedIsolatedResources,
+} from "./runtime/isolated/cleanup";
+export {
   DEFAULT_GATE_TIMEOUT_MS,
   GATE_OUTPUT_LIMIT_BYTES,
   MAX_GATE_TIMEOUT_MS,
