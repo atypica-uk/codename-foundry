@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FoundryError, fromZodError } from "../runtime/errors";
+import { BUILTIN_TOOL_NAMES } from "./builtins";
 import {
   PLUGIN_API_VERSION,
   type CredentialSource,
@@ -219,10 +220,12 @@ function zodFailure(error: z.ZodError): never {
  * Validates and returns a plugin unchanged.
  *
  * Throws `FoundryError("INVALID_DESCRIPTOR")` for an unsupported `apiVersion`,
- * a malformed id, unknown keys, a plugin with no section, an empty section, a
- * duplicate sink id, a malformed sink, an OAuth-shaped static credential, or a
- * malformed provider-route or brokered-tool entry. Cross-plugin duplicate and
- * shadowing checks, and runtime mode support, are resolved by `resolvePlugins`.
+ * a malformed id, unknown keys, a plugin with no section, an empty section,
+ * duplicate sink/provider-route/brokered-tool ids, a brokered name that shadows
+ * a built-in, a malformed sink, an OAuth-shaped static credential, or a
+ * malformed provider-route or brokered-tool entry. Cross-plugin duplicates,
+ * custom-tool shadowing and runtime mode support are resolved by
+ * `resolvePlugins`.
  */
 export function definePlugin(plugin: FoundryPlugin): FoundryPlugin {
   const result = pluginSchema.safeParse(plugin);
@@ -263,6 +266,25 @@ export function definePlugin(plugin: FoundryPlugin): FoundryPlugin {
       invalid(`Plugin "${plugin.id}" has duplicate sink id "${sink.id}"`);
     }
     sinkIDs.add(sink.id);
+  }
+
+  const routeIDs = new Set<string>();
+  for (const route of plugin.providerRoutes ?? []) {
+    if (routeIDs.has(route.providerID)) {
+      invalid(`Plugin "${plugin.id}" has duplicate provider route id "${route.providerID}"`);
+    }
+    routeIDs.add(route.providerID);
+  }
+
+  const toolNames = new Set<string>();
+  for (const tool of plugin.brokeredTools ?? []) {
+    if (toolNames.has(tool.name)) {
+      invalid(`Plugin "${plugin.id}" has duplicate brokered tool name "${tool.name}"`);
+    }
+    if (BUILTIN_TOOL_NAMES.has(tool.name)) {
+      invalid(`Brokered tool "${tool.name}" shadows a built-in tool`);
+    }
+    toolNames.add(tool.name);
   }
 
   return plugin;

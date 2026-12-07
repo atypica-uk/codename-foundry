@@ -4,6 +4,7 @@ import type {
   FoundryPlugin,
   ProviderRoute,
 } from "./contract";
+import { BUILTIN_TOOL_NAMES } from "./builtins";
 import { definePlugin } from "./definePlugin";
 import { FoundryError } from "../runtime/errors";
 import type { Json } from "../types";
@@ -25,28 +26,6 @@ export interface ResolvedPlugins {
   brokeredToolNames: string[];
   sinks: ResolvedSink[];
 }
-
-const BUILTIN_TOOL_NAMES = new Set([
-  "read",
-  "write",
-  "edit",
-  "glob",
-  "grep",
-  "shell",
-  "patch",
-  "cd",
-  "webfetch",
-  "websearch",
-  "browser",
-  "mcp",
-  "task",
-  "subagent",
-  "question",
-  "form",
-  "forms",
-  "machine",
-  "pty",
-]);
 
 function invalid(message: string, details?: Json): never {
   throw new FoundryError({

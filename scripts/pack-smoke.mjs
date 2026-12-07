@@ -16,6 +16,7 @@ const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const fixture = join(root, "scripts/pack-smoke/fixture");
 const pluginFixture = join(root, "scripts/pack-smoke/plugin");
 const fixturePkg = JSON.parse(readFileSync(join(fixture, "package.json"), "utf8"));
+const pluginPkg = JSON.parse(readFileSync(join(pluginFixture, "package.json"), "utf8"));
 const fixtureLock = JSON.parse(
   readFileSync(join(fixture, "package-lock.json"), "utf8"),
 );
@@ -158,6 +159,12 @@ function assertFixtureMatchesRoot() {
   if (actualTypes !== expectedTypes) {
     throw new Error(
       `pack-smoke fixture has @types/node@${actualTypes ?? "missing"}, expected ${expectedTypes}; ${REGENERATE_FIXTURE}`,
+    );
+  }
+  const pluginTypes = pluginPkg.devDependencies?.["@types/node"];
+  if (pluginTypes !== expectedTypes) {
+    throw new Error(
+      `pack-smoke plugin fixture has @types/node@${pluginTypes ?? "missing"}, expected ${expectedTypes}; ${REGENERATE_FIXTURE}`,
     );
   }
 }

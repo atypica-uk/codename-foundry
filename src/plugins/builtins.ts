@@ -1,0 +1,22 @@
+/** The built-in tool names a brokered tool may not shadow. */
+export const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "read",
+  "write",
+  "edit",
+  "glob",
+  "grep",
+  "shell",
+  "patch",
+  "cd",
+  "webfetch",
+  "websearch",
+  "browser",
+  "mcp",
+  "task",
+  "subagent",
+  "question",
+  "form",
+  "forms",
+  "machine",
+  "pty",
+]);

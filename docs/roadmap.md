@@ -39,7 +39,6 @@ Nothing specced — pick the next item from `Later`.
 | S2 | CLI and bin (interfaces layer) | [progress-output design §2](superpowers/specs/2026-11-29-foundry-progress-output-design.md#2-scope); [core design §11](superpowers/specs/2026-11-28-foundry-core-design.md#11-future-layers-out-of-scope-for-this-spec) | F2 | L |
 | S3 | Docs site phase 2: hosted, search, versioning | [docs design §2](superpowers/specs/2026-11-29-foundry-docs-design.md#2-scope) | — | M |
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
-| S5 | Docs link-exists check folded into `docs:check` | [docs design §6](superpowers/specs/2026-11-29-foundry-docs-design.md#6-open-questions--defaults) | — | S |
 | R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | GitHub App support is wired in `release.yml`; add the `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY` secrets. | — | S |
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | F11 | Parallel `forEach` items with bounded concurrency and H13 budget division; v1 runs items sequentially. | F9 spec §6 / PR #121 | F12 | M |
@@ -47,8 +46,6 @@ Nothing specced — pick the next item from `Later`.
 | F14 | Per-task budgets for the project workflow; v1 uses the workflow budget only. | [forEach design §7](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
 | F15 | Decide whether the Security agent joins the project integration review; v1 uses a single Reviewer. | [forEach design §11](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
-| F17 | Move intra-plugin duplicate provider-route/brokered-tool and built-in shadowing checks into `definePlugin` so plugin authors catch them without `createFoundry`; v1 resolves them in `resolvePlugins`. | #142 review | — | S |
-| F18 | Assert the pack-smoke plugin fixture's `@types/node` against the root package (or drop its devDependency) to prevent drift. | #142 review | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
 | F21 | Schema-validated single-run output with bounded repair turns, sharing extraction/validation with workflow artifacts; return a typed `RunResult.value` and count repairs in usage. | [#133](https://github.com/atypica-uk/foundry/issues/133) | — | M |
 | R5 | Publish the isolated image to a registry per package version (multi-arch, provenance, digest pinned in the package); pull the default image by digest when absent, keeping local builds and custom images working. | [#130](https://github.com/atypica-uk/foundry/issues/130) | — | M |
@@ -79,6 +76,11 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- F17/F18/S5: Plugin validation and packaging/docs cleanup. `definePlugin` now
+  rejects intra-plugin duplicate provider routes and brokered tool names plus
+  built-in shadowing; pack-smoke checks the plugin fixture's `@types/node`
+  against the root; `docs:check` verifies hand-written relative links with
+  exact-case file names.
 - F20: Per-run and per-step system instructions. `RunInput.system` and
   `StepDescriptor.system` accept `{ append }` (constant or a step-context
   function); verify nodes accept it too. The runtime installs a per-session
