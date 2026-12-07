@@ -348,6 +348,103 @@ describe("guard plugin", () => {
   });
 });
 
+describe("guard brokered tools", () => {
+  const BROKERED = {
+    agents: {
+      worker: { tools: { allow: ["read", "lookup"] } },
+      readonly: { tools: { allow: ["read"] } },
+    },
+    brokeredTools: [
+      {
+        name: "lookup",
+        namespace: "docs",
+        aliases: ["lookup", "docs.lookup", "docs_lookup"],
+      },
+      {
+        name: "search",
+        aliases: ["search"],
+      },
+    ],
+  };
+
+  function brokeredGuard(rootDirectory: string, stateDirectory: string) {
+    return createGuard({
+      workspaceRoot: rootDirectory,
+      manifest: BROKERED,
+      stateDirectory,
+    });
+  }
+
+  it("allows declared brokered tools and their aliases without path rewriting", async () => {
+    const local = brokeredGuard(root, stateRoot);
+    await local.setup(makeContext(session, store));
+
+    for (const tool of ["lookup", "docs.lookup", "docs_lookup"]) {
+      const event = {
+        tool,
+        input: { query: "foundry" },
+        agent: "worker",
+        sessionID: BASELINE_SESSION,
+      };
+      await store.tool!(event);
+      expect(event.input, tool).toEqual({ query: "foundry" });
+    }
+  });
+
+  it("denies brokered tools the agent does not declare", async () => {
+    const local = brokeredGuard(root, stateRoot);
+    await local.setup(makeContext(session, store));
+
+    for (const tool of ["search", "unknown"]) {
+      await expect(
+        store.tool!({
+          tool,
+          input: {},
+          agent: "worker",
+          sessionID: BASELINE_SESSION,
+        }),
+      ).rejects.toThrow(GuardViolationError);
+    }
+  });
+
+  it("intersects brokered aliases with session capabilities", async () => {
+    const local = brokeredGuard(root, stateRoot);
+    await local.setup(makeContext(session, store));
+    writeCapabilities("ses_broker", { tools: ["lookup"] });
+
+    await store.tool!({
+      tool: "docs_lookup",
+      input: {},
+      agent: "worker",
+      sessionID: "ses_broker",
+    });
+    await expect(
+      store.tool!({
+        tool: "read",
+        input: { path: "inside.txt" },
+        agent: "worker",
+        sessionID: "ses_broker",
+      }),
+    ).rejects.toThrow(GuardViolationError);
+  });
+
+  it("does not deny brokered tool permission actions", async () => {
+    const local = brokeredGuard(root, stateRoot);
+    await local.setup(makeContext(session, store));
+
+    for (const action of ["lookup", "docs.lookup", "docs"]) {
+      const event = {
+        action,
+        effect: "allow" as const,
+        resources: [],
+        sessionID: BASELINE_SESSION,
+      };
+      await store.permission!(event);
+      expect(event.effect, action).toBe("allow");
+    }
+  });
+});
+
 describe("guard capabilities", () => {
   it("intersects the manifest allowlist with the session tools", async () => {
     await guard.setup(makeContext(session, store));

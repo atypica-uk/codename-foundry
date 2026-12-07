@@ -5,6 +5,7 @@ import {
   permissionAction,
   type PermissionRule,
 } from "../../descriptors/permission";
+import type { BrokeredTool } from "../../plugins/contract";
 import { FoundryError } from "../errors";
 
 /** Tools that isolated phase 1 always denies, regardless of the agent descriptor. */
@@ -51,11 +52,28 @@ export interface AgentManifestEntry {
   permissions: PermissionRule[];
 }
 
+/** One brokered tool and the names the guard may see for it. */
+export interface BrokerManifestTool {
+  name: string;
+  namespace?: string;
+  aliases: string[];
+}
+
 /** The isolated runtime's per-agent policy and provider model catalog. */
 export interface AgentManifest {
   agents: Record<string, AgentManifestEntry>;
   models: Record<string, string[]>;
   deniedTools: string[];
+  brokeredTools?: BrokerManifestTool[];
+}
+
+/** The tool names a brokered tool may appear under in guard events. */
+export function brokeredToolAliases(tool: BrokeredTool): string[] {
+  const aliases = [tool.name];
+  if (tool.namespace !== undefined) {
+    aliases.push(`${tool.namespace}.${tool.name}`, `${tool.namespace}_${tool.name}`);
+  }
+  return [...new Set(aliases)];
 }
 
 function modelCandidates(policy: ModelPolicy, agents: readonly AgentDescriptor[]): ConcreteModel[] {
@@ -75,23 +93,37 @@ function isDenyAll(rule: PermissionRule | undefined): boolean {
   return rule?.action === "*" && rule.resource === "*" && rule.effect === "deny";
 }
 
+function expandActions(
+  action: string,
+  brokered: ReadonlyMap<string, readonly string[]>,
+): readonly string[] {
+  return brokered.get(action) ?? [action];
+}
+
 function normalizePermissions(
   agent: AgentDescriptor,
   allow: readonly string[],
+  brokered: ReadonlyMap<string, readonly string[]>,
 ): PermissionRule[] {
   if (agent.permissions && agent.permissions.length > 0) {
-    const rules = normalizePermissionRules(agent.permissions).map((rule) => ({
-      ...rule,
-      effect: rule.effect === "ask" ? "deny" : rule.effect,
-    }));
+    const rules = normalizePermissionRules(agent.permissions)
+      .flatMap((rule) =>
+        expandActions(rule.action, brokered).map((action) => ({ ...rule, action })),
+      )
+      .map((rule) => ({
+        ...rule,
+        effect: rule.effect === "ask" ? "deny" : rule.effect,
+      }));
     return isDenyAll(rules[0]) ? rules : [DENY_ALL, ...rules];
   }
 
   if (allow.length > 0) {
     const actions: string[] = [];
     for (const tool of allow) {
-      const action = permissionAction(tool);
-      if (!actions.includes(action)) actions.push(action);
+      for (const name of expandActions(tool, brokered)) {
+        const action = permissionAction(name);
+        if (!actions.includes(action)) actions.push(action);
+      }
     }
     return [
       DENY_ALL,
@@ -106,7 +138,10 @@ function normalizePermissions(
   return [DENY_ALL];
 }
 
-function allowlist(agent: AgentDescriptor): AgentToolAllowlist {
+function allowlist(
+  agent: AgentDescriptor,
+  brokered: ReadonlyMap<string, readonly string[]>,
+): AgentToolAllowlist {
   const denied = new Set(PHASE1_DENIED_TOOLS);
   const safe = new Set(PHASE1_SAFE_TOOLS);
   const requested = agent.tools ?? [];
@@ -120,11 +155,15 @@ function allowlist(agent: AgentDescriptor): AgentToolAllowlist {
   const allow: string[] = [];
   const deniedRequests: string[] = [];
   for (const tool of requested) {
-    if (denied.has(tool) || tool.startsWith("mcp__") || !safe.has(tool)) {
+    if (denied.has(tool) || tool.startsWith("mcp__")) {
       deniedRequests.push(tool);
       continue;
     }
-    allow.push(tool);
+    if (safe.has(tool) || brokered.has(tool)) {
+      allow.push(tool);
+      continue;
+    }
+    deniedRequests.push(tool);
   }
 
   return {
@@ -137,6 +176,7 @@ function allowlist(agent: AgentDescriptor): AgentToolAllowlist {
 export function buildManifest(
   policy: ModelPolicy,
   agents: readonly AgentDescriptor[],
+  brokeredTools: readonly BrokeredTool[] = [],
 ): AgentManifest {
   const models: Record<string, string[]> = Object.create(null);
   for (const model of modelCandidates(policy, agents)) {
@@ -145,9 +185,12 @@ export function buildManifest(
     models[model.providerID] = list;
   }
 
+  const brokeredAliases = new Map<string, readonly string[]>(
+    brokeredTools.map((tool) => [tool.name, brokeredToolAliases(tool)]),
+  );
   const entries: Record<string, AgentManifestEntry> = Object.create(null);
   for (const agent of agents) {
-    const tools = allowlist(agent);
+    const tools = allowlist(agent, brokeredAliases);
     entries[agent.id] = {
       id: agent.id,
       system: agent.system,
@@ -155,7 +198,7 @@ export function buildManifest(
       mode: agent.mode ?? "primary",
       model: resolveModel(agent.model, policy),
       tools,
-      permissions: normalizePermissions(agent, tools.allow),
+      permissions: normalizePermissions(agent, tools.allow, brokeredAliases),
     };
   }
 
@@ -163,5 +206,14 @@ export function buildManifest(
     agents: entries,
     models,
     deniedTools: [...PHASE1_DENIED_TOOLS],
+    ...(brokeredTools.length === 0
+      ? {}
+      : {
+          brokeredTools: brokeredTools.map((tool) => ({
+            name: tool.name,
+            ...(tool.namespace === undefined ? {} : { namespace: tool.namespace }),
+            aliases: brokeredToolAliases(tool),
+          })),
+        }),
   };
 }

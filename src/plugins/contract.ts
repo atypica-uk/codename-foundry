@@ -82,6 +82,7 @@ export type ExecutorStep =
   | "reap"
   | "network"
   | "proxy"
+  | "broker"
   | "agent"
   | "readiness"
   | "control"

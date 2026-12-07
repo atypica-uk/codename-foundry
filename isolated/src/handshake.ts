@@ -112,9 +112,12 @@ export function performServerHandshake(
         return;
       }
       const response = handshakeResponseLine(password, match[1]!);
+      const rest = parsed.rest;
       socket.pause();
-      if (parsed.rest.length > 0) socket.unshift(parsed.rest);
-      socket.write(response, () => finish(true));
+      socket.write(response, () => {
+        finish(true);
+        if (rest.length > 0) socket.unshift(rest);
+      });
     };
 
     const onError = () => finish(false);

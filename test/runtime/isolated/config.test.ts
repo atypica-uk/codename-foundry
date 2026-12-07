@@ -784,4 +784,22 @@ describe("resolveIsolatedConfig", () => {
     });
     expect(resolved.credentials.local).toBeUndefined();
   });
+
+  it("generates a broker token only when brokered tools are configured", () => {
+    vi.stubEnv("OPENAI_API_KEY", "sk-openai");
+    const single = singleProviderPolicy("openai");
+    const withoutTools = resolveIsolatedConfig(options(), single, agents);
+    expect(withoutTools.brokerToken).toBeUndefined();
+
+    const tool = {
+      name: "lookup",
+      description: "Look something up.",
+      input: { type: "object" },
+      execute: async () => ({ content: "ok" }),
+    };
+    const withTools = resolveIsolatedConfig(options(), single, agents, [], [], [tool]);
+    expect(withTools.brokerToken).toBeTypeOf("string");
+    expect(withTools.brokerToken).not.toBe("");
+    expect(withTools.brokerToken).not.toBe(withTools.controlToken);
+  });
 });

@@ -11,12 +11,13 @@ The contract has three kinds:
 |---|---|---|
 | Event sinks | Available | Embedded, client and isolated |
 | Provider routes | Available | Isolated only |
-| Brokered tools | Reserved for [#128](https://github.com/atypica-uk/foundry/issues/128) | Isolated only |
+| Brokered tools | Available | Isolated only |
 
 Provider routes are active in isolated mode and accept a static key or a
-host-side `getToken` credential source. Brokered tools are typed and validated
-today, but isolated mode rejects them with `INVALID_DESCRIPTOR` until #128 lands.
-They are never silently ignored.
+host-side `getToken` credential source. Brokered tools give an isolated agent a
+narrow, host-executed capability without network access or credentials in the
+agent container. Both kinds are rejected in embedded/client mode rather than
+silently ignored.
 
 ## Declaring a plugin
 
@@ -62,7 +63,7 @@ outer event type.
 |---|---|---|---|
 | `sinks` | yes | yes | yes |
 | `providerRoutes` | rejected | rejected | yes |
-| `brokeredTools` | rejected | rejected | reserved |
+| `brokeredTools` | rejected | rejected | yes |
 
 An unsupported kind fails at `createFoundry`/config load with
 `INVALID_DESCRIPTOR` and `details: { plugin, section, mode }`, before any host
@@ -123,6 +124,65 @@ and errors. They run in the host process in every mode and can export that data
 anywhere the host can reach. Treat a plugin as trusted code and a sink as a
 deliberate export path.
 
+## Brokered tools
+
+A brokered tool is declared by a plugin and executes on the host, outside the
+isolated agent container. The agent sees a normal tool with a JSON schema; a
+call crosses an authenticated Unix socket. The handler closes over its own
+credentials and egress policy, so the agent container keeps `--network none`
+and never receives either.
+
+```ts
+const httpGet = definePlugin({
+  id: "atypica.http-get",
+  apiVersion: 1,
+  brokeredTools: [
+    {
+      name: "http_get",
+      description: "Fetch an allowlisted documentation URL.",
+      input: {
+        type: "object",
+        properties: { url: { type: "string" } },
+        required: ["url"],
+      },
+      egress: { hosts: ["docs.example.com"], methods: ["GET"] },
+      timeoutMs: 10_000,
+      async execute(input, context) {
+        context.progress("fetching");
+        const url = new URL(String((input as { url: string }).url));
+        if (!allowed(url)) return { content: "blocked", isError: true };
+        return { content: await fetchText(url, context.signal) };
+      },
+    },
+  ],
+});
+```
+
+- The tool must be declared in the agent's `tools` list. In isolated mode an
+  omitted or empty list still means no executable tools. A per-turn
+  `CapabilitySet.tools` can narrow the list but cannot add to it.
+- Names are unique across built-in, custom and brokered tools. Shadowing is
+  rejected rather than resolved by order.
+- The handler runs in the host process with the caller's privileges. It is
+  trusted code; a throw, rejection or timeout becomes a failed tool call and
+  never crashes `Foundry`.
+- `timeoutMs` defaults to 30 s (maximum 300 s), `maxInputBytes` to 64 KiB
+  (maximum 1 MiB) and `maxOutputBytes` to 256 KiB (maximum 4 MiB). Exceeding a
+  bound fails closed without truncation.
+- `signal` aborts on caller abort, budget stop, deadline or channel loss. A
+  handler that ignores the signal may keep running after the call has failed.
+- `progress(status)` is best-effort; frames can be dropped after the call ends.
+- Calls count in `RunUsage.tools` like any other tool.
+- `egress` is a declaration for auditing and first-party helpers. V1 cannot
+  enforce it against arbitrary host code: installing a brokered tool grants the
+  plugin's own egress policy, not necessarily the declared one. See the
+  [threat model](../security/threat-model.md#t18-brokered-tools-isolated).
+
+The broker starts only when at least one brokered tool is configured. Its
+socket and token are per-instance; the token is mounted read-only and never
+appears in the generated OpenCode config. The agent-side client registers the
+declared tools from a read-only manifest and forwards every call.
+
 ## Capabilities and brokered tools
 
 `validateCapabilities` accepts an additive `knownTools` list so configured
@@ -132,8 +192,10 @@ brokered tool names can appear in a run or step capability set:
 validateCapabilities({ tools: ["lookup"] }, { knownTools: ["lookup"] });
 ```
 
-Without `knownTools`, the same name is `INVALID_DESCRIPTOR`. This API is ready
-for the brokered-tool work in #128; the built-in `KNOWN_TOOLS` set is unchanged.
+Without `knownTools`, the same name is `INVALID_DESCRIPTOR`. `createFoundry`
+passes the configured brokered names automatically, so a capability may name a
+brokered tool while an unconfigured name is still rejected at run, step and
+verify level. The built-in `KNOWN_TOOLS` set is unchanged.
 
 ## See also
 

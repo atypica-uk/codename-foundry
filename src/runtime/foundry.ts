@@ -40,6 +40,10 @@ import {
 } from "./usage";
 import { classifyRunError, resolveRetryConfig, retryDelayMs } from "./resilience";
 import { adaptClientToHost, createClient, createHost, type Host } from "./runtime";
+import {
+  createBrokerSessionRegistry,
+  type BrokerSessionRegistry,
+} from "./isolated/broker";
 import { resolveIsolatedConfig, type ResolvedIsolatedConfig } from "./isolated/config";
 import { generateOpenCodeConfig } from "./isolated/configFile";
 import { mapCapabilitySet } from "./isolated/capabilities";
@@ -466,6 +470,7 @@ export async function createFoundry(
   });
   const sinkDispatcher = createSinkDispatcher(resolvedPlugins.sinks);
   const brokeredToolNames = resolvedPlugins.brokeredToolNames;
+  const brokerSessions: BrokerSessionRegistry = createBrokerSessionRegistry();
   let closed = false;
   const executorListeners = new Set<(event: ExecutorEvent) => void>();
   const emitExecutorEvent = (event: ExecutorEvent): void => {
@@ -493,9 +498,14 @@ export async function createFoundry(
       agents,
       plan.tools,
       resolvedPlugins.providerRoutes,
+      resolvedPlugins.brokeredTools,
     );
     if (internals.__host === undefined) {
-      const manifest = buildManifest(plan.policy, agents);
+      const manifest = buildManifest(
+        plan.policy,
+        agents,
+        resolvedPlugins.brokeredTools,
+      );
       isolatedDeps = {
         resolved: isolated,
         manifest,
@@ -535,11 +545,14 @@ export async function createFoundry(
   function createIsolatedExecutor(): Executor {
     if (!isolatedDeps) throw isolatedClosed();
     const { resolved, manifest, configContent } = isolatedDeps;
+    const options: ContainerSetOptions = {
+      onEvent: emitExecutorEvent,
+      brokeredTools: resolvedPlugins.brokeredTools,
+      brokerSessions,
+    };
     return internals.__createExecutor
-      ? internals.__createExecutor(resolved, manifest, configContent, {
-          onEvent: emitExecutorEvent,
-        })
-      : createExecutor(resolved, manifest, configContent, { onEvent: emitExecutorEvent });
+      ? internals.__createExecutor(resolved, manifest, configContent, options)
+      : createExecutor(resolved, manifest, configContent, options);
   }
 
   async function closeExecutor(): Promise<void> {
@@ -1484,6 +1497,26 @@ export async function createFoundry(
           let setupAborted = false;
           let setupFailure: FoundryError | undefined;
           let capabilitiesSet = false;
+          let brokerRegistered = false;
+
+          if (brokeredToolNames.length > 0) {
+            const declared = new Set(descriptor.tools ?? []);
+            const capped =
+              capabilities?.tools === undefined
+                ? undefined
+                : new Set(capabilities.tools);
+            const tools = brokeredToolNames.filter(
+              (name) => declared.has(name) && (capped === undefined || capped.has(name)),
+            );
+            if (tools.length > 0) {
+              brokerSessions.register(sessionID, {
+                runID,
+                agentID: descriptor.id,
+                tools,
+              });
+              brokerRegistered = true;
+            }
+          }
 
           try {
             if (capabilities !== undefined) {
@@ -1526,6 +1559,7 @@ export async function createFoundry(
               }
             }
           } finally {
+            if (brokerRegistered) brokerSessions.clear(sessionID);
             if (capabilitiesSet && controlClient) {
               try {
                 await controlClient.clearCapabilities(sessionID);
@@ -1884,6 +1918,7 @@ export async function createFoundry(
         }
         if (host) await host.close();
       } finally {
+        brokerSessions.clearAll();
         executorListeners.clear();
         await sinkDispatcher.close();
       }

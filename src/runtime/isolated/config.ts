@@ -6,7 +6,11 @@ import type { IsolatedRuntimeOptions } from "../../config/config";
 import type { AgentDescriptor } from "../../descriptors/agent";
 import type { ModelPolicy } from "../../descriptors/model";
 import type { ToolDescriptor } from "../../descriptors/tool";
-import type { CredentialSource, ProviderRoute } from "../../plugins/contract";
+import type {
+  BrokeredTool,
+  CredentialSource,
+  ProviderRoute,
+} from "../../plugins/contract";
 import { FoundryError } from "../errors";
 
 export type { IsolatedRuntimeOptions };
@@ -94,6 +98,8 @@ export interface ResolvedIsolatedConfig {
   serverPassword: string;
   proxyToken: string;
   controlToken: string;
+  /** The broker token; present only when brokered tools are configured. */
+  brokerToken?: string;
   routes: Record<string, ResolvedProviderRoute>;
   credentials: Record<string, string | CredentialSource>;
   containerName: string;
@@ -342,6 +348,7 @@ export function resolveIsolatedConfig(
   agents: readonly AgentDescriptor[],
   tools: readonly ToolDescriptor[] = [],
   pluginRoutes: readonly ProviderRoute[] = [],
+  brokeredTools: readonly BrokeredTool[] = [],
 ): ResolvedIsolatedConfig {
   assertOptionsShape(options);
 
@@ -481,6 +488,9 @@ export function resolveIsolatedConfig(
     serverPassword: randomBytes(32).toString("base64url"),
     proxyToken: randomBytes(32).toString("base64url"),
     controlToken: randomBytes(32).toString("base64url"),
+    ...(brokeredTools.length === 0
+      ? {}
+      : { brokerToken: randomBytes(32).toString("base64url") }),
     routes,
     credentials,
     containerName: `foundry-${instanceID}-agent`,

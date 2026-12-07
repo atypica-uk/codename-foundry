@@ -1,6 +1,6 @@
 # Foundry Threat Model
 
-**Status:** current as of 2026-12-04. Covers every implemented executor mode:
+**Status:** current as of 2026-12-07. Covers every implemented executor mode:
 `embedded` (default), `client` and `isolated`.
 
 ## 1. What Foundry is
@@ -26,6 +26,7 @@ on and how the caller configures agents and tools.
 | Agent markdown | Trusted only if you trust its source | Parsed into descriptors and prompts; it is instructions, not executable code. |
 | Custom tools and OpenCode plugins | Trusted only if you trust their source | Executed in-process in embedded/client mode; isolated mode rejects custom tools and does not load repository plugins. |
 | Plugin event sinks | Trusted only if you trust their source | Run host-side in every mode; receive sensitive events and can export them anywhere the host can reach. |
+| Brokered tool handlers | Trusted only if you trust their source | Run host-side with the caller's privileges and their own credentials/egress; the agent reaches them only through the authenticated broker socket. |
 | OpenCode host (embedded) | Runs with the caller's privileges | Same process, filesystem, environment and credentials. |
 | OpenCode server (client mode) | A remote service you trust | Owns agents, tools, permissions and configuration; Foundry adds no protection. |
 | Isolated agent container | **Untrusted** | No provider credentials and no network; the workspace is read-write; shell is arbitrary inside the container. |
@@ -103,8 +104,15 @@ session operations, and receives events.
   models.dev.
 - A guard plugin enforces a per-agent tool allowlist, path confinement under the
   workspace, no `ask` permissions, and the denial of network, subagent, question,
-  patch and unknown tools. The shell deny-list and forced Git configuration are
+  patch and unknown tools. Declared brokered tools are recognized separately so
+  they skip path rewriting while still requiring the agent and per-turn
+  capability to allow them. The shell deny-list and forced Git configuration are
   defense-in-depth, **not** a boundary.
+- Brokered tools are optional. When configured, the host listens on
+  `broker.sock` with a per-instance token, and a host-side broker resolves each
+  call to an active run, re-checks the declared tool, and bounds input, output
+  and time. The agent container still has no network; the handler runs on the
+  host with its own credentials and egress policy (T18).
 - Isolated permissions are **deny-by-declaration**. An omitted or empty
   `permissions` list derives allow rules from the effective `tools` allowlist
   (deduplicated; `write`→`edit`), and an omitted or empty `tools` list yields no
@@ -493,6 +501,38 @@ prompt and log, use a read-only verifier as a reduction in accidental reach
 rather than a boundary, and use the aggregate as evidence for a workflow
 decision rather than as attestation. In isolated mode, narrow the verifier's
 capabilities and keep secrets out of the workspace.
+
+### T18. Brokered tools (isolated)
+
+A brokered tool is an intentional egress channel: its input can carry workspace
+content to the plugin's upstream, and its output is untrusted text that can
+inject instructions into the model, exactly like `webfetch`. The handler runs in
+the host process with the caller's privileges, so installing one grants the
+plugin's own access, not the declared `egress` policy. In v1 `egress` is a
+declaration for auditing and first-party helpers; a handler that ignores it can
+reach anything the host can.
+
+The agent container stays on `--network none`; the broker socket is the only new
+interface and requires the per-instance token. For a cooperative model, the host
+resolves each call to an active run and re-checks the agent's declared tools and
+active capabilities, so an undeclared or undeclared-for-this-run tool is
+rejected. A compromised agent controls its server process and can read the
+broker token, so it can claim another **concurrently active** session in the same
+container and borrow that run's agent/tool set; it cannot reach a tool that no
+agent in the container declares. That host-side check is defense-in-depth, not a
+boundary: the container is the boundary.
+
+Inputs and outputs are bounded by bytes and the call by `timeoutMs`; a handler
+that ignores `signal` may continue after the call has failed. Broker egress
+bytes are not measured by budgets. The broker and its token exist only when at
+least one brokered tool is configured, the token is mounted read-only and is
+absent from the generated config and agent environment, and the broker socket is
+removed when the executor closes.
+
+**Today:** accepted. Treat a brokered tool as trusted host code that intentionally
+extends the agent's reach. Give it the narrowest possible credentials and its own
+host-side allowlist, treat its output as untrusted prompt input, and prefer a
+future broker sidecar that enforces egress at the network layer.
 
 ## 5. What Foundry does not protect against
 

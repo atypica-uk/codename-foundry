@@ -56,34 +56,13 @@ function invalid(message: string, details?: Json): never {
   });
 }
 
-function sectionUnsupported(
-  pluginID: string,
-  section: "providerRoutes" | "brokeredTools",
-  mode: PluginMode,
-): never {
-  const details = { plugin: pluginID, section, mode };
-  if (mode !== "isolated") {
-    invalid(
-      `Plugin "${pluginID}" declares ${section}, which is not supported in ${mode} mode; it is supported in isolated mode only`,
-      details,
-    );
-  }
-  invalid(
-    `Plugin "${pluginID}" declares ${section}, which is not implemented yet; see ${
-      section === "providerRoutes" ? "#127" : "#128"
-    }`,
-    details,
-  );
-}
-
 /**
  * Validates and resolves the plugin list for one runtime mode.
  *
  * Duplicate plugin, sink, provider-route and brokered-tool IDs, and brokered
  * names that shadow a built-in or custom tool, are rejected before the mode
- * matrix. Sinks are returned in config order. Provider routes are active in
- * isolated mode and rejected in embedded/client; brokered tools are rejected
- * everywhere until #128 implements them.
+ * matrix. Sinks are returned in config order. Provider routes and brokered
+ * tools are active in isolated mode and rejected in embedded/client.
  */
 export function resolvePlugins(
   plugins: readonly FoundryPlugin[] | undefined,
@@ -143,8 +122,11 @@ export function resolvePlugins(
         { plugin: plugin.id, section: "providerRoutes", mode: options.mode },
       );
     }
-    if ((plugin.brokeredTools?.length ?? 0) > 0) {
-      sectionUnsupported(plugin.id, "brokeredTools", options.mode);
+    if ((plugin.brokeredTools?.length ?? 0) > 0 && options.mode !== "isolated") {
+      invalid(
+        `Plugin "${plugin.id}" declares brokeredTools, which is not supported in ${options.mode} mode; it is supported in isolated mode only`,
+        { plugin: plugin.id, section: "brokeredTools", mode: options.mode },
+      );
     }
   }
 

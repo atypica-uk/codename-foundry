@@ -2,9 +2,13 @@ import type { ResolvedIsolatedConfig } from "./config";
 import type { AgentManifest } from "./manifest";
 
 const GUARD_PLUGIN_PATH = "/opt/foundry/plugins/guard";
+const BROKER_PLUGIN_PATH = "/opt/foundry/plugins/broker";
 
 /** The stable id the guard plugin exposes to readiness. */
 export const GUARD_PLUGIN_ID = "foundry.guard";
+
+/** The stable id the broker client plugin exposes to readiness. */
+export const BROKER_PLUGIN_ID = "foundry.broker";
 
 /**
  * Generates the OpenCode configuration content mounted into the agent container.
@@ -40,12 +44,15 @@ export function generateOpenCodeConfig(
     };
   }
 
+  const plugins = [GUARD_PLUGIN_PATH];
+  if ((manifest.brokeredTools?.length ?? 0) > 0) plugins.push(BROKER_PLUGIN_PATH);
+
   return JSON.stringify(
     {
       providers,
       agents,
       mcp: {},
-      plugins: [GUARD_PLUGIN_PATH],
+      plugins,
     },
     null,
     2,

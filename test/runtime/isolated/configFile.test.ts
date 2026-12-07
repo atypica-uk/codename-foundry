@@ -196,6 +196,37 @@ describe("generateOpenCodeConfig", () => {
     });
   });
 
+  it("loads the broker plugin only when brokered tools exist", () => {
+    const worker = defineAgent({
+      id: "worker",
+      description: "works",
+      system: "You work.",
+      tools: ["read", "lookup"],
+    });
+    const plain = JSON.parse(
+      generateOpenCodeConfig(resolved, buildManifest(policy, [worker])),
+    ) as Record<string, any>;
+    expect(plain.plugins).toEqual(["/opt/foundry/plugins/guard"]);
+
+    const brokered = JSON.parse(
+      generateOpenCodeConfig(
+        resolved,
+        buildManifest(policy, [worker], [
+          {
+            name: "lookup",
+            description: "Look up documentation.",
+            input: { type: "object" },
+            execute: async () => ({ content: "ok" }),
+          },
+        ]),
+      ),
+    ) as Record<string, any>;
+    expect(brokered.plugins).toEqual([
+      "/opt/foundry/plugins/guard",
+      "/opt/foundry/plugins/broker",
+    ]);
+  });
+
   it("emits own provider entries for prototype-looking IDs", () => {
     const routes = Object.create(null) as ResolvedIsolatedConfig["routes"];
     const models: Record<string, string[]> = Object.create(null);
