@@ -170,6 +170,8 @@ export interface ForEachDescriptor {
   produces: ArtifactSpec;
   /** Body nodes; loops are allowed, parallel groups and nested `forEach` are not. */
   steps: ForEachStep[];
+  /** How many items may run at once; an integer from 1 to 16, default 1. */
+  concurrency?: number;
 }
 
 /** A workflow node: a step, a loop, a parallel group, a forEach, a command or a verify node. */
@@ -214,6 +216,7 @@ function isVerify(node: WorkflowNode): node is VerifyDescriptor {
 }
 
 const MAX_VERIFY_CONCURRENCY = 16;
+const MAX_FOR_EACH_CONCURRENCY = 16;
 
 /** Validates and returns a `WorkflowDescriptor`; throws `FoundryError("INVALID_DESCRIPTOR")` on invalid input. */
 export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor {
@@ -630,10 +633,30 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
           `ForEach "${node.id}" produces artifact "${node.produces.name}" which is reserved for repository state`,
         );
       }
+      if (node.produces.repair !== undefined) {
+        invalid(`ForEach "${node.id}" cannot use produces.repair`);
+      }
       if (topScope.has(node.produces.name)) {
         invalid(`Duplicate artifact "${node.produces.name}" in the same scope`);
       }
-      const forEachAllowed = new Set(["type", "id", "items", "produces", "steps"]);
+      if (
+        node.concurrency !== undefined &&
+        (!Number.isInteger(node.concurrency) ||
+          node.concurrency < 1 ||
+          node.concurrency > MAX_FOR_EACH_CONCURRENCY)
+      ) {
+        invalid(
+          `ForEach "${node.id}" concurrency must be an integer between 1 and ${MAX_FOR_EACH_CONCURRENCY}`,
+        );
+      }
+      const forEachAllowed = new Set([
+        "type",
+        "id",
+        "items",
+        "produces",
+        "steps",
+        "concurrency",
+      ]);
       const forEachUnknown = Object.keys(node as unknown as Record<string, unknown>).filter(
         (key) => !forEachAllowed.has(key),
       );

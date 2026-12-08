@@ -1059,17 +1059,52 @@ async function* executeForEach(
 
   const results: ForEachItemResult[] = [];
   let usage = emptyRunUsage();
+  const concurrency = Math.min(node.concurrency ?? 1, Math.max(1, items.length));
+  const remaining = remainingBudget(
+    input.budget,
+    aggregateUsage(context.used, context.workflowStart),
+  );
+  const itemBudget =
+    concurrency > 1 ? divideBudget(context.budget ?? remaining, concurrency) : context.budget;
+  const queue = createEventQueue<WorkflowEvent>();
+  let nextIndex = 0;
+  let failure: { index: number; error: WorkflowError } | undefined;
+  let aborted = false;
 
-  for (let index = 0; index < items.length; index += 1) {
-    if (input.signal?.aborted) return { outcome: "aborted", usage };
+  const drain = async <Y extends WorkflowEvent, R>(
+    generator: AsyncGenerator<Y, R>,
+  ): Promise<R> => {
+    let next = await generator.next();
+    while (!next.done) {
+      queue.push(next.value);
+      next = await generator.next();
+    }
+    return next.value;
+  };
+
+  const itemFailure = (index: number, error: unknown): WorkflowError => {
+    const normalized = normalizeError(error, "RUN_FAILED");
+    return new WorkflowError({
+      code: normalized.code,
+      message: normalized.message,
+      details: normalized.details,
+      kind: normalized.kind,
+      retryable: normalized.retryable,
+      cause: error,
+      stepID: node.id,
+    });
+  };
+
+  const runItem = async (index: number): Promise<void> => {
+    if (aborted || failure !== undefined || input.signal?.aborted) return;
     const item = items[index];
-    yield {
+    queue.push({
       type: "forEach.item.started",
       workflowID: workflow.id,
       forEachID: node.id,
       index,
       total: items.length,
-    };
+    });
 
     const itemArtifacts = { ...artifacts };
     const before = new Set(Object.keys(itemArtifacts));
@@ -1080,91 +1115,130 @@ async function* executeForEach(
       item,
       index,
       total: items.length,
+      ...(concurrency > 1 && itemBudget !== undefined ? { budget: itemBudget } : {}),
     };
     let itemUsage = emptyRunUsage();
 
-    for (const step of node.steps) {
-      const stepContext: StepContext = {
-        ...itemContext,
-        used: addRunUsage(context.used, addRunUsage(usage, itemUsage)),
-      };
-      let stepResult: StepResult;
-      if (isCommand(step)) {
-        stepResult = yield* executeCommand(
-          foundry,
-          workflow,
-          step,
-          input,
-          itemArtifacts,
-          stepContext,
-        );
-      } else if (isVerify(step)) {
-        stepResult = yield* executeVerify(
-          foundry,
-          workflow,
-          step,
-          input,
-          itemArtifacts,
-          stepContext,
-        );
-      } else if (isLoop(step as WorkflowNode)) {
-        stepResult = yield* executeLoop(
-          foundry,
-          workflow,
-          step as LoopDescriptor,
-          input,
-          itemArtifacts,
-          stepContext,
-          loops,
-        );
-      } else {
-        stepResult = yield* executeStep(
-          foundry,
-          workflow,
-          step as StepDescriptor,
-          input,
-          itemArtifacts,
-          stepContext,
-        );
-      }
-      itemUsage = addStepUsage(itemUsage, stepResult);
-      if (stepResult.outcome === "failed") {
-        usage = addRunUsage(usage, itemUsage);
-        yield {
-          type: "forEach.item.failed",
-          workflowID: workflow.id,
-          forEachID: node.id,
-          index,
-          error: stepResult.error,
+    try {
+      for (const step of node.steps) {
+        if (input.signal?.aborted) {
+          aborted = true;
+          usage = addRunUsage(usage, itemUsage);
+          return;
+        }
+        const stepContext: StepContext = {
+          ...itemContext,
+          used: addRunUsage(context.used, addRunUsage(usage, itemUsage)),
         };
-        yield {
-          type: "forEach.failed",
-          workflowID: workflow.id,
-          forEachID: node.id,
-          index,
-          error: stepResult.error,
-        };
-        return { outcome: "failed", error: stepResult.error, usage };
+        let stepResult: StepResult;
+        if (isCommand(step)) {
+          stepResult = await drain(
+            executeCommand(foundry, workflow, step, input, itemArtifacts, stepContext),
+          );
+        } else if (isVerify(step)) {
+          stepResult = await drain(
+            executeVerify(foundry, workflow, step, input, itemArtifacts, stepContext),
+          );
+        } else if (isLoop(step as WorkflowNode)) {
+          stepResult = await drain(
+            executeLoop(
+              foundry,
+              workflow,
+              step as LoopDescriptor,
+              input,
+              itemArtifacts,
+              stepContext,
+              loops,
+            ),
+          );
+        } else {
+          stepResult = await drain(
+            executeStep(
+              foundry,
+              workflow,
+              step as StepDescriptor,
+              input,
+              itemArtifacts,
+              stepContext,
+            ),
+          );
+        }
+        itemUsage = addStepUsage(itemUsage, stepResult);
+        if (stepResult.outcome === "failed") {
+          usage = addRunUsage(usage, itemUsage);
+          queue.push({
+            type: "forEach.item.failed",
+            workflowID: workflow.id,
+            forEachID: node.id,
+            index,
+            error: stepResult.error,
+          });
+          failure ??= { index, error: stepResult.error };
+          return;
+        }
+        if (stepResult.outcome === "aborted") {
+          usage = addRunUsage(usage, itemUsage);
+          aborted = true;
+          return;
+        }
       }
-      if (stepResult.outcome === "aborted") {
-        usage = addRunUsage(usage, itemUsage);
-        return { outcome: "aborted", usage };
-      }
-    }
 
-    usage = addRunUsage(usage, itemUsage);
-    const produced: Record<string, unknown> = {};
-    for (const [name, value] of Object.entries(itemArtifacts)) {
-      if (!before.has(name)) produced[name] = value;
+      usage = addRunUsage(usage, itemUsage);
+      const produced: Record<string, unknown> = {};
+      for (const [name, value] of Object.entries(itemArtifacts)) {
+        if (!before.has(name)) produced[name] = value;
+      }
+      results[index] = { index, item, artifacts: produced };
+      queue.push({
+        type: "forEach.item.completed",
+        workflowID: workflow.id,
+        forEachID: node.id,
+        index,
+        artifacts: Object.keys(produced).length,
+      });
+    } catch (error) {
+      const workflowError = itemFailure(index, error);
+      usage = addRunUsage(usage, itemUsage);
+      queue.push({
+        type: "forEach.item.failed",
+        workflowID: workflow.id,
+        forEachID: node.id,
+        index,
+        error: workflowError,
+      });
+      failure ??= { index, error: workflowError };
     }
-    results.push({ index, item, artifacts: produced });
+  };
+
+  const workers = Array.from({ length: concurrency }, async () => {
+    for (;;) {
+      if (aborted || failure !== undefined || input.signal?.aborted) return;
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      await runItem(index);
+    }
+  });
+  void Promise.allSettled(workers).then(() => queue.close());
+
+  for await (const event of queue.drain()) {
+    yield event;
+  }
+  await Promise.allSettled(workers);
+
+  if (input.signal?.aborted || aborted) {
+    return { outcome: "aborted", usage };
+  }
+
+  if (failure !== undefined) {
     yield {
-      type: "forEach.item.completed",
+      type: "forEach.failed",
       workflowID: workflow.id,
       forEachID: node.id,
-      index,
-      artifacts: Object.keys(produced).length,
+      index: failure.index,
+      error: failure.error,
     };
+    return { outcome: "failed", error: failure.error, usage };
   }
 
   let value: unknown = results;
@@ -1174,7 +1248,7 @@ async function* executeForEach(
       const issue = parsed.error.issues[0];
       const issuePath = issue.path.join(".");
       const location = issuePath ? `${issuePath}: ` : "";
-      const failure = new WorkflowError({
+      const schemaFailure = new WorkflowError({
         code: "ARTIFACT_VALIDATION_FAILED",
         message: `Artifact "${node.produces.name}" failed schema validation: ${location}${issue.message}`,
         stepID: node.id,
@@ -1183,9 +1257,9 @@ async function* executeForEach(
         type: "forEach.failed",
         workflowID: workflow.id,
         forEachID: node.id,
-        error: failure,
+        error: schemaFailure,
       };
-      return { outcome: "failed", error: failure, usage };
+      return { outcome: "failed", error: schemaFailure, usage };
     }
     value = parsed.data;
   }
