@@ -127,10 +127,15 @@ It runs **Planner → `forEach(tasks)` → integration review**:
    `integration-review`, and verifies its findings into
    `integration-verification`.
 
-Tasks are sequential and independent by default. A plan must contain at least
-one task; an empty plan fails schema validation. The runner exits non-zero if
-any task loop exhausts without converging or if the integration review has
-confirmed findings. The result's `loops` keys are `tasks:<index>:review`.
+Tasks run sequentially in a stable topological order. A task may list other
+task ids in `dependsOn`; dependencies run first, independent tasks keep the
+Planner's order, and cycles, self-dependencies, duplicate dependencies or
+unknown ids fail schema validation. The dependent Engineer prompt notes which
+tasks already ran against the shared workspace. A plan must contain at least one
+task; an empty plan fails schema validation. The runner exits non-zero if any
+task loop exhausts without converging or if the integration review has confirmed
+findings. The result's `loops` keys are `tasks:<index>:review` in the ordered
+task sequence.
 
 Pass `taskBudget` to cap each task, composed narrow-only with the workflow
 budget:
@@ -148,7 +153,7 @@ The budget is applied to the `forEach` node's item budget, so every task body
 The task plan is validated with Zod; invalid Planner output fails the run with
 `ARTIFACT_VALIDATION_FAILED`. See the
 [`forEach` design](../superpowers/specs/2026-12-06-for-each-project-workflow-design.md)
-for the deferred dependency, parallel and resume work.
+for the deferred parallel task execution and resume work.
 
 ## Configuration
 
