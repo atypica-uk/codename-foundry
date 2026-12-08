@@ -2,6 +2,21 @@
 
 All notable changes to `@atypica/foundry` are documented here.
 
+## [0.2.4](https://github.com/atypica-uk/foundry/compare/v0.2.3...v0.2.4) (2026-12-08)
+
+
+### Features
+
+* add a read-only isolated workspace ([#151](https://github.com/atypica-uk/foundry/issues/151)) ([5e8fbd3](https://github.com/atypica-uk/foundry/commit/5e8fbd3d5173e062f245cf7bcbc9deeb041a4f70))
+* add budget wrap-up prompts ([#154](https://github.com/atypica-uk/foundry/issues/154)) ([e19c34a](https://github.com/atypica-uk/foundry/commit/e19c34afcc40ed8c37c32bca8b7e448adc889728))
+* add per-run and per-step system instructions ([#155](https://github.com/atypica-uk/foundry/issues/155)) ([e1fa1f1](https://github.com/atypica-uk/foundry/commit/e1fa1f1309bb6f8536c11aa9eb08a175b5611c6e))
+* add per-task budgets to the project workflow ([#159](https://github.com/atypica-uk/foundry/issues/159)) ([c888955](https://github.com/atypica-uk/foundry/commit/c88895589e71b6734ef93b7243e961eb738c8e3a))
+* add security to the project integration review ([#161](https://github.com/atypica-uk/foundry/issues/161)) ([fed8387](https://github.com/atypica-uk/foundry/commit/fed8387a6f079c327f5026ea2a196d1cc6500097))
+* expose isolated instance ids and standalone cleanup ([#153](https://github.com/atypica-uk/foundry/issues/153)) ([39498fe](https://github.com/atypica-uk/foundry/commit/39498fe7a29aa25084392f88afc9fcc18dd7f9f2))
+* order project tasks by dependencies ([#160](https://github.com/atypica-uk/foundry/issues/160)) ([09fbf46](https://github.com/atypica-uk/foundry/commit/09fbf46fb869e8b965842e339c7bc6328552468c))
+* run forEach items with bounded concurrency ([#158](https://github.com/atypica-uk/foundry/issues/158)) ([f5769c6](https://github.com/atypica-uk/foundry/commit/f5769c6cce61f3de3bdceffa11546b3d1d7bcb7a))
+* validate structured run output with repairs ([#157](https://github.com/atypica-uk/foundry/issues/157)) ([575dddf](https://github.com/atypica-uk/foundry/commit/575dddfa52d17d43138ecffc182d86b80d748174))
+
 ## [0.2.3](https://github.com/atypica-uk/foundry/compare/v0.2.2...v0.2.3) (2026-12-07)
 
 
