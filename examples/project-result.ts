@@ -4,8 +4,12 @@ import type { WorkflowResult } from "../src/orchestration/events";
 export function projectExitCode(result: WorkflowResult): number {
   if (result.status !== "completed") return 1;
   const unconverged = Object.values(result.loops ?? {}).some((loop) => !loop.converged);
-  const integration = result.artifacts["integration-verification"] as
-    | { confirmed?: string[] }
-    | undefined;
-  return unconverged || (integration?.confirmed?.length ?? 0) > 0 ? 1 : 0;
+  const integrationVerifications = [
+    result.artifacts["integration-verification"],
+    result.artifacts["integration-security-verification"],
+  ] as Array<{ confirmed?: string[] } | undefined>;
+  return unconverged ||
+    integrationVerifications.some((verification) => (verification?.confirmed?.length ?? 0) > 0)
+    ? 1
+    : 0;
 }
