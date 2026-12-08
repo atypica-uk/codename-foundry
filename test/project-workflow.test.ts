@@ -116,6 +116,45 @@ describe("project workflow", () => {
     });
   });
 
+  it("orders dependent tasks before their dependents and preserves stable order", async () => {
+    const dependentPlan = JSON.stringify({
+      tasks: [
+        {
+          id: "second",
+          title: "Second task",
+          description: "Do the second thing",
+          acceptanceCriteria: ["second works"],
+          dependsOn: ["first"],
+        },
+        {
+          id: "first",
+          title: "First task",
+          description: "Do the first thing",
+          acceptanceCriteria: ["first works"],
+        },
+      ],
+    });
+    const { foundry, prompts } = scriptedFoundry({
+      plan: dependentPlan,
+      reviews: Array.from({ length: 3 }, () => '{"verdict":"clean","summary":"ok"}'),
+    });
+
+    const result = await runWorkflow(
+      foundry,
+      defineProjectWorkflow(defineWorkflow, taskPlanSchema, reviewSchema),
+      { prompt: "build it" },
+    );
+
+    expect(result.status).toBe("completed");
+    expect(prompts.engineer?.[0]).toContain('"id": "first"');
+    expect(prompts.engineer?.[1]).toContain('"id": "second"');
+    expect(prompts.engineer?.[1]).toContain("Tasks first have already run");
+    const results = result.artifacts["project-results"] as Array<{
+      item: { id: string };
+    }>;
+    expect(results.map((entry) => entry.item.id)).toEqual(["first", "second"]);
+  });
+
   it("plans tasks, reviews each task and checks the integration", async () => {
     const { foundry, calls, prompts } = scriptedFoundry({
       reviews: [
@@ -268,6 +307,22 @@ describe("project workflow", () => {
     [
       "invalid slug",
       '{"tasks":[{"id":"a b","title":"T","description":"D","acceptanceCriteria":[]}]}',
+    ],
+    [
+      "unknown dependency",
+      '{"tasks":[{"id":"a","title":"T","description":"D","acceptanceCriteria":[],"dependsOn":["missing"]}]}',
+    ],
+    [
+      "self dependency",
+      '{"tasks":[{"id":"a","title":"T","description":"D","acceptanceCriteria":[],"dependsOn":["a"]}]}',
+    ],
+    [
+      "duplicate dependency",
+      '{"tasks":[{"id":"a","title":"T","description":"D","acceptanceCriteria":[]},{"id":"b","title":"T","description":"D","acceptanceCriteria":[],"dependsOn":["a","a"]}]}',
+    ],
+    [
+      "dependency cycle",
+      '{"tasks":[{"id":"a","title":"T","description":"D","acceptanceCriteria":[],"dependsOn":["b"]},{"id":"b","title":"T","description":"D","acceptanceCriteria":[],"dependsOn":["a"]}]}',
     ],
   ])("rejects a malformed plan: %s", async (_label, plan) => {
     const { foundry } = scriptedFoundry({
