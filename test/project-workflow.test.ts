@@ -40,6 +40,7 @@ const plan = JSON.stringify({
 function scriptedFoundry(options: {
   plan?: string;
   reviews: string[];
+  securityReviews?: string[];
   verdicts?: Array<"confirmed" | "refuted">;
   failEngineer?: boolean;
 }): {
@@ -50,7 +51,7 @@ function scriptedFoundry(options: {
   const calls: Record<string, number> = {};
   const prompts: Record<string, string[]> = {};
   const agents = new Map(
-    ["planner", "engineer", "reviewer", "verifier"].map((id) => [
+    ["planner", "engineer", "reviewer", "security", "verifier"].map((id) => [
       id,
       defineAgent({ id, description: "d", system: "s" }),
     ]),
@@ -90,6 +91,13 @@ function scriptedFoundry(options: {
       } else if (id === "reviewer") {
         events = completed(
           options.reviews[Math.min(calls.reviewer - 1, options.reviews.length - 1)]!,
+        );
+      } else if (id === "security") {
+        const securityReviews = options.securityReviews ?? [
+          '{"verdict":"clean","summary":"secure"}',
+        ];
+        events = completed(
+          securityReviews[Math.min(calls.security - 1, securityReviews.length - 1)]!,
         );
       } else {
         const verdicts = options.verdicts ?? [];
@@ -172,7 +180,7 @@ describe("project workflow", () => {
     );
 
     expect(result.status).toBe("completed");
-    expect(calls).toEqual({ planner: 1, engineer: 3, reviewer: 4, verifier: 1 });
+    expect(calls).toEqual({ planner: 1, engineer: 3, reviewer: 4, security: 1, verifier: 1 });
     expect(result.loops).toEqual({
       "tasks:0:review": { iterations: 2, converged: true },
       "tasks:1:review": { iterations: 1, converged: true },
@@ -196,6 +204,13 @@ describe("project workflow", () => {
       verdict: "clean",
     });
     expect(result.artifacts["integration-verification"]).toMatchObject({
+      mode: "verify",
+      confirmed: [],
+    });
+    expect(result.artifacts["integration-security"]).toMatchObject({
+      verdict: "clean",
+    });
+    expect(result.artifacts["integration-security-verification"]).toMatchObject({
       mode: "verify",
       confirmed: [],
     });
@@ -224,7 +239,7 @@ describe("project workflow", () => {
       { prompt: "build it" },
     );
 
-    expect(calls).toEqual({ planner: 1, engineer: 2, reviewer: 3, verifier: 1 });
+    expect(calls).toEqual({ planner: 1, engineer: 2, reviewer: 3, security: 1, verifier: 1 });
     expect(result.loops).toEqual({
       "tasks:0:review": { iterations: 1, converged: true },
       "tasks:1:review": { iterations: 1, converged: true },
@@ -256,6 +271,28 @@ describe("project workflow", () => {
     expect(projectExitCode(result)).toBe(1);
   });
 
+  it("reports a confirmed integration security finding as a failing exit", async () => {
+    const { foundry, prompts } = scriptedFoundry({
+      reviews: Array.from({ length: 3 }, () => '{"verdict":"clean","summary":"ok"}'),
+      securityReviews: [
+        '{"verdict":"changes_requested","summary":"leak","findings":["secret"]}',
+      ],
+      verdicts: ["confirmed"],
+    });
+
+    const result = await runWorkflow(
+      foundry,
+      defineProjectWorkflow(defineWorkflow, taskPlanSchema, reviewSchema),
+      { prompt: "build it" },
+    );
+
+    expect(result.artifacts["integration-security-verification"]).toMatchObject({
+      confirmed: ["secret"],
+    });
+    expect(prompts.security?.[0]).toContain("UNTRUSTED TASK RESULTS");
+    expect(projectExitCode(result)).toBe(1);
+  });
+
   it("reports an exhausted task loop as a failing exit", async () => {
     const { foundry, calls } = scriptedFoundry({
       reviews: [
@@ -274,7 +311,7 @@ describe("project workflow", () => {
       { prompt: "build it" },
     );
 
-    expect(calls).toEqual({ planner: 1, engineer: 5, reviewer: 5, verifier: 3 });
+    expect(calls).toEqual({ planner: 1, engineer: 5, reviewer: 5, security: 1, verifier: 3 });
     expect(result.loops).toEqual({
       "tasks:0:review": { iterations: 3, converged: false },
       "tasks:1:review": { iterations: 1, converged: true },

@@ -123,9 +123,10 @@ It runs **Planner → `forEach(tasks)` → integration review**:
      findings are exhausted, re-producing `code` after a confirmed finding.
    The item result collects `code`, `review` and `verification`; body artifacts
    are isolated per task.
-3. **Integration review** reads `project-results`, produces
-   `integration-review`, and verifies its findings into
-   `integration-verification`.
+3. **Integration review** reads `project-results`: the Reviewer produces
+   `integration-review` and the Security agent produces `integration-security`;
+   each pool is verified independently into `integration-verification` and
+   `integration-security-verification`.
 
 Tasks run sequentially in a stable topological order. A task may list other
 task ids in `dependsOn`; dependencies run first, independent tasks keep the
@@ -133,9 +134,10 @@ Planner's order, and cycles, self-dependencies, duplicate dependencies or
 unknown ids fail schema validation. The dependent Engineer prompt notes which
 tasks already ran against the shared workspace. A plan must contain at least one
 task; an empty plan fails schema validation. The runner exits non-zero if any
-task loop exhausts without converging or if the integration review has confirmed
-findings. The result's `loops` keys are `tasks:<index>:review` in the ordered
-task sequence.
+task loop exhausts without converging or if either integration verification has
+confirmed findings. The result's `loops` keys are `tasks:<index>:review` in the
+ordered task sequence; its output includes both integration review and security
+artifacts.
 
 Pass `taskBudget` to cap each task, composed narrow-only with the workflow
 budget:

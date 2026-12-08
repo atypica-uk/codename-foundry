@@ -1,6 +1,7 @@
 /**
  * Reference project runner: runs Planner -> forEach(task): Engineer ->
- * (Review -> Verify -> Fix)* -> integration review against a target directory.
+ * (Review -> Verify -> Fix)* -> integration review and security audit against
+ * a target directory.
  * Not part of the core package; manual smoke test.
  *
  * Usage: mise run project -- <targetDir> "<goal>" [--verbose]
