@@ -10,6 +10,14 @@ A `forEach` node: runs its body once per item in a runtime array artifact.
 
 ## Properties
 
+### budget?
+
+> `optional` **budget?**: [`Budget`](Budget.md)
+
+Limits for each item, composed narrow-only with the remaining workflow budget.
+
+***
+
 ### concurrency?
 
 > `optional` **concurrency?**: `number`

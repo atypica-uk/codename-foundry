@@ -272,6 +272,7 @@ plan, files to inspect, test cases to run:
   items: (ctx) => (ctx.artifacts.plan as { tasks: unknown[] }).tasks,
   produces: { name: "task-results" },
   concurrency: 2, // optional; default 1, maximum 16
+  budget: { maxTokens: 50_000 }, // optional per-item cap
   steps: [
     {
       id: "work",
@@ -306,9 +307,14 @@ plan, files to inspect, test cases to run:
   collected in **input order**, regardless of completion order. Nested loop
   status is recorded in `WorkflowResult.loops` under
   `<forEachID>:<itemIndex>:<loopID>`.
+- `budget` caps each item, composed narrow-only with the remaining workflow
+  budget. Each item's steps share that cap; usage still counts once in the
+  workflow aggregate.
 - With `concurrency > 1`, additive budget dimensions are divided across the
-  active item slots (H13); duration stays shared wall-clock. Usage is aggregated
-  once across all items. The node does not add a separate budget dimension.
+  active item slots (H13); duration stays shared wall-clock. A per-item
+  `budget` then takes the minimum of the item cap and its slot share. Usage is
+  aggregated once across all items. The node does not add a separate budget
+  dimension.
 
 ## Budgets across control flow
 

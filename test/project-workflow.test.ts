@@ -106,6 +106,16 @@ function scriptedFoundry(options: {
 }
 
 describe("project workflow", () => {
+  it("applies an optional per-task budget to the task loop", () => {
+    const workflow = defineProjectWorkflow(defineWorkflow, taskPlanSchema, reviewSchema, {
+      taskBudget: { maxTokens: 10, maxTurns: 3 },
+    });
+    expect(workflow.steps.find((step) => step.id === "tasks")).toMatchObject({
+      type: "forEach",
+      budget: { maxTokens: 10, maxTurns: 3 },
+    });
+  });
+
   it("plans tasks, reviews each task and checks the integration", async () => {
     const { foundry, calls, prompts } = scriptedFoundry({
       reviews: [

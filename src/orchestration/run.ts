@@ -944,11 +944,16 @@ async function* executeLoop(
     };
 
     for (const step of loop.steps) {
+      const stepBudget =
+        context.budget === undefined
+          ? undefined
+          : remainingBudget(context.budget, usage);
       const stepContext: StepContext = {
         ...context,
         loopID: loop.id,
         iteration: iterations,
         used: addRunUsage(context.used, usage),
+        ...(stepBudget === undefined ? {} : { budget: stepBudget }),
       };
       let stepResult: StepResult;
       if (isCommand(step)) {
@@ -1060,12 +1065,14 @@ async function* executeForEach(
   const results: ForEachItemResult[] = [];
   let usage = emptyRunUsage();
   const concurrency = Math.min(node.concurrency ?? 1, Math.max(1, items.length));
-  const remaining = remainingBudget(
+  const initialRemaining = remainingBudget(
     input.budget,
     aggregateUsage(context.used, context.workflowStart),
   );
-  const itemBudget =
-    concurrency > 1 ? divideBudget(context.budget ?? remaining, concurrency) : context.budget;
+  const concurrentShare =
+    concurrency > 1
+      ? divideBudget(context.budget ?? initialRemaining, concurrency)
+      : undefined;
   const queue = createEventQueue<WorkflowEvent>();
   let nextIndex = 0;
   let failure: { index: number; error: WorkflowError } | undefined;
@@ -1108,6 +1115,14 @@ async function* executeForEach(
 
     const itemArtifacts = { ...artifacts };
     const before = new Set(Object.keys(itemArtifacts));
+    const itemSource =
+      concurrentShare ??
+      context.budget ??
+      remainingBudget(
+        input.budget,
+        aggregateUsage(addRunUsage(context.used, usage), context.workflowStart),
+      );
+    const itemBudget = composeBudgets(node.budget, itemSource);
     const itemContext: StepContext = {
       ...context,
       forEachID: node.id,
@@ -1115,7 +1130,7 @@ async function* executeForEach(
       item,
       index,
       total: items.length,
-      ...(concurrency > 1 && itemBudget !== undefined ? { budget: itemBudget } : {}),
+      ...(itemBudget !== undefined ? { budget: itemBudget } : {}),
     };
     let itemUsage = emptyRunUsage();
 
@@ -1126,9 +1141,14 @@ async function* executeForEach(
           usage = addRunUsage(usage, itemUsage);
           return;
         }
+        const stepBudget =
+          itemBudget === undefined
+            ? undefined
+            : remainingBudget(itemBudget, itemUsage);
         const stepContext: StepContext = {
           ...itemContext,
           used: addRunUsage(context.used, addRunUsage(usage, itemUsage)),
+          ...(stepBudget !== undefined ? { budget: stepBudget } : {}),
         };
         let stepResult: StepResult;
         if (isCommand(step)) {
