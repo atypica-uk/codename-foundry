@@ -271,6 +271,7 @@ plan, files to inspect, test cases to run:
   // The whole artifact value must be an array; there is no dotted-path lookup.
   items: (ctx) => (ctx.artifacts.plan as { tasks: unknown[] }).tasks,
   produces: { name: "task-results" },
+  concurrency: 2, // optional; default 1, maximum 16
   steps: [
     {
       id: "work",
@@ -294,15 +295,20 @@ plan, files to inspect, test cases to run:
   `code` or `review`.
 - The body may contain steps, commands, verify nodes and a loop. It may not
   contain a `parallel` group or another `forEach`, and repository capture is
-  rejected inside it. Items run sequentially in v1.
+  rejected inside it. Items run sequentially by default; set `concurrency` to an
+  integer from 1 to 16 to run several at once.
 - The runner emits `forEach.started`, per-item
   `forEach.item.started`/`completed`/`failed`, and `forEach.completed` or
-  `forEach.failed`. Body events carry `forEachID` and `itemIndex` tags.
-- A body failure fails the node and the workflow; there is no partial result.
-  Nested loop status is recorded in `WorkflowResult.loops` under
+  `forEach.failed`. Body events carry `forEachID` and `itemIndex` tags, so
+  concurrent items remain attributable.
+- A body failure stops scheduling new items and fails the node once in-flight
+  items settle; there is no partial result. Completed item results are still
+  collected in **input order**, regardless of completion order. Nested loop
+  status is recorded in `WorkflowResult.loops` under
   `<forEachID>:<itemIndex>:<loopID>`.
-- Budgets and usage follow the normal sequential rules; the node does not add a
-  separate budget dimension.
+- With `concurrency > 1`, additive budget dimensions are divided across the
+  active item slots (H13); duration stays shared wall-clock. Usage is aggregated
+  once across all items. The node does not add a separate budget dimension.
 
 ## Budgets across control flow
 

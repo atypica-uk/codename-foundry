@@ -10,6 +10,14 @@ A `forEach` node: runs its body once per item in a runtime array artifact.
 
 ## Properties
 
+### concurrency?
+
+> `optional` **concurrency?**: `number`
+
+How many items may run at once; an integer from 1 to 16, default 1.
+
+***
+
 ### id
 
 > **id**: `string`

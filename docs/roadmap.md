@@ -41,7 +41,6 @@ Nothing specced — pick the next item from `Later`.
 | S4 | Nested loops (currently rejected by validation) | [control-flow design §8](superpowers/specs/2026-11-29-foundry-control-flow-design.md#8-future-phases--open-questions) | — | M |
 | R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | GitHub App support is wired in `release.yml`; add the `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY` secrets. | — | S |
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
-| F11 | Parallel `forEach` items with bounded concurrency and H13 budget division; v1 runs items sequentially. | F9 spec §6 / PR #121 | F12 | M |
 | F13 | Project task dependencies and topological ordering; v1 tasks are sequential and independent. | [forEach design §7](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | M |
 | F14 | Per-task budgets for the project workflow; v1 uses the workflow budget only. | [forEach design §7](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
 | F15 | Decide whether the Security agent joins the project integration review; v1 uses a single Reviewer. | [forEach design §11](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
@@ -75,6 +74,11 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- F11: Parallel `forEach` items. `ForEachDescriptor.concurrency` (1–16, default
+  1) runs item bodies through a bounded worker pool; results stay in input order,
+  body events carry `forEachID`/`itemIndex`, a failure stops new items and fails
+  after in-flight work settles, and additive budgets are divided across active
+  slots with shared wall-clock duration (H13).
 - F21: Schema-validated single-run output with bounded repair turns.
   `RunInput.output = { schema, repair? }` extracts plain or fenced JSON,
   validates it, returns the parsed value on `RunResult.value`, and sends up to
