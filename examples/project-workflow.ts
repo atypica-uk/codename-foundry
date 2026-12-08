@@ -1,6 +1,13 @@
 import type { ZodType } from "zod";
+import type { Budget } from "../src/runtime/budget";
 import type { VerifyResult } from "../src/orchestration/verify";
 import type { WorkflowDescriptor } from "../src/orchestration/workflow";
+
+/** Options for the reference project workflow. */
+export interface ProjectWorkflowOptions {
+  /** Budget for each task item, composed narrow-only with the workflow budget. */
+  taskBudget?: Budget;
+}
 
 function asVerifyAggregate(value: unknown): VerifyResult | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -58,6 +65,7 @@ export function defineProjectWorkflow(
   defineWorkflow: (workflow: WorkflowDescriptor) => WorkflowDescriptor,
   taskPlanSchema: ZodType,
   reviewSchema: ZodType,
+  options: ProjectWorkflowOptions = {},
 ): WorkflowDescriptor {
   return defineWorkflow({
     id: "project",
@@ -75,6 +83,7 @@ export function defineProjectWorkflow(
         type: "forEach",
         items: (ctx) => (ctx.artifacts.plan as { tasks: unknown[] }).tasks,
         produces: { name: "project-results" },
+        ...(options.taskBudget === undefined ? {} : { budget: options.taskBudget }),
         steps: [
           {
             id: "engineer",

@@ -42,7 +42,6 @@ Nothing specced — pick the next item from `Later`.
 | R2 | Release Please PRs are created with `GITHUB_TOKEN`, so they do not trigger CI. Use a GitHub App/PAT token for the action or accept the publish job's checks as the gate. | GitHub App support is wired in `release.yml`; add the `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY` secrets. | — | S |
 | R3 | Re-evaluate the Node ≥ 26.4 floor when `@opencode/sdk` stops pulling `@opentui/core`; Foundry's own code still runs on Node 24. | FUP-23 / PR #116 | — | S |
 | F13 | Project task dependencies and topological ordering; v1 tasks are sequential and independent. | [forEach design §7](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | M |
-| F14 | Per-task budgets for the project workflow; v1 uses the workflow budget only. | [forEach design §7](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
 | F15 | Decide whether the Security agent joins the project integration review; v1 uses a single Reviewer. | [forEach design §11](superpowers/specs/2026-12-06-for-each-project-workflow-design.md); PR #123 | F10 | S |
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
@@ -74,6 +73,11 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- F14: Per-task budgets. `ForEachDescriptor.budget` caps each item, composed
+  narrow-only with the remaining workflow budget; concurrent items take the
+  minimum of the cap and their H13 slot share. The reference project workflow
+  exposes `taskBudget`, and the budget applies across each task's Engineer,
+  Review, Verify and Fix runs.
 - F11: Parallel `forEach` items. `ForEachDescriptor.concurrency` (1–16, default
   1) runs item bodies through a bounded worker pool; results stay in input order,
   body events carry `forEachID`/`itemIndex`, a failure stops new items and fails

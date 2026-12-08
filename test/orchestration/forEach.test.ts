@@ -63,6 +63,7 @@ function workflowForBody(
   produces = "results",
   seedSchema: z.ZodType = z.array(z.unknown()),
   concurrency?: number,
+  budget?: RunInput["budget"],
 ) {
   return defineWorkflow({
     id: "w",
@@ -79,6 +80,7 @@ function workflowForBody(
         items: "items",
         produces: { name: produces },
         ...(concurrency === undefined ? {} : { concurrency }),
+        ...(budget === undefined ? {} : { budget }),
         steps: body as never,
       },
     ],
@@ -174,6 +176,82 @@ describe("forEach", () => {
     ).toEqual([1, 2, 3]);
     expect(budgets).toHaveLength(3);
     expect(budgets.every((budget) => budget?.maxTokens === 50)).toBe(true);
+  });
+
+  it("applies a per-item budget cap and divides it when concurrent", async () => {
+    const budgets: Array<RunInput["budget"]> = [];
+    const { foundry } = fakeFoundry({
+      seed: () => completed(JSON.stringify([1, 2])),
+      worker: (input) => {
+        budgets.push(input.budget);
+        return completed(input.prompt, usage(1));
+      },
+    });
+
+    const sequential = workflowForBody(
+      [
+        {
+          id: "work",
+          agent: "worker",
+          produces: { name: "out" },
+          prompt: (ctx: { item: number }) => String(ctx.item),
+        },
+      ],
+      "results",
+      z.array(z.unknown()),
+      undefined,
+      { maxTokens: 100 },
+    );
+    await runWorkflow(foundry, sequential, {
+      prompt: "go",
+      budget: { maxTokens: 100 },
+    });
+    expect(budgets).toEqual([{ maxTokens: 100 }, { maxTokens: 99 }]);
+
+    budgets.length = 0;
+    const concurrent = workflowForBody(
+      [
+        {
+          id: "work",
+          agent: "worker",
+          produces: { name: "out" },
+          prompt: (ctx: { item: number }) => String(ctx.item),
+        },
+      ],
+      "results",
+      z.array(z.unknown()),
+      2,
+      { maxTokens: 7 },
+    );
+    await runWorkflow(foundry, concurrent, {
+      prompt: "go",
+      budget: { maxTokens: 100 },
+    });
+    expect(budgets).toEqual([{ maxTokens: 7 }, { maxTokens: 7 }]);
+  });
+
+  it("rejects an invalid per-item budget", () => {
+    expect(() =>
+      defineWorkflow({
+        id: "w",
+        steps: [
+          {
+            id: "seed",
+            agent: "seed",
+            produces: { name: "items" },
+            prompt: () => "seed",
+          },
+          {
+            id: "each",
+            type: "forEach",
+            items: "items",
+            produces: { name: "results" },
+            budget: { maxTokens: 0 },
+            steps: [{ id: "work", agent: "worker", produces: { name: "out" }, prompt: () => "x" }],
+          },
+        ],
+      }),
+    ).toThrow(/budget/);
   });
 
   it("stops scheduling new items after a failure", async () => {

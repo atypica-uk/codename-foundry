@@ -127,10 +127,23 @@ It runs **Planner → `forEach(tasks)` → integration review**:
    `integration-review`, and verifies its findings into
    `integration-verification`.
 
-Tasks are sequential and independent in v1. A plan must contain at least one
-task; an empty plan fails schema validation. The runner exits non-zero if any
-task loop exhausts without converging or if the integration review has confirmed
-findings. The result's `loops` keys are `tasks:<index>:review`.
+Tasks are sequential and independent by default. A plan must contain at least
+one task; an empty plan fails schema validation. The runner exits non-zero if
+any task loop exhausts without converging or if the integration review has
+confirmed findings. The result's `loops` keys are `tasks:<index>:review`.
+
+Pass `taskBudget` to cap each task, composed narrow-only with the workflow
+budget:
+
+```ts
+const project = defineProjectWorkflow(defineWorkflow, taskPlanSchema, reviewSchema, {
+  taskBudget: { maxTokens: 50_000, maxTurns: 20, maxDurationMs: 120_000 },
+});
+```
+
+The budget is applied to the `forEach` node's item budget, so every task body
+(Engineer, Review, Verify and Fix) shares that cap. The workflow-level
+`WorkflowInput.budget` still bounds the whole project.
 
 The task plan is validated with Zod; invalid Planner output fails the run with
 `ARTIFACT_VALIDATION_FAILED`. See the

@@ -172,6 +172,8 @@ export interface ForEachDescriptor {
   steps: ForEachStep[];
   /** How many items may run at once; an integer from 1 to 16, default 1. */
   concurrency?: number;
+  /** Limits for each item, composed narrow-only with the remaining workflow budget. */
+  budget?: Budget;
 }
 
 /** A workflow node: a step, a loop, a parallel group, a forEach, a command or a verify node. */
@@ -649,6 +651,14 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
           `ForEach "${node.id}" concurrency must be an integer between 1 and ${MAX_FOR_EACH_CONCURRENCY}`,
         );
       }
+      if (node.budget !== undefined) {
+        try {
+          validateBudget(node.budget);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          invalid(`ForEach "${node.id}" has invalid budget: ${detail}`);
+        }
+      }
       const forEachAllowed = new Set([
         "type",
         "id",
@@ -656,6 +666,7 @@ export function defineWorkflow(workflow: WorkflowDescriptor): WorkflowDescriptor
         "produces",
         "steps",
         "concurrency",
+        "budget",
       ]);
       const forEachUnknown = Object.keys(node as unknown as Record<string, unknown>).filter(
         (key) => !forEachAllowed.has(key),
