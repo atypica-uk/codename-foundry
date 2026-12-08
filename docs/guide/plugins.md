@@ -183,6 +183,30 @@ socket and token are per-instance; the token is mounted read-only and never
 appears in the generated OpenCode config. The agent-side client registers the
 declared tools from a read-only manifest and forwards every call.
 
+## First-party `http_get`
+
+[`@atypica/foundry-plugin-http-get`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/http-get)
+adds an allowlisted `http_get` brokered tool for isolated agents:
+
+```ts
+import { httpGet } from "@atypica/foundry-plugin-http-get";
+
+plugins: [
+  httpGet({
+    hosts: ["docs.example.com"],
+    timeoutMs: 10_000,
+    maxBytes: 128 * 1024,
+  }),
+];
+```
+
+It supports GET and HEAD only, requires exact hostnames (no wildcards or
+non-standard ports), refuses credentials in URLs, resolves and rejects
+private/loopback/link-local/reserved addresses before every request, re-checks
+redirects against the allowlist, and returns bounded textual responses. Binary
+content is refused. The plugin declares its egress hosts/methods for auditing;
+the handler still runs as trusted host code.
+
 ## Capabilities and brokered tools
 
 `validateCapabilities` accepts an additive `knownTools` list so configured
