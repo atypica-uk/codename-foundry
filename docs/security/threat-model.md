@@ -541,6 +541,27 @@ extends the agent's reach. Give it the narrowest possible credentials and its ow
 host-side allowlist, treat its output as untrusted prompt input, and prefer a
 future broker sidecar that enforces egress at the network layer.
 
+### T19. Vertex provider route credentials
+
+The first-party Vertex plugin mints a short-lived OAuth access token from
+application default credentials in the host process and gives it only to the
+isolated proxy. The token is not placed in the agent container, the generated
+OpenCode config or an event stream; the agent only sees the per-instance proxy
+token. The plugin refreshes before expiry, and a failed initial mint or refresh
+fails the affected provider as `MODEL_UNAVAILABLE` without restarting the agent.
+
+The default `cloud-platform` scope is broad. IAM on the credential is the
+effective restriction, so use a dedicated service account with only the Vertex AI
+permissions the configured models need (`roles/aiplatform.user` or narrower). A
+`getToken` override or injected auth client runs as trusted host code and can
+mint anything that identity can; review plugins before installing them. The
+route's model paths are scoped to the configured project and location, so a
+bearer token is not reusable against another project through this proxy.
+
+**Today:** accepted. Keep the ADC file, workload identity or metadata access on a
+trusted host, scope the service account narrowly, and treat the Vertex endpoint
+as a trusted model egress destination.
+
 ## 5. What Foundry does not protect against
 
 - Embedded and client modes provide no filesystem, process, network or
@@ -590,7 +611,8 @@ For every mode:
 4. Review the agent's changes and tool activity before trusting the result.
 5. Treat event streams and logs as sensitive.
 6. Review and pin plugin packages; treat event sinks as sensitive-data
-   exporters and brokered tools as intentional egress.
+   exporters, brokered tools as intentional egress, and provider routes as
+   credential holders.
 
 For harness command gates in every mode: treat the descriptor as code, review
 `command`/`args`, expect the command to mutate the workspace, and treat its
