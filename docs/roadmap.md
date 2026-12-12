@@ -19,7 +19,7 @@ L ≈ needs its own spec first.
 
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
-| F16 | Plugin contract: provider routes, brokered tools and event sinks. Core skeleton #142, lifecycle events #134, provider routes/credential sources #127, brokered tools #128 and the first-party `http_get` brokered tool (#139) are done; the OpenTelemetry exporter (#137) is published at 0.1.0; Vertex AI (#138) follows. | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [credential addendum](superpowers/specs/2026-12-07-refreshing-credentials-addendum.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
+| F16 | Plugin contract: provider routes, brokered tools and event sinks. Core skeleton #142, lifecycle events #134, provider routes/credential sources #127, brokered tools #128 and the first-party `http_get` brokered tool (#139) are done; the OpenTelemetry exporter (#137) and the Vertex AI provider (#138) are published at 0.1.0; the live GCP check for Vertex is pending with an external contributor. | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [credential addendum](superpowers/specs/2026-12-07-refreshing-credentials-addendum.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
 
 ## Next
 

@@ -254,6 +254,42 @@ argument to reuse existing providers. It works in embedded, client and isolated
 mode. Sinks receive sensitive runtime data, so treat the collector as trusted
 infrastructure ([threat model](../security/threat-model.md#t10-event-and-log-leakage)).
 
+## First-party Vertex AI provider
+
+[`@atypica/foundry-plugin-vertex`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/vertex)
+registers the `vertex` provider route in isolated mode and mints a refreshing
+OAuth token from application default credentials on the host:
+
+```sh
+npm install @atypica/foundry-plugin-vertex
+```
+
+```ts
+import { vertex } from "@atypica/foundry-plugin-vertex";
+
+plugins: [
+  vertex({
+    project: "my-project",
+    location: "europe-west4",
+  }),
+];
+```
+
+`project` defaults to `GOOGLE_CLOUD_PROJECT` or `GCLOUD_PROJECT`; `location` to
+`GOOGLE_CLOUD_LOCATION`, `GOOGLE_VERTEX_LOCATION` or `global`. ADC comes from
+`GOOGLE_APPLICATION_CREDENTIALS`, `gcloud auth application-default login`,
+workload identity or the metadata server. `keyFilename` selects a service-account
+key, `scopes` defaults to cloud-platform, and `getToken` overrides the source.
+
+The route uses the regional or global endpoint, bearer auth, and model paths
+scoped to the configured project and location. The token is minted on the host,
+refreshed before expiry, and never enters the agent container, generated config
+or event stream; a failed or expired token is `MODEL_UNAVAILABLE`. Use a
+dedicated service account with `roles/aiplatform.user` or narrower, because the
+cloud-platform scope is broad and IAM is the effective restriction. Provider
+routes are isolated-only
+([threat model](../security/threat-model.md#t19-vertex-provider-route-credentials)).
+
 ## Capabilities and brokered tools
 
 `validateCapabilities` accepts an additive `knownTools` list so configured
