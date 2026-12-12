@@ -44,7 +44,6 @@ Nothing specced — pick the next item from `Later`.
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
 | R5 | Publish the isolated image to a registry per package version (multi-arch, provenance, digest pinned in the package); pull the default image by digest when absent, keeping local builds and custom images working. | [#130](https://github.com/atypica-uk/foundry/issues/130) | — | M |
-| R6 | Add release automation and npm publishing for first-party plugin packages in `foundry-plugins` (versioning, peer ranges, provenance), so the built `@atypica/foundry-plugin-*` packages are installable. | [#139](https://github.com/atypica-uk/foundry/issues/139); `http_get` is merged but unpublished | — | M |
 | S6 | Spike isolated mode against Docker-in-Docker and remote `DOCKER_HOST` daemons; document supported topologies and follow up with a transport design if the Unix-socket IPC directory cannot cross the boundary. | [#131](https://github.com/atypica-uk/foundry/issues/131) | — | S |
 
 ## Before going public
@@ -72,6 +71,15 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- R6: First-party plugin releases. `foundry-plugins` uses independent
+  per-package Release Please versions (`<package>-v<version>` tags), a
+  trusted-publishing release workflow with provenance, a pack-smoke
+  installability check and `RELEASING.md`. `http-get` 0.1.0 was bootstrapped
+  manually, its npm trusted publisher is configured with the `npm` environment,
+  and 0.1.1 published through OIDC
+  ([foundry-plugins#2](https://github.com/atypica-uk/foundry-plugins/pull/2),
+  [#3](https://github.com/atypica-uk/foundry-plugins/pull/3),
+  [#4](https://github.com/atypica-uk/foundry-plugins/pull/4)).
 - F15: Security joins the project integration review. The reference project now
   runs a Reviewer and a Security audit over `project-results`, verifies each
   pool independently, and fails the exit code if either verified pool has a
