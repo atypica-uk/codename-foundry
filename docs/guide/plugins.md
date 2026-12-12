@@ -188,6 +188,10 @@ declared tools from a read-only manifest and forwards every call.
 [`@atypica/foundry-plugin-http-get`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/http-get)
 adds an allowlisted `http_get` brokered tool for isolated agents:
 
+```sh
+npm install @atypica/foundry-plugin-http-get
+```
+
 ```ts
 import { httpGet } from "@atypica/foundry-plugin-http-get";
 

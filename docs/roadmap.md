@@ -20,7 +20,6 @@ L ≈ needs its own spec first.
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
 | F16 | Plugin contract: provider routes, brokered tools and event sinks. Core skeleton #142, lifecycle events #134, provider routes/credential sources #127, brokered tools #128 and the first-party `http_get` brokered tool (#139) are done; OpenTelemetry (#137) and Vertex AI (#138) first-party plugins follow. | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [credential addendum](superpowers/specs/2026-12-07-refreshing-credentials-addendum.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
-| R6 | Release automation and npm publishing for first-party plugin packages in `foundry-plugins` (independent versions, peer ranges, provenance). Automation, metadata, pack-smoke and `RELEASING.md` are in [foundry-plugins#2](https://github.com/atypica-uk/foundry-plugins/pull/2). Remaining: manually publish `@atypica/foundry-plugin-http-get@0.1.0`, register its npm trusted publisher, add the install line to `docs/guide/plugins.md`, then close this row. | [#139](https://github.com/atypica-uk/foundry/issues/139); `http_get` is merged but unpublished | — | M |
 
 ## Next
 
@@ -72,6 +71,15 @@ Nothing specced — pick the next item from `Later`.
 
 ## Done
 
+- R6: First-party plugin releases. `foundry-plugins` uses independent
+  per-package Release Please versions (`<package>-v<version>` tags), a
+  trusted-publishing release workflow with provenance, a pack-smoke
+  installability check and `RELEASING.md`. `http-get` 0.1.0 was bootstrapped
+  manually, its npm trusted publisher is configured with the `npm` environment,
+  and 0.1.1 published through OIDC
+  ([foundry-plugins#2](https://github.com/atypica-uk/foundry-plugins/pull/2),
+  [#3](https://github.com/atypica-uk/foundry-plugins/pull/3),
+  [#4](https://github.com/atypica-uk/foundry-plugins/pull/4)).
 - F15: Security joins the project integration review. The reference project now
   runs a Reviewer and a Security audit over `project-results`, verifies each
   pool independently, and fails the exit code if either verified pool has a
