@@ -211,6 +211,49 @@ redirects against the allowlist, and returns bounded textual responses. Binary
 content is refused. The plugin declares its egress hosts/methods for auditing;
 the handler still runs as trusted host code.
 
+## First-party OpenTelemetry exporter
+
+[`@atypica/foundry-plugin-opentelemetry`](https://github.com/atypica-uk/foundry-plugins/tree/main/packages/opentelemetry)
+exports OTLP traces and metrics through the event-sink contract:
+
+```sh
+npm install @atypica/foundry-plugin-opentelemetry
+```
+
+```ts
+import { otel } from "@atypica/foundry-plugin-opentelemetry";
+
+plugins: [
+  otel({
+    endpoint: "http://collector:4318",
+    serviceName: "my-foundry",
+  }),
+];
+```
+
+Without options it uses `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`,
+`OTEL_METRIC_EXPORT_INTERVAL` and `OTEL_SDK_DISABLED`; the OTLP/HTTP default is
+`http://localhost:4318`.
+
+It emits `foundry.run`, `foundry.workflow`, `foundry.step`, `foundry.verify`,
+`foundry.command` and `foundry.executor.step` spans, with span events for
+retries, fallbacks, budget wrap-ups, output repairs, tool calls, artifacts and
+`forEach`/loop/parallel progress. Metrics cover tokens, cost, turns, tool calls
+and tool errors, Foundry errors, and run/step/workflow/executor durations.
+Metric labels are bounded to provider/model, tool, token type, error code and
+scope; prompts, outputs, tool payloads, artifact values and run/session IDs are
+not metric labels. Spans carry the run, workflow, step, session, verify and
+executor IDs, and span events carry artifact names but not their values.
+
+Instrumentation never fails a run: sink errors are swallowed and OTLP export
+failures stay inside the OpenTelemetry SDK. The plugin owns its OTLP providers
+and shuts them down at `Foundry.close()`; pass `{ tracer, meter }` as the second
+argument to reuse existing providers. It works in embedded, client and isolated
+mode. Sinks receive sensitive runtime data, so treat the collector as trusted
+infrastructure ([threat model](../security/threat-model.md#t10-event-and-log-leakage)).
+
 ## Capabilities and brokered tools
 
 `validateCapabilities` accepts an additive `knownTools` list so configured
