@@ -20,6 +20,7 @@ L ≈ needs its own spec first.
 | ID | Item | Closes / source | Depends on | Size |
 |----|------|-----------------|------------|------|
 | F16 | Plugin contract: provider routes, brokered tools and event sinks. Core skeleton #142, lifecycle events #134, provider routes/credential sources #127, brokered tools #128 and the first-party `http_get` brokered tool (#139) are done; OpenTelemetry (#137) and Vertex AI (#138) first-party plugins follow. | [#126](https://github.com/atypica-uk/foundry/issues/126); [spec](superpowers/specs/2026-12-07-plugin-contract-design.md); [credential addendum](superpowers/specs/2026-12-07-refreshing-credentials-addendum.md); [plugins repo](https://github.com/atypica-uk/foundry-plugins) | — | L |
+| R6 | Release automation and npm publishing for first-party plugin packages in `foundry-plugins` (independent versions, peer ranges, provenance). Automation, metadata, pack-smoke and `RELEASING.md` are in [foundry-plugins#2](https://github.com/atypica-uk/foundry-plugins/pull/2). Remaining: manually publish `@atypica/foundry-plugin-http-get@0.1.0`, register its npm trusted publisher, add the install line to `docs/guide/plugins.md`, then close this row. | [#139](https://github.com/atypica-uk/foundry/issues/139); `http_get` is merged but unpublished | — | M |
 
 ## Next
 
@@ -44,7 +45,6 @@ Nothing specced — pick the next item from `Later`.
 | R4 | Remove the Release workflow fallback once release-please fixes tagging for single-package Node repos with `include-component-in-tag: false` ([issue #1205](https://github.com/googleapis/release-please-action/issues/1205)). | PR #124 | — | S |
 | F19 | Enforce brokered-tool `egress` and host resource isolation with a broker sidecar instead of arbitrary host handlers; v1 declares egress but the handler is trusted host code. | [Plugin contract §7.4/§10.3](superpowers/specs/2026-12-07-plugin-contract-design.md); [#128](https://github.com/atypica-uk/foundry/issues/128) | F16 | L |
 | R5 | Publish the isolated image to a registry per package version (multi-arch, provenance, digest pinned in the package); pull the default image by digest when absent, keeping local builds and custom images working. | [#130](https://github.com/atypica-uk/foundry/issues/130) | — | M |
-| R6 | Add release automation and npm publishing for first-party plugin packages in `foundry-plugins` (versioning, peer ranges, provenance), so the built `@atypica/foundry-plugin-*` packages are installable. | [#139](https://github.com/atypica-uk/foundry/issues/139); `http_get` is merged but unpublished | — | M |
 | S6 | Spike isolated mode against Docker-in-Docker and remote `DOCKER_HOST` daemons; document supported topologies and follow up with a transport design if the Unix-socket IPC directory cannot cross the boundary. | [#131](https://github.com/atypica-uk/foundry/issues/131) | — | S |
 
 ## Before going public
